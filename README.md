@@ -156,7 +156,27 @@ python migrate_vpx109.py --execute
 
 `migrate_vpx109.ini` is auto-loaded whenever it sits in the current folder (use `--config <path>` for another location or `--no-config` to ignore it). It also supports optional `[exclude]`, `[rom_overrides]`, and `[pup_overrides]` sections for edge-case tables. CLI flags always override values in the INI file.
 
-### Option 3: Transfer Modes
+### Option 3: Test a Small Subset First (`--only`)
+
+Before migrating your entire cabinet, test 1–3 representative tables (for example, a ROM/PuP table and an Original/UltraDMD table) by repeating `--only`. Share detection still scans the whole cabinet so shared ROMs, PuP-Packs, and scripts are handled safely:
+
+```bash
+# 1. Dry-run just 3 tables and inspect migration_report.html
+python migrate_vpx109.py --dry-run \
+  --only "Attack from Mars (Bally 1995)" \
+  --only "Medieval Madness (Williams 1997)" \
+  --only "Wizard of OZ (Original 2015)"
+
+# 2. Copy only those 3 tables into your VPX 10.9 Tables folder and test them in VPX 10.9
+python migrate_vpx109.py --execute \
+  --only "Attack from Mars (Bally 1995)" \
+  --only "Medieval Madness (Williams 1997)" \
+  --only "Wizard of OZ (Original 2015)"
+```
+
+*(Pass the exact table name without `.vpx`. You can also pick a single table interactively from the wizard.)*
+
+### Option 4: Full Migration Transfer Modes
 
 ```bash
 python migrate_vpx109.py --execute             # Copy everything (safest; leaves 10.8 untouched)
