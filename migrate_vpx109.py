@@ -62,9 +62,7 @@ Prototype one table from a backup without touching that backup::
         --dest-tables "./sample-tables" \\
         --only "Attack from Mars (Bally 1995)"
 
-Install the only third-party dependency (used to read table scripts and split VPReg.stg)::
-
-    pip install -r requirements.txt
+No third-party packages are required (Python 3.9+ standard library only).
 """
 
 from __future__ import annotations
@@ -78,6 +76,7 @@ import os
 import re
 import shutil
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -86,11 +85,11 @@ import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Iterator, Sequence
+from typing import BinaryIO, Iterable, Iterator, Sequence
 
 try:
     import olefile
-except ImportError:  # vpxtool can still extract scripts when olefile is absent
+except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg with zero deps
     olefile = None  # type: ignore[assignment]
 
 
@@ -615,27 +614,227 @@ def empty_compound_file() -> bytes:
     return build_compound_file({})
 
 
-def read_vpreg_storages(path: Path) -> dict[str, tuple[str, dict[str, bytes]]]:
-    """Read top-level storages from a shared ``User/VPReg.stg`` via ``olefile``.
+class CompoundFileReader:
+    """Minimal zero-dependency MS-CFB v3/v4 (OLE Compound File) reader.
 
+    Reads streams from ``.vpx`` tables (both v3 512-byte and v4 4096-byte
+    sectors, including DIFAT chains for 100+ MB tables) and ``VPReg.stg``
+    without external packages. Only seeks to the sectors of requested streams.
+    """
+
+    MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+    FREESECT = 0xFFFFFFFF
+    ENDOFCHAIN = 0xFFFFFFFE
+    NOSTREAM = 0xFFFFFFFF
+
+    def __init__(self, path: Path) -> None:
+        self._fp: BinaryIO = path.open("rb")
+        try:
+            header = self._fp.read(512)
+            if len(header) < 512 or header[:8] != self.MAGIC:
+                raise ValueError("not an OLE compound file")
+            self.major_version = struct.unpack_from("<H", header, 26)[0]
+            sector_shift = struct.unpack_from("<H", header, 30)[0]
+            mini_shift = struct.unpack_from("<H", header, 32)[0]
+            if sector_shift not in (9, 12) or mini_shift != 6:
+                raise ValueError(f"unsupported CFB sector shift {sector_shift}/{mini_shift}")
+            self.sector_size = 1 << sector_shift
+            self.mini_sector_size = 1 << mini_shift
+            self.first_dir_sector = struct.unpack_from("<I", header, 48)[0]
+            self.mini_cutoff = struct.unpack_from("<I", header, 56)[0]
+            self.first_minifat_sector = struct.unpack_from("<I", header, 60)[0]
+            self.first_difat_sector = struct.unpack_from("<I", header, 68)[0]
+            self.difat_count = struct.unpack_from("<I", header, 72)[0]
+
+            # Build DIFAT -> FAT sector ID list
+            fat_sector_ids = [
+                sid
+                for sid in struct.unpack_from("<109I", header, 76)
+                if sid < 0xFFFFFFFA
+            ]
+            difat_sec = self.first_difat_sector
+            seen_difat: set[int] = set()
+            entries_per_difat = (self.sector_size // 4) - 1
+            while difat_sec < 0xFFFFFFFA and difat_sec not in seen_difat and len(seen_difat) <= self.difat_count + 16:
+                seen_difat.add(difat_sec)
+                raw = self._read_sector(difat_sec)
+                vals = struct.unpack_from(f"<{entries_per_difat + 1}I", raw, 0)
+                fat_sector_ids.extend(sid for sid in vals[:-1] if sid < 0xFFFFFFFA)
+                difat_sec = vals[-1]
+
+            # Load FAT
+            per_fat = self.sector_size // 4
+            self._fat: list[int] = []
+            for fsid in fat_sector_ids:
+                raw = self._read_sector(fsid)
+                self._fat.extend(struct.unpack_from(f"<{per_fat}I", raw, 0))
+
+            # Load Directory entries
+            dir_bytes = self._read_regular_chain(self.first_dir_sector)
+            self._dir_entries: list[tuple[str, int, int, int, int, int, int]] = []
+            for off in range(0, len(dir_bytes), 128):
+                chunk = dir_bytes[off : off + 128]
+                if len(chunk) < 128:
+                    break
+                name_len = struct.unpack_from("<H", chunk, 64)[0]
+                obj_type = chunk[66]
+                left_id, right_id, child_id = struct.unpack_from("<3I", chunk, 68)
+                start_sec = struct.unpack_from("<I", chunk, 116)[0]
+                if self.major_version >= 4:
+                    size = struct.unpack_from("<Q", chunk, 120)[0]
+                else:
+                    size = struct.unpack_from("<I", chunk, 120)[0]
+                if 2 <= name_len <= 64:
+                    raw_name = chunk[: name_len - 2]
+                    name = raw_name.decode("utf-16-le", errors="replace")
+                else:
+                    name = ""
+                self._dir_entries.append((name, obj_type, left_id, right_id, child_id, start_sec, size))
+
+            if not self._dir_entries or self._dir_entries[0][1] != 5:
+                raise ValueError("missing CFB root entry")
+            self._root_start = self._dir_entries[0][5]
+            self._root_size = self._dir_entries[0][6]
+            self._minifat: list[int] | None = None
+            self._ministream: bytes | None = None
+
+            # Walk directory tree into {path_tuple: (start_sector, size)}
+            self._streams: dict[tuple[str, ...], tuple[int, int]] = {}
+            self._walk_dir(self._dir_entries[0][4], (), set())
+        except BaseException:
+            self._fp.close()
+            raise
+
+    def __enter__(self) -> "CompoundFileReader":
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._fp.close()
+
+    def _read_sector(self, sector_id: int) -> bytes:
+        self._fp.seek((sector_id + 1) * self.sector_size)
+        return self._fp.read(self.sector_size)
+
+    def _read_regular_chain(self, start_sector: int, max_bytes: int | None = None) -> bytes:
+        if start_sector >= 0xFFFFFFFA:
+            return b""
+        chunks: list[bytes] = []
+        total = 0
+        sec = start_sector
+        seen: set[int] = set()
+        fat_len = len(self._fat)
+        while sec < 0xFFFFFFFA and sec < fat_len and sec not in seen:
+            seen.add(sec)
+            data = self._read_sector(sec)
+            chunks.append(data)
+            total += len(data)
+            if max_bytes is not None and total >= max_bytes:
+                break
+            sec = self._fat[sec]
+        joined = b"".join(chunks)
+        return joined[:max_bytes] if max_bytes is not None else joined
+
+    def _ensure_mini(self) -> None:
+        if self._minifat is not None:
+            return
+        if self.first_minifat_sector >= 0xFFFFFFFA or self._root_start >= 0xFFFFFFFA:
+            self._minifat = []
+            self._ministream = b""
+            return
+        mf_bytes = self._read_regular_chain(self.first_minifat_sector)
+        count = len(mf_bytes) // 4
+        self._minifat = list(struct.unpack_from(f"<{count}I", mf_bytes, 0))
+        self._ministream = self._read_regular_chain(self._root_start, self._root_size)
+
+    def _walk_dir(self, entry_id: int, prefix: tuple[str, ...], visited: set[int]) -> None:
+        if entry_id == self.NOSTREAM or entry_id >= len(self._dir_entries) or entry_id in visited:
+            return
+        visited.add(entry_id)
+        name, obj_type, left_id, right_id, child_id, start_sec, size = self._dir_entries[entry_id]
+        self._walk_dir(left_id, prefix, visited)
+        if obj_type == 1:  # storage
+            self._walk_dir(child_id, prefix + (name,), set())
+        elif obj_type == 2:  # stream
+            self._streams[prefix + (name,)] = (start_sec, size)
+        self._walk_dir(right_id, prefix, visited)
+
+    def listdir(self) -> list[list[str]]:
+        return [list(key) for key in self._streams]
+
+    def get_size(self, entry: Sequence[str]) -> int:
+        return self._streams[tuple(entry)][1]
+
+    def read_stream(self, entry: Sequence[str]) -> bytes:
+        start_sec, size = self._streams[tuple(entry)]
+        if size == 0 or start_sec >= 0xFFFFFFFA:
+            return b""
+        if size < self.mini_cutoff:
+            self._ensure_mini()
+            assert self._minifat is not None and self._ministream is not None
+            chunks: list[bytes] = []
+            total = 0
+            sec = start_sec
+            seen: set[int] = set()
+            msize = self.mini_sector_size
+            mf_len = len(self._minifat)
+            while sec < 0xFFFFFFFA and sec < mf_len and sec not in seen and total < size:
+                seen.add(sec)
+                off = sec * msize
+                chunks.append(self._ministream[off : off + msize])
+                total += msize
+                sec = self._minifat[sec]
+            return b"".join(chunks)[:size]
+        return self._read_regular_chain(start_sec, size)
+
+
+def is_cfb_file(path: Path) -> bool:
+    try:
+        with path.open("rb") as fp:
+            return fp.read(8) == CompoundFileReader.MAGIC
+    except OSError:
+        return False
+
+
+def read_vpreg_storages(path: Path) -> dict[str, tuple[str, dict[str, bytes]]]:
+    """Read top-level storages from a shared ``User/VPReg.stg``.
+
+    Uses the built-in zero-dependency ``CompoundFileReader`` (falling back to
+    ``olefile`` only if installed and needed).
     Returns ``{casefolded_storage_name: (original_name, {stream_name: bytes})}``.
     """
 
-    if olefile is None or not path.is_file() or not olefile.isOleFile(str(path)):
+    if not path.is_file() or not is_cfb_file(path):
         return {}
     result: dict[str, tuple[str, dict[str, bytes]]] = {}
-    compound = olefile.OleFileIO(str(path))
     try:
-        for entry in compound.listdir():
+        with CompoundFileReader(path) as compound:
+            for entry in compound.listdir():
+                if len(entry) != 2:
+                    continue
+                storage_name, stream_name = entry
+                key = storage_name.casefold()
+                if key not in result:
+                    result[key] = (storage_name, {})
+                result[key][1][stream_name] = compound.read_stream(entry)
+        return result
+    except Exception:
+        if olefile is None:
+            return {}
+    compound_ole = olefile.OleFileIO(str(path))
+    try:
+        for entry in compound_ole.listdir():
             if len(entry) != 2:
                 continue
             storage_name, stream_name = entry
             key = storage_name.casefold()
             if key not in result:
                 result[key] = (storage_name, {})
-            result[key][1][stream_name] = compound.openstream(entry).read()
+            result[key][1][stream_name] = compound_ole.openstream(entry).read()
     finally:
-        compound.close()
+        compound_ole.close()
     return result
 
 
@@ -1239,23 +1438,40 @@ def script_from_gamedata(data: bytes) -> str | None:
 
 
 def extract_script_ole(vpx: Path) -> str | None:
-    if olefile is None or not olefile.isOleFile(str(vpx)):
+    if not is_cfb_file(vpx):
         return None
-    compound = olefile.OleFileIO(str(vpx))
     try:
-        entries = compound.listdir()
+        with CompoundFileReader(vpx) as compound:
+            entries = compound.listdir()
+            ordered = [entry for entry in entries if "/".join(entry).lower() == "gamestg/gamedata"]
+            ordered.extend(
+                entry
+                for entry in entries
+                if entry not in ordered and compound.get_size(entry) <= 2_000_000
+            )
+            for entry in ordered:
+                text = script_from_gamedata(compound.read_stream(entry))
+                if text and (SCRIPT_START.search(text) or "Sub " in text):
+                    return text
+            return None
+    except Exception:
+        if olefile is None or not olefile.isOleFile(str(vpx)):
+            raise
+    compound_ole = olefile.OleFileIO(str(vpx))
+    try:
+        entries = compound_ole.listdir()
         ordered = [entry for entry in entries if "/".join(entry).lower() == "gamestg/gamedata"]
         ordered.extend(
             entry
             for entry in entries
-            if entry not in ordered and compound.get_size(entry) <= 2_000_000
+            if entry not in ordered and compound_ole.get_size(entry) <= 2_000_000
         )
         for entry in ordered:
-            text = script_from_gamedata(compound.openstream(entry).read())
+            text = script_from_gamedata(compound_ole.openstream(entry).read())
             if text and (SCRIPT_START.search(text) or "Sub " in text):
                 return text
     finally:
-        compound.close()
+        compound_ole.close()
     return None
 
 
@@ -1292,31 +1508,28 @@ def extract_script(
 ) -> tuple[str | None, str]:
     """Extract the VBScript from a ``.vpx`` file.
 
-    Prefers read-only ``olefile`` extraction unless ``--vpxtool`` was explicitly
-    supplied, avoiding subprocess overhead and filesystem writes.
+    Prefers the built-in read-only CFB reader unless ``--vpxtool`` was
+    explicitly supplied, avoiding subprocess overhead and filesystem writes.
     """
 
     if prefer_vpxtool and vpxtool:
         text = extract_script_vpxtool(vpx, vpxtool)
         if text:
             return text, "vpxtool"
-    if olefile is not None:
-        try:
-            text = extract_script_ole(vpx)
-        except Exception as exc:  # a bad OLE file should not stop the cabinet scan
-            if vpxtool:
-                fallback = extract_script_vpxtool(vpx, vpxtool)
-                if fallback:
-                    return fallback, "vpxtool"
-            return None, f"olefile failed: {exc}"
-        if text:
-            return text, "olefile"
+    try:
+        text = extract_script_ole(vpx)
+    except Exception as exc:  # a bad OLE file should not stop the cabinet scan
+        if vpxtool:
+            fallback = extract_script_vpxtool(vpx, vpxtool)
+            if fallback:
+                return fallback, "vpxtool"
+        return None, f"cfb reader failed: {exc}"
+    if text:
+        return text, "cfb"
     if vpxtool:
         text = extract_script_vpxtool(vpx, vpxtool)
         if text:
             return text, "vpxtool"
-    if olefile is None:
-        return None, "no extractor (install olefile or put vpxtool on PATH)"
     return None, "no script found in the vpx file"
 
 
@@ -1985,7 +2198,7 @@ def _summarize_path(key: str, path: Path | None) -> str:
             return f"{files} files, {dirs} subfolders"
         if key == "source_user":
             vpreg = next((p for p in entries if p.name.casefold() == "vpreg.stg" and p.is_file()), None)
-            if vpreg is not None and olefile is not None:
+            if vpreg is not None:
                 try:
                     storages = read_vpreg_storages(vpreg)
                     return f"{len(entries)} files (VPReg.stg: {len(storages)} tables)"
@@ -4454,12 +4667,8 @@ def run(args: argparse.Namespace) -> int:
         eprint(f"warning: VPinMAME folder not found: {cabinet.vpinmame}")
     if cabinet.prefer_vpxtool and cabinet.vpxtool:
         eprint(f"script extractor: vpxtool ({cabinet.vpxtool})")
-    elif olefile is not None:
-        eprint("script extractor: olefile")
-    elif cabinet.vpxtool:
-        eprint(f"script extractor: vpxtool ({cabinet.vpxtool})")
     else:
-        eprint("warning: neither olefile nor vpxtool is available; ROM detection falls back to Popper")
+        eprint("script extractor: built-in CFB reader (zero-dependency)")
 
     layout = layout_for(args)
     database = layout.popper_db
@@ -4826,8 +5035,6 @@ def run_self_test() -> int:
         assert any(".pac" in w for w in pac_plan.warnings), pac_plan.warnings
 
         # Pure-Python OLE compound file round-trip (mini-stream + regular-sector stream) & VPReg split
-        if olefile is None:
-            raise SystemExit("olefile is required for --self-test")
         vpreg_data = build_compound_file(
             {
                 "MyTable": {"HighScore1": b"123456", "BigBlob": b"X" * 5000},
@@ -4841,6 +5048,13 @@ def run_self_test() -> int:
         assert "mytable" in parsed_storages and "othertable" in parsed_storages
         assert parsed_storages["mytable"][1]["HighScore1"] == b"123456"
         assert parsed_storages["mytable"][1]["BigBlob"] == b"X" * 5000
+        if olefile is not None:
+            ole_check = olefile.OleFileIO(str(shared))
+            try:
+                assert ole_check.openstream(["MyTable", "HighScore1"]).read() == b"123456"
+                assert ole_check.openstream(["MyTable", "BigBlob"]).read() == b"X" * 5000
+            finally:
+                ole_check.close()
 
         split_plan = TablePlan(stem="T", vpx=root / "T.vpx", dest_dir=root / "out" / "TSplit")
         _plan_vpreg(
@@ -4939,11 +5153,14 @@ def run_self_test() -> int:
 
         document = root / "VPReg.stg"
         document.write_bytes(empty_compound_file())
-        compound = olefile.OleFileIO(str(document))
-        try:
+        with CompoundFileReader(document) as compound:
             assert compound.listdir() == []
-        finally:
-            compound.close()
+        if olefile is not None:
+            compound_ole = olefile.OleFileIO(str(document))
+            try:
+                assert compound_ole.listdir() == []
+            finally:
+                compound_ole.close()
     defaults = argparse.Namespace(
         source_vpx=DEFAULT_SOURCE_VPX,
         source_tables=None,

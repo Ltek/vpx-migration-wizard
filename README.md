@@ -1,61 +1,185 @@
-# migrate_vpx109.py
+# VPX 10.9 Cabinet Migrator (`migrate_vpx109.py`)
 
-Copy a Visual Pinball 10.8 cabinet, with PinUP Popper media, into the per-table folders VPX 10.9 expects.
+Migrate a legacy **Visual Pinball X (< 10.8)** and **PinUP Popper** cabinet into the modern, self-contained **per-table folder layout** introduced for **VPX 10.9** — safely, non-destructively, and with zero third-party dependencies.
 
-The script reads tables, ROMs, music, PuP packs, and Popper media. It does not modify the Popper database or DOF. It leaves the 10.8 install in place unless you pass `--execute --move`.
+## Purpose
 
-## Quick start (guided wizard or editable config)
+In Visual Pinball 10.8 and earlier, every table's files were scattered across a dozen global directories (`Tables/`, `Music/`, `POV/`, `Scripts/`, `User/VPReg.stg`, `VPinMAME/roms/`, `nvram/`, `cfg/`, `altsound/`, `altcolor/`, `PUPVideos/`, and `POPMedia/`).
 
-Run with no arguments on a terminal (or pass `--interactive`) to launch the guided setup wizard:
+VPX 10.9 moves to a clean **folder-per-table** layout where each table and all of its companions live together. Migrating a 200+ table cabinet by hand is tedious and error-prone — missing split-set parent ROMs, broken `VPMAlias` entries, forgotten FlexDMD/UltraDMD asset folders, parked `.BG` backglasses, or misplaced colorizations are easy to overlook.
 
+`migrate_vpx109.py` inspects every `.vpx` table script, your VPinMAME setup, and (optionally) your PinUP Popper database to assemble complete VPX 10.9 table folders automatically while leaving your existing 10.8 installation untouched (unless you explicitly choose `--move`). It never modifies `PUPDatabase.db` or DOF.
+
+---
+
+## High-Level Features
+
+- **Zero dependencies (Python 3.9+ stdlib only):** Built-in pure-Python MS-CFB v3/v4 reader and writer reads `.vpx` scripts directly and splits `VPReg.stg` with no `pip install` or virtual environment required. Double-click `run_migrator.bat` on Windows to start.
+- **Auto-discovery & editable config (`--init`):** Automatically finds your legacy cabinet from `PUPDatabase.db` (classic `C:\PinUPSystem` or Baller Installer `C:\vPinball\PinUPSystem`), Windows drives `C:\`–`Z:\`, Windows Registry (for PinballY / PinballX / standalone installs), or a backup drive (`--scan-root`), then writes a commented `migrate_vpx109.ini` you can review and override.
+- **Guided interactive wizard:** Run `python migrate_vpx109.py` (or double-click `run_migrator.bat`) with no arguments to inspect detected folders, tweak any path, choose Copy / Hardlink / Move, and preview or test-migrate a single table before running the full cabinet.
+- **Complete ROM migration (active + all alternates + split-set parents):**
+  - Evaluates `RomSet` conditionals (`Select Case` / `If ... Then`) to identify the active ROM accurately while still copying **all** conditional and commented-out alternate ROMs so you can switch versions later.
+  - Resolves split-set PinMAME parent ROMs (e.g., `tz_94ch` → `tz_92`, `mm_109c` → `mm_10`, `blkhole7` → `blckhole`) using `PinMAME -listclones`, `VPinMAME/gamelist.txt` family matching, or a prefix/size fallback.
+  - Follows `VPMAlias.txt` / `VPMAlias.sharkus.txt`, generates per-table `pinmame/alias.txt`, seeds aliased NVRAM/CFG from the base ROM when needed, and copies PinMAME `samples/`.
+- **Per-table `VPReg.stg` splitting:** Isolates each table's own `SaveValue`/`LoadValue` registry keys from the shared `User/VPReg.stg` into a dedicated per-table `user/VPReg.stg` (falling back to copying the shared registry if a key cannot be isolated, or writing a valid empty registry with `--empty-vpreg`).
+- **Colorizations, AltSound, PuP-Packs, Music, and DMDs:**
+  - Splits `altcolor/` into `serum/<rom>/` (`.cRZ`/`.cROM`) and `vni/<rom>/` (`.vni`/`.pal`), renaming `pin2dmd.*` and aliased ROM files to match the active ROM.
+  - Preserves `Music/` subfolders, handles dynamic `PlayMusic` folders/prefixes (e.g. `Music/TNA/`), and ignores PuP-Pack audio references.
+  - Copies both **UltraDMD** (`SetProjectFolder`) and **FlexDMD** (`.ProjectFolder =`) asset directories, external non-core `.vbs` scripts, sidecar `.ini`/`.pov`/`.directb2s`, and restores parked `.BG` backglasses.
+- **Popper media & `.info` metadata:** Copies per-table media (matching both `.vpx` stem and Popper `GameName`, plus `(1)` multi-file suffixes) into `medias/(Type) <Table>.ext` and writes VPX 10.9 `<Table>.info` JSON files with metadata and play stats.
+- **Safe transfer modes & atomic writes:** Dry-run by default. Choose `--execute` (copy), `--execute --hardlink` (save gigabytes on the same drive while still copying mutable saves), or `--execute --move` (moves single-table assets, always copies shared assets, and automatically downgrades to copy if any table failed to scan).
+- **Offline HTML + CSV reports & 10.9 pre-flight warnings:** Writes both `migration_report.csv` and a filterable, dark-mode `migration_report.html` flagging encrypted `.pac` colorizations (unsupported natively in 10.9 `vni`), legacy `VPinSPA.Controller` tables, dynamic `PlayMusic` calls, and `B2STableSettings.xml` overrides.
+
+---
+
+## Before & After Examples
+
+### Before: Legacy VPX < 10.8 Global Layout
+
+```text
+C:\
+├── Visual Pinball\
+│   ├── Tables\
+│   │   ├── Attack from Mars (Bally 1995).vpx
+│   │   ├── Attack from Mars (Bally 1995).BG          <-- parked backglass (PuP active)
+│   │   ├── Wizard of OZ (Original 2015).vpx
+│   │   ├── Wizard of OZ (Original 2015).directb2s
+│   │   └── WoZ.UltraDMD\                             <-- UltraDMD assets
+│   ├── POV\
+│   │   └── Attack from Mars (Bally 1995).pov
+│   ├── User\
+│   │   └── VPReg.stg                                 <-- one shared registry for all tables
+│   └── VPinMAME\
+│       ├── roms\
+│       │   ├── afm_113b.zip                          <-- 326 KB split clone
+│       │   └── afm_113.zip                           <-- 3.4 MB split-set parent
+│       ├── nvram\afm_113b.nv
+│       ├── cfg\afm_113b.cfg
+│       ├── altsound\afm_113b\
+│       └── altcolor\afm_113b\
+│           ├── pin2dmd.pal
+│           └── pin2dmd.vni
+└── PinUPSystem\
+    ├── PUPDatabase.db
+    ├── PUPVideos\
+    │   ├── afm_113b\
+    │   └── woz_original\
+    └── POPMedia\Visual Pinball X\
+        ├── BackGlass\Attack from Mars (Bally 1995).mp4
+        ├── PlayField\Attack from Mars (Bally 1995).mp4
+        ├── Wheel\Attack from Mars (Bally 1995).png
+        └── ...
 ```
+
+### After: VPX 10.9 Per-Table Folders
+
+```text
+C:\VisualPinball109\
+├── migration_report.csv
+├── migration_report.html                             <-- searchable, filterable offline report
+└── Tables\
+    ├── Attack from Mars (Bally 1995)\
+    │   ├── Attack from Mars (Bally 1995).vpx
+    │   ├── Attack from Mars (Bally 1995).directb2s   <-- restored from .BG
+    │   ├── Attack from Mars (Bally 1995).pov
+    │   ├── Attack from Mars (Bally 1995).info        <-- generated from Popper metadata/stats
+    │   ├── pinmame\
+    │   │   ├── roms\
+    │   │   │   ├── afm_113b.zip                      <-- active ROM
+    │   │   │   └── afm_113.zip                       <-- auto-detected split-set parent
+    │   │   ├── nvram\afm_113b.nv
+    │   │   └── cfg\afm_113b.cfg
+    │   ├── altsound\afm_113b\
+    │   ├── vni\afm_113b\
+    │   │   ├── afm_113b.pal                          <-- renamed from pin2dmd.pal
+    │   │   └── afm_113b.vni                          <-- renamed from pin2dmd.vni
+    │   ├── pupvideos\afm_113b\
+    │   ├── medias\
+    │   │   ├── (Backglass) Attack from Mars (Bally 1995).mp4
+    │   │   ├── (Playfield) Attack from Mars (Bally 1995).mp4
+    │   │   ├── (Wheel) Attack from Mars (Bally 1995).png
+    │   │   └── ...
+    │   └── user\
+    │       └── VPReg.stg                             <-- isolated per-table registry
+    └── Wizard of OZ (Original 2015)\
+        ├── Wizard of OZ (Original 2015).vpx
+        ├── Wizard of OZ (Original 2015).directb2s
+        ├── Wizard of OZ (Original 2015).info
+        ├── WoZ.UltraDMD\                             <-- matched from script SetProjectFolder
+        ├── pupvideos\woz_original\
+        ├── medias\...
+        └── user\
+            └── VPReg.stg                             <-- split with only WoZ high scores
+```
+
+---
+
+## Quick Start
+
+### Option 1: Interactive Wizard (Easiest)
+
+On Windows, double-click **`run_migrator.bat`**, or run with no arguments from a terminal:
+
+```bash
 python migrate_vpx109.py
 ```
 
-Or auto-discover your cabinet paths and generate an editable `migrate_vpx109.ini` first:
+The wizard auto-detects your cabinet, shows item counts for every folder, lets you override any path, saves `migrate_vpx109.ini`, and offers a dry-run preview or a 1-table test before migrating everything.
 
-```
+### Option 2: Editable Config File (`migrate_vpx109.ini`)
+
+```bash
+# 1. Auto-discover paths and generate a commented config file
 python migrate_vpx109.py --init
-# (Or scan a specific backup drive / root folder:)
+
+# (Optional: scan a backup drive or custom root instead)
 python migrate_vpx109.py --init --scan-root "E:\Pinball Backup"
-```
 
-Edit `migrate_vpx109.ini` if any path or option needs adjustment (it also supports `[exclude]`, `[rom_overrides]`, and `[pup_overrides]`). Subsequent runs automatically load `./migrate_vpx109.ini` (use `--config <file>` for another file, or `--no-config` to ignore it). CLI flags always override the config file.
-
-## Preview first
-
-```
+# 2. Review/edit migrate_vpx109.ini, then preview everything safely
 python migrate_vpx109.py --dry-run
-```
 
-That writes both `migration_report.csv` and a filterable, offline `migration_report.html` next to the destination Tables folder (pass `--no-html` to skip the HTML report) and changes nothing else. The default destination is `C:\VisualPinball109\Tables`.
-
-## Apply
-
-```
+# 3. Open migration_report.html in your browser, then apply
 python migrate_vpx109.py --execute
-python migrate_vpx109.py --execute --move
-python migrate_vpx109.py --execute --hardlink
 ```
 
-`--execute` copies. `--move` moves a file only when one table uses it (shared ROMs, music, scripts, PuP packs, and `VPReg.stg` are still copied, and `--move` automatically downgrades to `COPY` if any table fails to scan). `--hardlink` hardlinks immutable files on the same drive to save disk space while still copying mutable state (`.nv`, `.cfg`, `.ini`, `VPReg.stg`, `.info`, `alias.txt`).
+`migrate_vpx109.ini` is auto-loaded whenever it sits in the current folder (use `--config <path>` for another location or `--no-config` to ignore it). It also supports optional `[exclude]`, `[rom_overrides]`, and `[pup_overrides]` sections for edge-case tables. CLI flags always override values in the INI file.
 
-## Paths
+### Option 3: Transfer Modes
 
-With no flags, the script reads the Visual Pinball emulator row in `C:\PinUPSystem\PUPDatabase.db` and uses `EmuLaunchDir`, `DirGames`, `DirRoms`, and `DirMedia` when those folders exist. A row whose name contains `10.9` is not used as the source. Music, POV, Scripts, and User sit next to `DirGames`. VPinMAME is the parent of `DirRoms`. `PUPVideos` sits next to `POPMedia`. On Windows without a Popper database, the script falls back to the VPX/VPinMAME registry keys before using the built-in paths (`C:\Visual Pinball`, `C:\PinUPSystem`, and `C:\VisualPinball109\Tables`).
+```bash
+python migrate_vpx109.py --execute             # Copy everything (safest; leaves 10.8 untouched)
+python migrate_vpx109.py --execute --hardlink  # Hardlink immutable files on the same drive to save space
+python migrate_vpx109.py --execute --move      # Move single-table files; always copy shared assets
+```
 
-Any `--source-*` flag overrides the database. If you set `--source-vpx` or `--source-vpinmame` and leave a child flag unset, that child follows the parent you set. Pass `--source-popper-db` when the database is not in the default location.
+---
 
-## Options that change the copy
+## Common Options
 
-- `--empty-vpreg` writes an empty `user/VPReg.stg` for every table. By default, tables whose scripts call `SaveValue` or `LoadValue` receive a per-table split of `User/VPReg.stg` containing only their own registry entries when the table's key can be isolated, falling back to a copy of the shared registry otherwise. Tables that never call those functions get an empty registry either way.
-- `--no-split-parents` copies only the ROM zips named by the script (including conditional and commented-out alternate ROMs). By default, split PinMAME sets also copy their parent zip using `PinMAME -listclones` (on Windows), `VPinMAME/gamelist.txt` game-family matching, or a prefix/size heuristic fallback.
-- `--parked-b2s .BG` restores an exact-stem parked backglass to `<TableName>.directb2s`. The default extension is `.BG`. A real `.directb2s` is left in place.
-- `--include-tests` also migrates tables listed in the emulator `IgnoreFileScan` field. Those names are skipped otherwise.
-- `--recursive` also scans subfolders under `--source-tables` for `.vpx` files.
-- `--skip-menu-media` skips Popper's `Menu` folder instead of copying per-table `Menu` media.
-- `--only "Table Name"` limits the copy to one table. Repeat the flag for several. The share scan still covers the whole cabinet.
+| Flag | Description |
+| --- | --- |
+| `--init [FILE]` | Auto-discover cabinet paths and write an editable INI config (default `migrate_vpx109.ini`). |
+| `--scan-root DIR` | Scan a specific backup folder or drive root during `--init` or `--interactive`. |
+| `--config FILE` / `--no-config` | Load a specific INI file or ignore `./migrate_vpx109.ini`. |
+| `--interactive` | Launch the guided interactive wizard. |
+| `--dry-run` / `--execute` | Preview only (default) vs apply transfers. |
+| `--hardlink` / `--move` | Hardlink immutable assets on the same volume, or move single-table assets (shared files stay copied). |
+| `--only "Table Name"` | Apply to one table (repeatable). Share detection still scans the full cabinet. |
+| `--recursive` | Also scan subfolders under `--source-tables` for `.vpx` files. |
+| `--empty-vpreg` | Write an empty `user/VPReg.stg` in every table instead of splitting/copying `User/VPReg.stg`. |
+| `--no-split-parents` | Skip copying split-set parent ROM zips. |
+| `--parked-b2s .EXT` | Extension of parked backglasses to restore as `.directb2s` (default `.BG`). |
+| `--include-tests` | Also migrate tables listed in Popper's `IgnoreFileScan`. |
+| `--skip-menu-media` | Skip Popper's `Menu` folder instead of copying per-table `(Menu)` media. |
+| `--no-html` | Skip generating `migration_report.html` (write CSV only). |
+| `--self-test` | Run built-in parser, CFB reader/writer, config, and planning checks. |
 
-Popper media folders other than `System` (and `Menu` if `--skip-menu-media` is passed) are copied, matching both the `.vpx` filename stem and Popper's `GameName` (plus multi-file `(1)` suffixes). Known types keep the VPX 10.9 names (`(Backglass) Table Name.ext`). Any other folder keeps its own name.
+Any `--source-*` flag overrides both the INI file and Popper DB. Setting `--source-vpx` or `--source-vpinmame` carries unset child folders along with it. Run `python migrate_vpx109.py --help` for the full list of path overrides.
 
-Install `olefile` (`pip install -r requirements.txt`) to read table scripts directly and split `VPReg.stg` per table. `vpxtool` is optional (pass `--vpxtool` to prefer it).
+## After Migrating (PinUP Popper Notes)
+
+This tool intentionally leaves `PUPDatabase.db` untouched so your 10.8 cabinet stays playable during the transition:
+
+1. Install VPX 10.9 x64 alongside your 10.8 install and run `VPinballX_BGFX64.exe` once to set your Tables folder and display layout (`ScreenRes.txt` is not used by 10.9).
+2. Add a new **VPX 10.9** emulator in PinUP Popper launching `VPinballX_BGFX64.exe -play "[GAMEFULLNAME]"` with **subfolder scanning** enabled.
+3. Test individual tables directly in VPX 10.9 first, review any warnings in `migration_report.html` (such as `.pac` colorizations or `B2STableSettings.xml` overrides), and widen your Popper playlist SQL to include both emulators while transitioning.
