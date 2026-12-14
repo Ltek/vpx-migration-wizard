@@ -4,13 +4,31 @@ Copy a Visual Pinball 10.8 cabinet, with PinUP Popper media, into the per-table 
 
 The script reads tables, ROMs, music, PuP packs, and Popper media. It does not modify the Popper database or DOF. It leaves the 10.8 install in place unless you pass `--execute --move`.
 
+## Quick start (guided wizard or editable config)
+
+Run with no arguments on a terminal (or pass `--interactive`) to launch the guided setup wizard:
+
+```
+python migrate_vpx109.py
+```
+
+Or auto-discover your cabinet paths and generate an editable `migrate_vpx109.ini` first:
+
+```
+python migrate_vpx109.py --init
+# (Or scan a specific backup drive / root folder:)
+python migrate_vpx109.py --init --scan-root "E:\Pinball Backup"
+```
+
+Edit `migrate_vpx109.ini` if any path or option needs adjustment (it also supports `[exclude]`, `[rom_overrides]`, and `[pup_overrides]`). Subsequent runs automatically load `./migrate_vpx109.ini` (use `--config <file>` for another file, or `--no-config` to ignore it). CLI flags always override the config file.
+
 ## Preview first
 
 ```
 python migrate_vpx109.py --dry-run
 ```
 
-That writes `migration_report.csv` next to the destination Tables folder and changes nothing else. The default destination is `C:\VisualPinball109\Tables`.
+That writes both `migration_report.csv` and a filterable, offline `migration_report.html` next to the destination Tables folder (pass `--no-html` to skip the HTML report) and changes nothing else. The default destination is `C:\VisualPinball109\Tables`.
 
 ## Apply
 

@@ -8,5 +8,7 @@ venv/
 
 # Local test output & cabinet data
 sample-tables/
+migrate_vpx109.ini
 *migration_report.csv
+*migration_report.html
 *.migrate_tmp

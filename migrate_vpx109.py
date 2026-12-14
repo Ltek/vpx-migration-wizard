@@ -70,7 +70,9 @@ Install the only third-party dependency (used to read table scripts and split VP
 from __future__ import annotations
 
 import argparse
+import configparser
 import csv
+import html
 import json
 import os
 import re
@@ -115,6 +117,7 @@ DEFAULT_POPPER_MEDIA = r"C:\PinUPSystem\POPMedia\Visual Pinball X"
 DEFAULT_PUPVIDEOS = r"C:\PinUPSystem\PUPVideos"
 DEFAULT_POPPER_DB = r"C:\PinUPSystem\PUPDatabase.db"
 DEFAULT_DEST_TABLES = r"C:\VisualPinball109\Tables"
+DEFAULT_CONFIG_NAME = "migrate_vpx109.ini"
 
 # Shipped with VPX. Referenced by GetTextFile, but they belong to the 10.9
 # install rather than to one table. Names are compared case-insensitively.
@@ -1851,6 +1854,514 @@ def discover_windows_registry() -> dict[str, str]:
     return found
 
 
+@dataclass
+class DiscoveredPath:
+    """One auto-discovered cabinet path with its provenance and item summary."""
+
+    path: Path | None
+    source: str
+    summary: str = ""
+
+
+@dataclass
+class ConfigOverrides:
+    """Settings and per-table overrides loaded from ``migrate_vpx109.ini``."""
+
+    paths: dict[str, str] = field(default_factory=dict)
+    options: dict[str, object] = field(default_factory=dict)
+    exclude: set[str] = field(default_factory=set)
+    rom_overrides: dict[str, str] = field(default_factory=dict)
+    pup_overrides: dict[str, str] = field(default_factory=dict)
+
+
+PATH_CONFIG_KEYS: tuple[tuple[str, str, str], ...] = (
+    ("source_vpx", "Visual Pinball root", "dir"),
+    ("source_tables", "Tables folder (.vpx)", "dir"),
+    ("source_music", "Music folder", "dir"),
+    ("source_user", "User folder (VPReg.stg)", "dir"),
+    ("source_scripts", "Scripts folder (.vbs)", "dir"),
+    ("source_pov", "POV folder (.pov)", "dir"),
+    ("source_vpinmame", "VPinMAME root", "dir"),
+    ("source_roms", "PinMAME ROM zips", "dir"),
+    ("source_nvram", "PinMAME NVRAM (.nv)", "dir"),
+    ("source_cfg", "PinMAME cfg (.cfg)", "dir"),
+    ("source_altsound", "AltSound folder", "dir"),
+    ("source_altcolor", "AltColor folder", "dir"),
+    ("source_samples", "PinMAME samples", "dir"),
+    ("source_vpmalias", "VPMAlias.txt", "file"),
+    ("source_vpmalias_sharkus", "VPMAlias.sharkus.txt", "file"),
+    ("source_popper_db", "PinUP Popper DB", "file"),
+    ("source_popper_media", "Popper POPMedia", "dir"),
+    ("source_pupvideos", "PinUP PUPVideos", "dir"),
+)
+
+
+def _remap_under_scan_root(raw_path: str, scan_root: Path | None) -> Path | None:
+    """Resolve a path directly, or remap a Windows ``C:\\...`` path under ``scan_root``."""
+
+    if not raw_path:
+        return None
+    direct = existing_dir(raw_path)
+    if direct is not None:
+        return direct
+    if scan_root is None:
+        return None
+    normalized = raw_path.replace("\\", "/")
+    match = re.match(r"^[A-Za-z]:/(.*)$", normalized)
+    if not match:
+        return None
+    rel = match.group(1).strip("/")
+    candidate = scan_root / Path(*rel.split("/")) if rel else scan_root
+    try:
+        if candidate.is_dir():
+            return candidate
+    except OSError:
+        return None
+    return None
+
+
+def _candidate_roots(scan_root: Path | None) -> list[Path]:
+    """Candidate root directories to probe for Visual Pinball & PinUPSystem installs."""
+
+    roots: list[Path] = []
+    if scan_root is not None:
+        roots.append(scan_root)
+    if sys.platform == "win32":
+        for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+            drive = Path(f"{letter}:\\")
+            try:
+                if drive.is_dir():
+                    roots.append(drive)
+            except OSError:
+                continue
+    return roots
+
+
+def _summarize_path(key: str, path: Path | None) -> str:
+    if path is None:
+        return ""
+    try:
+        if key in {"source_vpmalias", "source_vpmalias_sharkus"}:
+            if not path.is_file():
+                return ""
+            lines = [
+                line.strip()
+                for line in read_text(path).splitlines()
+                if line.strip() and not line.strip().startswith("#") and "," in line
+            ]
+            return f"{len(lines)} alias(es)"
+        if key == "source_popper_db":
+            return "readable SQLite DB" if path.is_file() else ""
+        if not path.is_dir():
+            return ""
+        entries = list(path.iterdir())
+        if key == "source_tables":
+            count = sum(1 for p in entries if p.is_file() and p.suffix.casefold() == ".vpx")
+            return f"{count} .vpx tables"
+        if key == "source_roms":
+            count = sum(1 for p in entries if p.is_file() and p.suffix.casefold() == ".zip")
+            return f"{count} ROM zips"
+        if key == "source_nvram":
+            count = sum(1 for p in entries if p.is_file() and p.suffix.casefold() == ".nv")
+            return f"{count} .nv files"
+        if key == "source_cfg":
+            count = sum(1 for p in entries if p.is_file() and p.suffix.casefold() == ".cfg")
+            return f"{count} .cfg files"
+        if key == "source_samples":
+            count = sum(1 for p in entries if p.is_file() and p.suffix.casefold() == ".zip")
+            return f"{count} sample zips"
+        if key in {"source_altsound", "source_altcolor", "source_pupvideos"}:
+            count = sum(1 for p in entries if p.is_dir())
+            return f"{count} folders"
+        if key == "source_pov":
+            count = sum(1 for p in entries if p.is_file() and p.suffix.casefold() == ".pov")
+            return f"{count} .pov files"
+        if key == "source_scripts":
+            count = sum(1 for p in entries if p.is_file() and p.suffix.casefold() == ".vbs")
+            return f"{count} .vbs scripts"
+        if key == "source_music":
+            files = sum(1 for p in entries if p.is_file())
+            dirs = sum(1 for p in entries if p.is_dir())
+            return f"{files} files, {dirs} subfolders"
+        if key == "source_user":
+            vpreg = next((p for p in entries if p.name.casefold() == "vpreg.stg" and p.is_file()), None)
+            if vpreg is not None and olefile is not None:
+                try:
+                    storages = read_vpreg_storages(vpreg)
+                    return f"{len(entries)} files (VPReg.stg: {len(storages)} tables)"
+                except Exception:
+                    pass
+            return f"{len(entries)} files"
+        if key == "source_popper_media":
+            dirs = [p.name for p in entries if p.is_dir() and p.name.casefold() != "system"]
+            return f"{len(dirs)} media folders"
+        return "found"
+    except OSError:
+        return ""
+
+
+def discover_cabinet(
+    scan_root: Path | None = None, explicit_popper_db: Path | None = None
+) -> dict[str, DiscoveredPath]:
+    """Auto-discover legacy VPX 10.8, VPinMAME, and PinUP Popper folders.
+
+    Checks (in order):
+    1. Explicit Popper DB, ``scan_root``, and common Windows Popper / Baller Installer paths.
+    2. Windows Registry (VPX & VPinMAME) when Popper is absent.
+    3. Drive-root scan for ``Visual Pinball`` and ``vPinball\\VisualPinball`` (Baller Installer).
+    """
+
+    roots = _candidate_roots(scan_root)
+    result: dict[str, DiscoveredPath] = {}
+
+    # 1. Locate PUPDatabase.db
+    db_path: Path | None = None
+    db_source = ""
+    if explicit_popper_db is not None and explicit_popper_db.is_file():
+        db_path = explicit_popper_db
+        db_source = "explicit flag"
+    else:
+        db_candidates: list[tuple[Path, str]] = []
+        for root in roots:
+            db_candidates.append((root / "PinUPSystem" / "PUPDatabase.db", "PinUPSystem scan"))
+            db_candidates.append(
+                (root / "vPinball" / "PinUPSystem" / "PUPDatabase.db", "Baller Installer scan")
+            )
+        if scan_root is None:
+            db_candidates.append((Path(DEFAULT_POPPER_DB), "default path"))
+        for candidate, label in db_candidates:
+            try:
+                if candidate.is_file():
+                    db_path = candidate
+                    db_source = label
+                    break
+            except OSError:
+                continue
+
+    emulator = load_popper_emulator(db_path) if db_path is not None else None
+    reg = {} if (emulator is not None or scan_root is not None) else discover_windows_registry()
+
+    def pick_dir(candidates: Sequence[tuple[Path | None, str]]) -> DiscoveredPath:
+        for cand, src in candidates:
+            if cand is not None:
+                try:
+                    if cand.is_dir():
+                        return DiscoveredPath(cand, src)
+                except OSError:
+                    continue
+        return DiscoveredPath(None, "not found")
+
+    def pick_file(candidates: Sequence[tuple[Path | None, str]]) -> DiscoveredPath:
+        for cand, src in candidates:
+            if cand is not None:
+                try:
+                    if cand.is_file():
+                        return DiscoveredPath(cand, src)
+                except OSError:
+                    continue
+        return DiscoveredPath(None, "not found")
+
+    result["source_popper_db"] = (
+        DiscoveredPath(db_path, db_source) if db_path is not None else DiscoveredPath(None, "not found")
+    )
+
+    # 2. Locate VPX root & Tables
+    vpx_candidates: list[tuple[Path | None, str]] = []
+    tables_candidates: list[tuple[Path | None, str]] = []
+    if emulator is not None:
+        vpx_candidates.append((_remap_under_scan_root(emulator.launch_dir, scan_root), "Popper DB"))
+        tables_candidates.append((_remap_under_scan_root(emulator.games_dir, scan_root), "Popper DB"))
+    if reg.get("tables"):
+        reg_tables = existing_dir(reg["tables"])
+        tables_candidates.append((reg_tables, "Windows Registry"))
+        if reg_tables is not None:
+            vpx_candidates.append((reg_tables.parent, "Windows Registry"))
+    for root in roots:
+        for sub, label in (
+            (Path("Visual Pinball"), "drive scan"),
+            (Path("vPinball") / "VisualPinball", "Baller Installer scan"),
+            (Path("vPinball") / "Visual Pinball", "Baller Installer scan"),
+        ):
+            cand = root / sub
+            vpx_candidates.append((cand, label))
+            tables_candidates.append((cand / "Tables", label))
+    if scan_root is None:
+        vpx_candidates.append((Path(DEFAULT_SOURCE_VPX), "default path"))
+        tables_candidates.append((Path(DEFAULT_SOURCE_TABLES), "default path"))
+
+    vpx_found = pick_dir(vpx_candidates)
+    tables_found = pick_dir(tables_candidates)
+    if vpx_found.path is None and tables_found.path is not None:
+        vpx_found = DiscoveredPath(tables_found.path.parent, tables_found.source)
+    if tables_found.path is None and vpx_found.path is not None:
+        tables_found = pick_dir([(vpx_found.path / "Tables", vpx_found.source)])
+    result["source_vpx"] = vpx_found
+    result["source_tables"] = tables_found
+
+    vpx_parent = tables_found.path.parent if tables_found.path is not None else vpx_found.path
+    vpx_src = tables_found.source if tables_found.path is not None else vpx_found.source
+    for key, child_name, reg_key in (
+        ("source_music", "Music", ""),
+        ("source_user", "User", ""),
+        ("source_scripts", "Scripts", ""),
+        ("source_pov", "POV", "pov"),
+    ):
+        cands: list[tuple[Path | None, str]] = []
+        if reg_key and reg.get(reg_key):
+            cands.append((existing_dir(reg[reg_key]), "Windows Registry"))
+        if vpx_parent is not None:
+            cands.append((vpx_parent / child_name, f"under {vpx_src}"))
+        if vpx_found.path is not None and vpx_found.path != vpx_parent:
+            cands.append((vpx_found.path / child_name, f"under {vpx_found.source}"))
+        result[key] = pick_dir(cands)
+
+    # 3. Locate VPinMAME & children
+    roms_candidates: list[tuple[Path | None, str]] = []
+    vpin_candidates: list[tuple[Path | None, str]] = []
+    if emulator is not None and emulator.roms_dir:
+        rdir = _remap_under_scan_root(emulator.roms_dir, scan_root)
+        roms_candidates.append((rdir, "Popper DB"))
+        if rdir is not None:
+            vpin_candidates.append((rdir.parent, "Popper DB"))
+    if reg.get("roms"):
+        rdir = existing_dir(reg["roms"])
+        roms_candidates.append((rdir, "Windows Registry"))
+        if rdir is not None:
+            vpin_candidates.append((rdir.parent, "Windows Registry"))
+    if vpx_found.path is not None:
+        vpin_candidates.append((vpx_found.path / "VPinMAME", f"under {vpx_found.source}"))
+        roms_candidates.append((vpx_found.path / "VPinMAME" / "roms", f"under {vpx_found.source}"))
+    for root in roots:
+        for sub, label in (
+            (Path("Visual Pinball") / "VPinMAME", "drive scan"),
+            (Path("vPinball") / "VisualPinball" / "VPinMAME", "Baller Installer scan"),
+            (Path("VPinMAME"), "drive scan"),
+        ):
+            vpin_candidates.append((root / sub, label))
+            roms_candidates.append((root / sub / "roms", label))
+
+    vpin_found = pick_dir(vpin_candidates)
+    roms_found = pick_dir(roms_candidates)
+    if vpin_found.path is None and roms_found.path is not None:
+        vpin_found = DiscoveredPath(roms_found.path.parent, roms_found.source)
+    result["source_vpinmame"] = vpin_found
+    result["source_roms"] = roms_found
+
+    for key, child_name, reg_key in (
+        ("source_nvram", "nvram", "nvram"),
+        ("source_cfg", "cfg", "cfg"),
+        ("source_altsound", "altsound", ""),
+        ("source_altcolor", "altcolor", ""),
+        ("source_samples", "samples", "samples"),
+    ):
+        cands = []
+        if reg_key and reg.get(reg_key):
+            cands.append((existing_dir(reg[reg_key]), "Windows Registry"))
+        if vpin_found.path is not None:
+            cands.append((vpin_found.path / child_name, f"under {vpin_found.source}"))
+        result[key] = pick_dir(cands)
+
+    for key, fname in (
+        ("source_vpmalias", "VPMAlias.txt"),
+        ("source_vpmalias_sharkus", "VPMAlias.sharkus.txt"),
+    ):
+        cands = []
+        if vpin_found.path is not None:
+            cands.append((vpin_found.path / fname, f"under {vpin_found.source}"))
+        result[key] = pick_file(cands)
+
+    # 4. Locate Popper media & PUPVideos
+    media_candidates: list[tuple[Path | None, str]] = []
+    pup_candidates: list[tuple[Path | None, str]] = []
+    if emulator is not None and emulator.media_dir:
+        mdir = _remap_under_scan_root(emulator.media_dir, scan_root)
+        media_candidates.append((mdir, "Popper DB"))
+        if mdir is not None and mdir.parent.name.casefold() == "popmedia":
+            pup_candidates.append((mdir.parent.parent / "PUPVideos", "beside Popper media"))
+    if db_path is not None:
+        pup_root_cand = db_path.parent
+        media_candidates.append((pup_root_cand / "POPMedia" / "Visual Pinball X", "beside Popper DB"))
+        pup_candidates.append((pup_root_cand / "PUPVideos", "beside Popper DB"))
+    for root in roots:
+        for base, label in (
+            (root / "PinUPSystem", "drive scan"),
+            (root / "vPinball" / "PinUPSystem", "Baller Installer scan"),
+        ):
+            media_candidates.append((base / "POPMedia" / "Visual Pinball X", label))
+            pup_candidates.append((base / "PUPVideos", label))
+    result["source_popper_media"] = pick_dir(media_candidates)
+    result["source_pupvideos"] = pick_dir(pup_candidates)
+
+    for key, item in result.items():
+        item.summary = _summarize_path(key, item.path)
+    return result
+
+
+def render_config_ini(
+    discovered: dict[str, DiscoveredPath],
+    dest_tables: str = DEFAULT_DEST_TABLES,
+    mode: str = "copy",
+    recursive: bool = False,
+    include_tests: bool = False,
+    skip_menu_media: bool = False,
+    empty_vpreg: bool = False,
+    split_parents: bool = True,
+    parked_b2s: str = ".BG",
+    html_report: bool = True,
+) -> str:
+    """Format a human-readable, commented ``migrate_vpx109.ini`` file."""
+
+    lines: list[str] = [
+        "# migrate_vpx109.ini - generated by migrate_vpx109.py --init",
+        "# Edit any path or option below, then run:",
+        "#   python migrate_vpx109.py --dry-run",
+        "#   python migrate_vpx109.py --execute",
+        "# Command-line flags always override values in this file.",
+        "",
+        "[paths]",
+    ]
+    for key, label, _kind in PATH_CONFIG_KEYS:
+        item = discovered.get(key)
+        if item is not None and item.path is not None:
+            detail = f" ({item.summary})" if item.summary else ""
+            lines.append(f"# {label}: found via {item.source}{detail}")
+            lines.append(f"{key} = {item.path}")
+        else:
+            lines.append(f"# {label}: NOT FOUND - set manually if used")
+            lines.append(f"{key} =")
+    lines.extend(
+        [
+            "",
+            "# Destination folder where per-table VPX 10.9 folders will be created",
+            f"dest_tables = {dest_tables}",
+            "# Optional custom CSV report path (default: <dest_tables parent>/migration_report.csv)",
+            "report =",
+            "",
+            "[options]",
+            "# Transfer mode: copy | hardlink | move",
+            "#   copy     = safest, leaves 10.8 untouched",
+            "#   hardlink = saves disk space on the same drive (mutable state is still copied)",
+            "#   move     = moves single-table files, copies shared files",
+            f"mode = {mode}",
+            f"recursive = {'true' if recursive else 'false'}",
+            f"include_tests = {'true' if include_tests else 'false'}",
+            f"skip_menu_media = {'true' if skip_menu_media else 'false'}",
+            f"empty_vpreg = {'true' if empty_vpreg else 'false'}",
+            f"split_parents = {'true' if split_parents else 'false'}",
+            f"parked_b2s = {parked_b2s}",
+            f"html_report = {'true' if html_report else 'false'}",
+            "",
+            "[exclude]",
+            "# Optional: list table names (without .vpx) to skip, one per line as `Table Name = true`",
+            "# Example Test Table = true",
+            "",
+            "[rom_overrides]",
+            "# Optional: force the active ROM name for a specific table",
+            "# My Modded Table = afm_113b",
+            "",
+            "[pup_overrides]",
+            "# Optional: force the PuP-Pack folder name for a specific table",
+            "# My Modded Table = my_pup_folder",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _parse_bool(value: str, default: bool) -> bool:
+    low = value.strip().casefold()
+    if low in {"1", "true", "yes", "on"}:
+        return True
+    if low in {"0", "false", "no", "off"}:
+        return False
+    return default
+
+
+def load_config_ini(path: Path) -> ConfigOverrides:
+    """Read ``migrate_vpx109.ini`` without percent-interpolation surprises."""
+
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    parser.optionxform = str  # preserve table-name casing in [exclude] / overrides
+    parser.read_string(read_text(path))
+    cfg = ConfigOverrides()
+    if parser.has_section("paths"):
+        for key, val in parser.items("paths"):
+            cleaned = val.strip()
+            if cleaned:
+                cfg.paths[key.strip().casefold()] = cleaned
+    if parser.has_section("options"):
+        for key, val in parser.items("options"):
+            k = key.strip().casefold()
+            cleaned = val.strip()
+            if not cleaned:
+                continue
+            if k == "mode":
+                cfg.options["mode"] = cleaned.casefold()
+            elif k in {
+                "recursive",
+                "include_tests",
+                "skip_menu_media",
+                "empty_vpreg",
+                "split_parents",
+                "html_report",
+            }:
+                cfg.options[k] = _parse_bool(cleaned, False)
+            elif k == "parked_b2s":
+                cfg.options["parked_b2s"] = cleaned
+    if parser.has_section("exclude"):
+        for table_name, val in parser.items("exclude"):
+            if _parse_bool(val, True):
+                name = table_name.strip()
+                if name:
+                    cfg.exclude.add(name.casefold())
+                    cfg.exclude.add(Path(name).stem.casefold())
+    if parser.has_section("rom_overrides"):
+        for table_name, rom_name in parser.items("rom_overrides"):
+            if table_name.strip() and rom_name.strip():
+                cfg.rom_overrides[Path(table_name.strip()).stem.casefold()] = rom_name.strip()
+    if parser.has_section("pup_overrides"):
+        for table_name, pup_name in parser.items("pup_overrides"):
+            if table_name.strip() and pup_name.strip():
+                cfg.pup_overrides[Path(table_name.strip()).stem.casefold()] = pup_name.strip()
+    return cfg
+
+
+def apply_config_to_args(
+    args: argparse.Namespace, cfg: ConfigOverrides, explicit_dests: set[str]
+) -> None:
+    """Apply loaded INI settings for any argument not explicitly passed on the CLI."""
+
+    for key, val in cfg.paths.items():
+        if hasattr(args, key) and key not in explicit_dests:
+            setattr(args, key, val)
+    mode = str(cfg.options.get("mode", "")).casefold()
+    if mode == "move" and "move" not in explicit_dests and "hardlink" not in explicit_dests:
+        args.move = True
+    elif mode == "hardlink" and "move" not in explicit_dests and "hardlink" not in explicit_dests:
+        args.hardlink = True
+    for opt_key in ("recursive", "include_tests", "skip_menu_media", "empty_vpreg"):
+        if opt_key in cfg.options and opt_key not in explicit_dests:
+            setattr(args, opt_key, bool(cfg.options[opt_key]))
+    if "split_parents" in cfg.options and "no_split_parents" not in explicit_dests:
+        args.no_split_parents = not bool(cfg.options["split_parents"])
+    if "html_report" in cfg.options and "no_html" not in explicit_dests:
+        args.no_html = not bool(cfg.options["html_report"])
+    if "parked_b2s" in cfg.options and "parked_b2s" not in explicit_dests:
+        args.parked_b2s = str(cfg.options["parked_b2s"])
+    args._config_overrides = cfg
+
+
+def print_discovery_summary(discovered: dict[str, DiscoveredPath]) -> None:
+    print("\nDetected cabinet layout:")
+    for idx, (key, label, _kind) in enumerate(PATH_CONFIG_KEYS, start=1):
+        item = discovered.get(key)
+        if item is not None and item.path is not None:
+            detail = f"  [{item.summary}]" if item.summary else ""
+            print(f"  {idx:2d}. [OK] {label:<24} {item.path}  ({item.source}){detail}")
+        else:
+            print(f"  {idx:2d}. [--] {label:<24} (not found)")
+
+
 def resolve_rom(
     script_rom: str, aliases: dict[str, str], zips: dict[str, Path]
 ) -> tuple[Path | None, list[str]]:
@@ -2013,7 +2524,18 @@ def analyze_table(
             "script uses legacy VPinSPA.Controller (not supported by VPX 10.9's built-in PinMAME plugin)"
         )
 
-    if info.pup_packs:
+    rom_override = cabinet.rom_overrides.get(plan.stem.casefold())
+    if rom_override:
+        if plan.rom and plan.rom.casefold() != rom_override.casefold():
+            info.alternate_roms.append(plan.rom)
+        plan.rom = rom_override
+        plan.rom_source = "config override"
+
+    pup_override = cabinet.pup_overrides.get(plan.stem.casefold())
+    if pup_override:
+        plan.pup_pack = pup_override
+        plan.pup_explicit = True
+    elif info.pup_packs:
         plan.pup_pack = info.pup_packs[-1]
         plan.pup_explicit = True
     elif plan.rom:
@@ -2903,7 +3425,14 @@ def resolve_layout(args: argparse.Namespace) -> SourceLayout:
         popper_db=database,
         dest=dest,
         report=Path(args.report) if args.report else dest.parent / "migration_report.csv",
-        skip_stems=ignore_keys(emulator.ignore_file_scan) if emulator else set(),
+        skip_stems=(
+            (ignore_keys(emulator.ignore_file_scan) if emulator else set())
+            | (
+                getattr(args, "_config_overrides", ConfigOverrides()).exclude
+                if isinstance(getattr(args, "_config_overrides", None), ConfigOverrides)
+                else set()
+            )
+        ),
     )
 
 
@@ -2956,6 +3485,8 @@ class Cabinet:
     b2s_settings: set[str] = field(default_factory=set)
     vpreg_storages: dict[str, tuple[str, dict[str, bytes]]] = field(default_factory=dict)
     pup_audio_cache: dict[str, set[str]] = field(default_factory=dict)
+    rom_overrides: dict[str, str] = field(default_factory=dict)
+    pup_overrides: dict[str, str] = field(default_factory=dict)
     prefer_vpxtool: bool = False
 
     @classmethod
@@ -2999,6 +3530,16 @@ class Cabinet:
             clone_parents=load_pinmame_clones(layout.vpinmame),
             gamelist_families=load_gamelist_families(layout.vpinmame),
             b2s_settings=load_b2s_settings(layout.tables),
+            rom_overrides=(
+                dict(args._config_overrides.rom_overrides)
+                if isinstance(getattr(args, "_config_overrides", None), ConfigOverrides)
+                else {}
+            ),
+            pup_overrides=(
+                dict(args._config_overrides.pup_overrides)
+                if isinstance(getattr(args, "_config_overrides", None), ConfigOverrides)
+                else {}
+            ),
             prefer_vpxtool=bool(args.vpxtool),
         )
         if layout.altsound.is_dir():
@@ -3281,6 +3822,237 @@ def write_report(plans: Sequence[TablePlan], report: Path, dry_run: bool) -> Non
             )
 
 
+def write_html_report(
+    plans: Sequence[TablePlan],
+    html_path: Path,
+    dry_run: bool,
+    bytes_planned: int,
+) -> None:
+    """Write a self-contained, offline HTML report with search and category filters."""
+
+    html_path.parent.mkdir(parents=True, exist_ok=True)
+    esc = html.escape
+    total_tables = len(plans)
+    warn_tables = sum(1 for p in plans if p.warnings)
+    missing_rom_tables = sum(1 for p in plans if any(m.startswith("ROM ") for m in p.missing))
+    missing_b2s_tables = sum(1 for p in plans if "directb2s" in p.missing)
+    pac_tables = sum(1 for p in plans if any(".pac" in w for w in p.warnings))
+    dyn_music_tables = sum(1 for p in plans if any("PlayMusic" in w for w in p.warnings))
+    split_vpreg_tables = sum(
+        1 for p in plans if any(t.kind == "vpreg" and "split from" in t.note for t in p.transfers)
+    )
+    error_tables = sum(
+        1 for p in plans if p.error or any(t.status == "error" for t in p.transfers)
+    )
+    mode_label = "DRY-RUN" if dry_run else "EXECUTE"
+
+    rows_html: list[str] = []
+    for plan in plans:
+        tags: list[str] = []
+        if plan.warnings:
+            tags.append("warnings")
+        if any(m.startswith("ROM ") for m in plan.missing):
+            tags.append("missing-rom")
+        if "directb2s" in plan.missing:
+            tags.append("missing-b2s")
+        if any(".pac" in w for w in plan.warnings):
+            tags.append("pac")
+        if any("PlayMusic" in w for w in plan.warnings):
+            tags.append("dyn-music")
+        vpreg_tr = next((t for t in plan.transfers if t.kind == "vpreg"), None)
+        vpreg_badge = "empty"
+        if vpreg_tr is not None:
+            if "split from" in vpreg_tr.note:
+                tags.append("split-vpreg")
+                vpreg_badge = "split"
+            elif "shared" in vpreg_tr.note:
+                vpreg_badge = "shared"
+        if plan.error or any(t.status == "error" for t in plan.transfers):
+            tags.append("errors")
+
+        rom_bits: list[str] = []
+        if plan.rom:
+            rom_bits.append(f"<code>{esc(plan.rom)}</code>")
+            if plan.base_rom and plan.base_rom.casefold() != plan.rom.casefold():
+                rom_bits.append(f"&rarr; <code>{esc(plan.base_rom)}</code>")
+        else:
+            rom_bits.append("<span class='muted'>(none)</span>")
+        if plan.parent_roms:
+            rom_bits.append(
+                "<div class='sub'>parents: "
+                + ", ".join(f"<code>{esc(p)}</code>" for p in plan.parent_roms)
+                + "</div>"
+            )
+        if plan.alternate_roms:
+            rom_bits.append(
+                "<div class='sub'>alternates: "
+                + ", ".join(f"<code>{esc(a)}</code>" for a in plan.alternate_roms)
+                + "</div>"
+            )
+
+        warn_html = "".join(f"<div class='warn-item'>{esc(w)}</div>" for w in plan.warnings)
+        if plan.error:
+            warn_html = f"<div class='err-item'>ERROR: {esc(plan.error)}</div>" + warn_html
+        miss_html = "".join(f"<div class='miss-item'>{esc(m)}</div>" for m in plan.missing)
+
+        transfer_lines: list[str] = []
+        for tr in plan.transfers:
+            rel = tr.dest.relative_to(plan.dest_dir).as_posix()
+            note = ""
+            if tr.kind == "info":
+                note = " (from Popper)" if plan.used_popper else " (generated)"
+            elif tr.note and tr.kind != "alias":
+                note = f" ({tr.note})"
+            status_tag = f" [{tr.status}]" if tr.status else ""
+            transfer_lines.append(
+                f"<li><span class='act act-{esc(tr.action.lower())}'>{esc(tr.action)}</span> "
+                f"<code>{esc(rel)}</code>{esc(note)}{esc(status_tag)}</li>"
+            )
+        details_html = (
+            f"<details><summary>{len(plan.transfers)} items</summary>"
+            f"<ul class='xfer-list'>{''.join(transfer_lines)}</ul></details>"
+        )
+
+        search_blob = " ".join(
+            [
+                plan.stem,
+                plan.rom or "",
+                plan.base_rom or "",
+                *plan.parent_roms,
+                *plan.alternate_roms,
+                plan.pup_pack or "",
+            ]
+        ).casefold()
+        pup_cell = (
+            f"<code>{esc(plan.pup_pack)}</code>"
+            if plan.pup_pack
+            else '<span class="muted">-</span>'
+        )
+        warn_cell = warn_html or '<span class="muted">-</span>'
+        miss_cell = miss_html or '<span class="muted">-</span>'
+        rows_html.append(
+            f"<tr data-tags='{esc(' '.join(tags))}' data-search='{esc(search_blob)}'>"
+            f"<td><strong>{esc(plan.stem)}</strong>{details_html}</td>"
+            f"<td>{''.join(rom_bits)}</td>"
+            f"<td>{pup_cell}</td>"
+            f"<td><span class='badge b-{vpreg_badge}'>{vpreg_badge}</span></td>"
+            f"<td>{warn_cell}</td>"
+            f"<td>{miss_cell}</td>"
+            f"</tr>"
+        )
+
+    page = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VPX 10.9 Migration Report ({mode_label})</title>
+<style>
+  :root {{ --bg:#0f131a; --card:#171d27; --border:#283244; --text:#e6edf3; --muted:#8b97a8; --accent:#58a6ff; --warn:#e3b341; --err:#f85149; --ok:#3fb950; }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; padding:20px; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }}
+  h1 {{ margin:0 0 4px; font-size:20px; }}
+  .subtitle {{ color:var(--muted); margin-bottom:16px; }}
+  .cards {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:10px; margin-bottom:16px; }}
+  .card {{ background:var(--card); border:1px solid var(--border); border-radius:8px; padding:12px; }}
+  .card .num {{ font-size:22px; font-weight:700; }}
+  .card .lbl {{ color:var(--muted); font-size:12px; margin-top:2px; }}
+  .toolbar {{ display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:14px; }}
+  input[type=search] {{ background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:7px 10px; min-width:240px; font-size:13px; }}
+  .pill {{ background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:999px; padding:5px 11px; cursor:pointer; font-size:12px; }}
+  .pill.active {{ background:var(--accent); color:#0b1117; border-color:var(--accent); font-weight:600; }}
+  table {{ width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--border); border-radius:8px; overflow:hidden; }}
+  th, td {{ text-align:left; vertical-align:top; padding:9px 10px; border-bottom:1px solid var(--border); }}
+  th {{ background:#121822; font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); position:sticky; top:0; }}
+  tr.hidden {{ display:none; }}
+  code {{ background:#0c1016; padding:1px 5px; border-radius:4px; font-size:12px; }}
+  .muted {{ color:var(--muted); }}
+  .sub {{ font-size:12px; color:var(--muted); margin-top:3px; }}
+  .warn-item {{ color:var(--warn); font-size:12px; margin-bottom:3px; }}
+  .miss-item {{ color:#ff9b71; font-size:12px; margin-bottom:2px; }}
+  .err-item {{ color:var(--err); font-weight:600; font-size:12px; margin-bottom:3px; }}
+  .badge {{ display:inline-block; padding:2px 7px; border-radius:999px; font-size:11px; font-weight:600; }}
+  .b-split {{ background:rgba(63,185,80,.18); color:var(--ok); }}
+  .b-shared {{ background:rgba(227,179,65,.18); color:var(--warn); }}
+  .b-empty {{ background:rgba(139,151,168,.15); color:var(--muted); }}
+  details {{ margin-top:4px; }}
+  summary {{ cursor:pointer; color:var(--accent); font-size:12px; }}
+  .xfer-list {{ margin:6px 0 0; padding-left:16px; font-size:12px; }}
+  .xfer-list li {{ margin:2px 0; }}
+  .act {{ display:inline-block; min-width:46px; font-size:10px; font-weight:700; text-align:center; border-radius:3px; padding:1px 4px; }}
+  .act-copy {{ background:#1f3a5f; color:#8cc4ff; }}
+  .act-link {{ background:#22432f; color:#7ee787; }}
+  .act-move {{ background:#4a2b17; color:#ffa657; }}
+  .act-create {{ background:#352550; color:#d2a8ff; }}
+</style>
+</head>
+<body>
+<h1>VPX 10.9 Migration Report <span class="badge b-split">{esc(mode_label)}</span></h1>
+<div class="subtitle">Showing <span id="visible-count">{total_tables}</span> of {total_tables} tables &middot; Payload: {esc(format_bytes(bytes_planned))}</div>
+<div class="cards">
+  <div class="card"><div class="num">{total_tables}</div><div class="lbl">Tables</div></div>
+  <div class="card"><div class="num">{split_vpreg_tables}</div><div class="lbl">VPReg.stg Split</div></div>
+  <div class="card"><div class="num">{warn_tables}</div><div class="lbl">With Warnings</div></div>
+  <div class="card"><div class="num">{missing_rom_tables}</div><div class="lbl">Missing ROM</div></div>
+  <div class="card"><div class="num">{missing_b2s_tables}</div><div class="lbl">Missing Backglass</div></div>
+  <div class="card"><div class="num">{pac_tables}</div><div class="lbl">.pac Warnings</div></div>
+  <div class="card"><div class="num">{dyn_music_tables}</div><div class="lbl">Dynamic Music</div></div>
+  <div class="card"><div class="num">{error_tables}</div><div class="lbl">Errors</div></div>
+</div>
+<div class="toolbar">
+  <input id="q" type="search" placeholder="Filter by table name, ROM, or PuP pack...">
+  <button class="pill active" data-filter="all">All ({total_tables})</button>
+  <button class="pill" data-filter="warnings">Warnings ({warn_tables})</button>
+  <button class="pill" data-filter="missing-rom">Missing ROM ({missing_rom_tables})</button>
+  <button class="pill" data-filter="missing-b2s">Missing Backglass ({missing_b2s_tables})</button>
+  <button class="pill" data-filter="pac">.pac Colorization ({pac_tables})</button>
+  <button class="pill" data-filter="dyn-music">Dynamic Music ({dyn_music_tables})</button>
+  <button class="pill" data-filter="split-vpreg">Split VPReg ({split_vpreg_tables})</button>
+  <button class="pill" data-filter="errors">Errors ({error_tables})</button>
+</div>
+<table>
+  <thead>
+    <tr><th>Table</th><th>ROMs</th><th>PuP-Pack</th><th>VPReg</th><th>Warnings</th><th>Missing</th></tr>
+  </thead>
+  <tbody id="rows">
+    {''.join(rows_html)}
+  </tbody>
+</table>
+<script>
+(() => {{
+  const q = document.getElementById('q');
+  const pills = Array.from(document.querySelectorAll('.pill'));
+  const rows = Array.from(document.querySelectorAll('#rows tr'));
+  const vis = document.getElementById('visible-count');
+  let active = 'all';
+  function apply() {{
+    const needle = q.value.trim().toLowerCase();
+    let shown = 0;
+    for (const row of rows) {{
+      const tags = (row.dataset.tags || '').split(' ');
+      const matchTag = active === 'all' || tags.includes(active);
+      const matchText = !needle || (row.dataset.search || '').includes(needle);
+      const ok = matchTag && matchText;
+      row.classList.toggle('hidden', !ok);
+      if (ok) shown++;
+    }}
+    vis.textContent = shown;
+  }}
+  q.addEventListener('input', apply);
+  pills.forEach(p => p.addEventListener('click', () => {{
+    pills.forEach(x => x.classList.remove('active'));
+    p.classList.add('active');
+    active = p.dataset.filter;
+    apply();
+  }}));
+}})();
+</script>
+</body>
+</html>
+"""
+    _atomic_write_bytes(html_path, page.encode("utf-8"))
+
+
 def print_plan(plan: TablePlan, dry_run: bool) -> None:
     prefix = "DRY-RUN " if dry_run else ""
     print(f"\n{plan.stem}")
@@ -3325,6 +4097,7 @@ def print_summary(
     dry_run: bool,
     report: Path,
     bytes_planned: int | None = None,
+    html_report: Path | None = None,
 ) -> None:
     selected = [plan for plan in plans if plan.selected]
     missing = sum(len(plan.missing) for plan in selected)
@@ -3360,7 +4133,9 @@ def print_summary(
         print("  Completed " + "   ".join(parts))
     print(f"  payload: {format_bytes(bytes_planned)} (shared files counted once per selected table)")
     print(f"  missing items: {missing}   warnings: {warnings}   shared-asset overrides: {shared}")
-    print(f"  report: {report}")
+    print(f"  report (CSV):  {report}")
+    if html_report is not None:
+        print(f"  report (HTML): {html_report}")
 
 
 def print_checklist(dest: Path, source_vpx: Path) -> None:
@@ -3413,6 +4188,12 @@ def build_parser() -> argparse.ArgumentParser:
         description="Migrate Visual Pinball 10.8 tables into VPX 10.9 per-table folders.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    parser.add_argument("--init", nargs="?", const=DEFAULT_CONFIG_NAME, default=None, metavar="FILE", help=f"Scan cabinet paths and write an editable config file (default: {DEFAULT_CONFIG_NAME})")
+    parser.add_argument("--scan-root", default=None, help="Root folder or backup drive to scan during --init or --interactive")
+    parser.add_argument("--config", default=None, help=f"Path to INI config file (default: auto-loads ./{DEFAULT_CONFIG_NAME} if present)")
+    parser.add_argument("--no-config", action="store_true", help=f"Ignore any ./{DEFAULT_CONFIG_NAME} file in the current directory")
+    parser.add_argument("--interactive", action="store_true", help="Launch the guided interactive setup & migration wizard")
+    parser.add_argument("--force", action="store_true", help="Overwrite an existing config file when running --init")
     parser.add_argument("--source-vpx", default=None, help=f"Legacy Visual Pinball root (default: Popper EmuLaunchDir, else {DEFAULT_SOURCE_VPX})")
     parser.add_argument("--source-tables", default=None, help=f".vpx folder (default: Popper DirGames, else {DEFAULT_SOURCE_TABLES}; follows --source-vpx)")
     parser.add_argument("--source-music", default=None, help=f"Music folder (default: Music next to DirGames, else {DEFAULT_SOURCE_MUSIC}; follows --source-vpx)")
@@ -3433,10 +4214,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--source-popper-db", default=None, help=f"Read-only Popper database (default: {DEFAULT_POPPER_DB} when that file exists)")
     parser.add_argument("--dest-tables", default=DEFAULT_DEST_TABLES, help=f"VPX 10.9 Tables folder (default: {DEFAULT_DEST_TABLES})")
     parser.add_argument("--report", default=None, help="CSV path (default: <dest-tables> parent / migration_report.csv)")
+    parser.add_argument("--no-html", action="store_true", help="Skip generating the companion migration_report.html file")
     parser.add_argument("--vpxtool", default=None, help="Path to vpxtool.exe (optional; olefile is preferred by default)")
     parser.add_argument("--move", action="store_true", help="Move files used by only one table; always copy shared files")
     parser.add_argument("--hardlink", action="store_true", help="Hardlink immutable files on the same drive to save space; mutable state is still copied")
-    parser.add_argument("--dry-run", action="store_true", help="Preview actions and write the CSV only")
+    parser.add_argument("--dry-run", action="store_true", help="Preview actions and write the reports only")
     parser.add_argument("--execute", action="store_true", help="Apply the copy/move/hardlink plan")
     parser.add_argument("--only", action="append", default=[], help="Exact table name to apply. Repeatable. The share scan still covers every table")
     parser.add_argument("--recursive", action="store_true", help="Also scan subfolders under --source-tables for .vpx files")
@@ -3447,6 +4229,196 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--parked-b2s", default=".BG", help="Extension of a parked backglass to restore as .directb2s (default: .BG)")
     parser.add_argument("--self-test", action="store_true", help="Run parser checks and exit")
     return parser
+
+
+def _explicit_cli_dests(parser: argparse.ArgumentParser, argv: Sequence[str]) -> set[str]:
+    """Identify which argparse destinations were explicitly supplied on the command line."""
+
+    option_to_dest: dict[str, str] = {}
+    for action in parser._actions:
+        for opt in action.option_strings:
+            option_to_dest[opt] = action.dest
+    found: set[str] = set()
+    for token in argv:
+        if not token.startswith("-"):
+            continue
+        opt = token.split("=", 1)[0]
+        dest = option_to_dest.get(opt)
+        if dest:
+            found.add(dest)
+    return found
+
+
+def run_init(args: argparse.Namespace) -> int:
+    """Scan the machine (or ``--scan-root``) and write an editable ``migrate_vpx109.ini``."""
+
+    out_path = Path(args.init or DEFAULT_CONFIG_NAME)
+    if out_path.exists() and not args.force:
+        raise SystemExit(
+            f"{out_path} already exists. Pass --force to overwrite it, or edit it directly."
+        )
+    scan_root = Path(args.scan_root) if args.scan_root else None
+    explicit_db = Path(args.source_popper_db) if args.source_popper_db else None
+    discovered = discover_cabinet(scan_root=scan_root, explicit_popper_db=explicit_db)
+    print_discovery_summary(discovered)
+    mode = "hardlink" if args.hardlink else ("move" if args.move else "copy")
+    content = render_config_ini(
+        discovered,
+        dest_tables=args.dest_tables,
+        mode=mode,
+        recursive=bool(args.recursive),
+        include_tests=bool(args.include_tests),
+        skip_menu_media=bool(args.skip_menu_media),
+        empty_vpreg=bool(args.empty_vpreg),
+        split_parents=not args.no_split_parents,
+        parked_b2s=args.parked_b2s,
+        html_report=not args.no_html,
+    )
+    _atomic_write_bytes(out_path, content.encode("utf-8"))
+    print(f"\nWrote config file: {out_path.resolve()}")
+    print("Review or adjust any paths in that file, then run:")
+    print(f"  python {Path(sys.argv[0]).name} --dry-run")
+    print(f"  python {Path(sys.argv[0]).name} --execute")
+    return 0
+
+
+def _prompt(message: str, default: str = "") -> str:
+    suffix = f" [{default}]" if default else ""
+    try:
+        answer = input(f"{message}{suffix}: ").strip()
+    except EOFError:
+        return default
+    return answer if answer else default
+
+
+def run_interactive(args: argparse.Namespace) -> int:
+    """Guided step-by-step wizard for cabinet owners who prefer not to pass CLI flags."""
+
+    print("VPX 10.8 -> 10.9 Cabinet Migrator (Interactive Mode)")
+    print("=" * 52)
+    config_path = Path(args.config or DEFAULT_CONFIG_NAME)
+    discovered: dict[str, DiscoveredPath]
+
+    use_existing = False
+    if config_path.is_file() and not args.no_config:
+        ans = _prompt(f"Found existing config {config_path}. Load it? (y/n)", "y").casefold()
+        use_existing = ans in {"y", "yes"}
+
+    if use_existing:
+        cfg = load_config_ini(config_path)
+        discovered = {}
+        for key, _label, _kind in PATH_CONFIG_KEYS:
+            val = cfg.paths.get(key)
+            p = Path(val) if val else None
+            exists = p is not None and (p.is_file() if _kind == "file" else p.is_dir())
+            discovered[key] = DiscoveredPath(
+                p if exists else None,
+                "config file" if exists else "not found",
+                _summarize_path(key, p) if exists else "",
+            )
+        dest_tables = cfg.paths.get("dest_tables", args.dest_tables)
+        mode = str(cfg.options.get("mode", "copy"))
+    else:
+        scan_root_str = args.scan_root or _prompt(
+            "Scan a specific backup/drive root? (leave blank to auto-detect this PC)", ""
+        )
+        scan_root = Path(scan_root_str) if scan_root_str else None
+        explicit_db = Path(args.source_popper_db) if args.source_popper_db else None
+        discovered = discover_cabinet(scan_root=scan_root, explicit_popper_db=explicit_db)
+        dest_tables = args.dest_tables
+        mode = "hardlink" if args.hardlink else ("move" if args.move else "copy")
+
+    while True:
+        print_discovery_summary(discovered)
+        choice = _prompt(
+            "\nEnter a number (1-18) to edit a path, or press Enter to continue", ""
+        )
+        if not choice:
+            break
+        if choice.isdigit() and 1 <= int(choice) <= len(PATH_CONFIG_KEYS):
+            key, label, kind = PATH_CONFIG_KEYS[int(choice) - 1]
+            current = str(discovered[key].path) if discovered[key].path else ""
+            new_val = _prompt(f"New path for {label} (type '-' to clear)", current)
+            if new_val == "-":
+                discovered[key] = DiscoveredPath(None, "cleared")
+            elif new_val:
+                p = Path(new_val)
+                discovered[key] = DiscoveredPath(p, "manual", _summarize_path(key, p))
+        else:
+            print("Invalid selection. Enter a number from 1 to 18, or press Enter.")
+
+    dest_tables = _prompt("\nDestination VPX 10.9 Tables folder", dest_tables)
+
+    print("\nTransfer mode:")
+    print("  1. Copy     (safest - leaves your 10.8 install untouched)")
+    print("  2. Hardlink (saves disk space on the same drive; mutable saves are still copied)")
+    print("  3. Move     (moves single-table files, copies shared files)")
+    mode_default = {"copy": "1", "hardlink": "2", "move": "3"}.get(mode, "1")
+    mode_pick = _prompt("Choose transfer mode (1/2/3)", mode_default)
+    mode = {"1": "copy", "2": "hardlink", "3": "move"}.get(mode_pick, "copy")
+
+    save_ans = _prompt(f"Save settings to {config_path}? (y/n)", "y").casefold()
+    if save_ans in {"y", "yes"}:
+        content = render_config_ini(discovered, dest_tables=dest_tables, mode=mode)
+        _atomic_write_bytes(config_path, content.encode("utf-8"))
+        print(f"Saved {config_path}")
+
+    # Populate args from chosen settings
+    for key, _label, _kind in PATH_CONFIG_KEYS:
+        item = discovered.get(key)
+        setattr(args, key, str(item.path) if item and item.path else None)
+    args.dest_tables = dest_tables
+    args.move = mode == "move"
+    args.hardlink = mode == "hardlink"
+    args._layout = None
+
+    print("\nWhat would you like to do now?")
+    print("  1. Preview full cabinet (dry-run -> CSV + HTML report) [Recommended]")
+    print("  2. Test-migrate 1 single table first (--only)")
+    print("  3. Run full migration now (--execute)")
+    print("  4. Exit (config saved)")
+    action = _prompt("Choose an action (1/2/3/4)", "1")
+    if action == "4":
+        return 0
+    if action == "2":
+        tables_item = discovered.get("source_tables")
+        if tables_item is None or tables_item.path is None or not tables_item.path.is_dir():
+            print("Cannot pick a table because the Tables folder was not found.")
+            return 1
+        stems = sorted(
+            p.stem for p in tables_item.path.iterdir() if p.is_file() and p.suffix.casefold() == ".vpx"
+        )
+        needle = _prompt("Enter a table name (or part of its name) to search", "")
+        matches = [s for s in stems if needle.casefold() in s.casefold()] if needle else stems[:15]
+        if not matches:
+            print(f"No table matched '{needle}'.")
+            return 1
+        for idx, name in enumerate(matches[:20], start=1):
+            print(f"  {idx:2d}. {name}")
+        pick = _prompt("Pick table number", "1")
+        if not pick.isdigit() or not (1 <= int(pick) <= min(20, len(matches))):
+            print("Invalid selection.")
+            return 1
+        args.only = [matches[int(pick) - 1]]
+        exec_ans = _prompt("Execute this 1-table test (y) or dry-run only (n)?", "n").casefold()
+        args.execute = exec_ans in {"y", "yes"}
+        args.dry_run = not args.execute
+        return run(args)
+    if action == "3":
+        confirm = _prompt(
+            f"Confirm {mode.upper()} migration into {dest_tables}? Type YES to proceed", ""
+        )
+        if confirm != "YES":
+            print("Cancelled. Running dry-run instead.")
+            args.execute = False
+            args.dry_run = True
+        else:
+            args.execute = True
+            args.dry_run = False
+        return run(args)
+    args.execute = False
+    args.dry_run = True
+    return run(args)
 
 
 def select_plans(plans: Sequence[TablePlan], only: Sequence[str]) -> None:
@@ -3546,7 +4518,11 @@ def run(args: argparse.Namespace) -> int:
     report = layout_for(args).report
     reported = [plan for plan in plans if plan.selected] if args.only else list(plans)
     write_report(reported, report, dry_run or not args.execute)
-    print_summary(plans, dry_run, report, bytes_planned=bytes_planned)
+    html_report: Path | None = None
+    if not getattr(args, "no_html", False):
+        html_report = report.with_suffix(".html")
+        write_html_report(reported, html_report, dry_run or not args.execute, bytes_planned)
+    print_summary(plans, dry_run, report, bytes_planned=bytes_planned, html_report=html_report)
     claimed = {
         source_key(transfer.source)
         for plan in plans
@@ -4137,14 +5113,75 @@ def run_self_test() -> int:
         assert forced.roms == backup / "VPinMAME" / "roms"
         assert forced.media_root == media
         assert forced.pup_root == pup
+
+        # Auto-discovery scan, INI config round-trip, CLI precedence, and HTML report
+        (games / "Sample & Test.vpx").write_bytes(b"vpx")
+        discovered = discover_cabinet(scan_root=cabinet_path)
+        assert discovered["source_vpx"].path == launch, discovered["source_vpx"]
+        assert discovered["source_tables"].path == games
+        assert discovered["source_popper_media"].path == media
+        assert discovered["source_pupvideos"].path == pup
+        ini_text = render_config_ini(
+            discovered, dest_tables=str(cabinet_path / "109" / "Tables"), mode="hardlink"
+        )
+        ini_text = (
+            ini_text.replace("# Example Test Table = true", "Skip Me 100% = true")
+            .replace("# My Modded Table = afm_113b", "Sample & Test = afm_113b")
+            .replace("# My Modded Table = my_pup_folder", "Sample & Test = custom_pup")
+        )
+        ini_path = cabinet_path / DEFAULT_CONFIG_NAME
+        ini_path.write_text(ini_text, encoding="utf-8")
+        loaded_cfg = load_config_ini(ini_path)
+        assert loaded_cfg.options["mode"] == "hardlink"
+        assert "skip me 100%" in loaded_cfg.exclude
+        assert loaded_cfg.rom_overrides["sample & test"] == "afm_113b"
+        assert loaded_cfg.pup_overrides["sample & test"] == "custom_pup"
+        parser = build_parser()
+        cli_args = parser.parse_args(["--dest-tables", str(cabinet_path / "cli_out")])
+        apply_config_to_args(cli_args, loaded_cfg, _explicit_cli_dests(parser, ["--dest-tables", "x"]))
+        assert cli_args.dest_tables == str(cabinet_path / "cli_out")
+        assert cli_args.hardlink is True
+        assert cli_args.source_tables == str(games)
+
+        html_out = cabinet_path / "report.html"
+        sample_plan = TablePlan(
+            stem="Cheech & Chong <Test>",
+            vpx=games / "Sample & Test.vpx",
+            dest_dir=cabinet_path / "109" / "Tables" / "Cheech & Chong <Test>",
+            rom="che_cho",
+            base_rom="che_cho",
+            warnings=["altcolor folder che_cho only has encrypted .pac colorization"],
+            missing=["directb2s"],
+        )
+        sample_plan.transfers.append(
+            Transfer("CREATE", None, sample_plan.dest_dir / "user" / "VPReg.stg", "vpreg", "split from VPReg.stg (che_cho)")
+        )
+        write_html_report([sample_plan], html_out, dry_run=True, bytes_planned=4096)
+        rendered_html = html_out.read_text(encoding="utf-8")
+        assert "Cheech &amp; Chong &lt;Test&gt;" in rendered_html
+        assert 'data-tags=\'warnings missing-b2s pac split-vpreg\'' in rendered_html
     print("self-test passed")
     return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    parser = build_parser()
+    args = parser.parse_args(raw_argv)
     if args.self_test:
         return run_self_test()
+    if args.init is not None:
+        return run_init(args)
+    if args.interactive or (not raw_argv and sys.stdin.isatty()):
+        return run_interactive(args)
+    if not args.no_config:
+        cfg_path = Path(args.config) if args.config else Path(DEFAULT_CONFIG_NAME)
+        if args.config and not cfg_path.is_file():
+            raise SystemExit(f"Config file not found: {cfg_path}")
+        if cfg_path.is_file():
+            eprint(f"loaded config: {cfg_path}")
+            explicit = _explicit_cli_dests(parser, raw_argv)
+            apply_config_to_args(args, load_config_ini(cfg_path), explicit)
     return run(args)
 
 
