@@ -20,12 +20,12 @@ VPX 10.9 moves to a clean **folder-per-table** layout where each table and all o
 - **Complete ROM migration (active + all alternates + split-set parents):**
   - Evaluates `RomSet` conditionals (`Select Case` / `If ... Then`) to identify the active ROM accurately while still copying **all** conditional and commented-out alternate ROMs so you can switch versions later.
   - Resolves split-set PinMAME parent ROMs (e.g., `tz_94ch` → `tz_92`, `mm_109c` → `mm_10`, `blkhole7` → `blckhole`) using `PinMAME -listclones`, `VPinMAME/gamelist.txt` family matching, or a prefix/size fallback.
-  - Follows `VPMAlias.txt` / `VPMAlias.sharkus.txt`, generates per-table `pinmame/alias.txt`, seeds aliased NVRAM/CFG from the base ROM when needed, and copies PinMAME `samples/`.
+  - Follows `VPMAlias.txt` plus any sibling `VPMAlias.*.txt` / `VPMAlias_*.txt` files automatically, generates per-table `pinmame/alias.txt`, seeds aliased NVRAM/CFG from the base ROM when needed, and copies PinMAME `samples/`.
 - **Per-table `VPReg.stg` splitting:** Isolates each table's own `SaveValue`/`LoadValue` registry keys from the shared `User/VPReg.stg` into a dedicated per-table `user/VPReg.stg` (falling back to copying the shared registry if a key cannot be isolated, or writing a valid empty registry with `--empty-vpreg`).
 - **Colorizations, AltSound, PuP-Packs, Music, and DMDs:**
   - Splits `altcolor/` into `serum/<rom>/` (`.cRZ`/`.cROM`) and `vni/<rom>/` (`.vni`/`.pal`), renaming `pin2dmd.*` and aliased ROM files to match the active ROM.
   - Preserves `Music/` subfolders, handles dynamic `PlayMusic` folders/prefixes (e.g. `Music/TNA/`), and ignores PuP-Pack audio references.
-  - Copies both **UltraDMD** (`SetProjectFolder`) and **FlexDMD** (`.ProjectFolder =`) asset directories, external non-core `.vbs` scripts, sidecar `.ini`/`.pov`/`.directb2s`, and restores parked `.BG` backglasses.
+  - Copies both **UltraDMD** (`SetProjectFolder`) and **FlexDMD** (`.ProjectFolder =`) asset directories, external non-core `.vbs` scripts, sidecar `.ini`/`.pov`/`.directb2s`, and automatically detects & restores parked backglasses (`.directb2s.bak`, `.directb2s.disabled`, `.BG`, etc.) via XML header inspection.
 - **Popper media & `.info` metadata:** Copies per-table media (matching both `.vpx` stem and Popper `GameName`, plus `(1)` multi-file suffixes) into `medias/(Type) <Table>.ext` and writes VPX 10.9 `<Table>.info` JSON files with metadata and play stats.
 - **Safe transfer modes & atomic writes:** Dry-run by default. Choose `--execute` (copy), `--execute --hardlink` (save gigabytes on the same drive while still copying mutable saves), or `--execute --move` (moves single-table assets, always copies shared assets, and automatically downgrades to copy if any table failed to scan).
 - **Offline HTML + CSV reports & 10.9 pre-flight warnings:** Writes both `migration_report.csv` and a filterable, dark-mode `migration_report.html` flagging encrypted `.pac` colorizations (unsupported natively in 10.9 `vni`), legacy `VPinSPA.Controller` tables, dynamic `PlayMusic` calls, and `B2STableSettings.xml` overrides.
@@ -202,7 +202,7 @@ Yes — you can stage the entire VPX 10.9 `Tables` folder offline from a full ca
 | `--recursive` | Also scan subfolders under `--source-tables` for `.vpx` files. |
 | `--empty-vpreg` | Write an empty `user/VPReg.stg` in every table instead of splitting/copying `User/VPReg.stg`. |
 | `--no-split-parents` | Skip copying split-set parent ROM zips. |
-| `--parked-b2s .EXT` | Extension of parked backglasses to restore as `.directb2s` (default `.BG`). |
+| `--parked-b2s MODE` | Restore parked backglasses as `.directb2s`: `auto` (default, XML-sniffs any parked backglass like `.directb2s.bak`, `.directb2s.disabled`, `.BG`), `none` to disable, or comma-separated extensions. |
 | `--include-tests` | Also migrate tables listed in Popper's `IgnoreFileScan`. |
 | `--skip-menu-media` | Skip Popper's `Menu` folder instead of copying per-table `(Menu)` media. |
 | `--no-html` | Skip generating `migration_report.html` (write CSV only). |

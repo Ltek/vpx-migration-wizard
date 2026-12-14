@@ -10,9 +10,10 @@ PuP-Pack, music, UltraDMD/FlexDMD, external scripts, Popper media, a
 ``<TableName>.info`` file for frontends, and ``user/VPReg.stg``. Tables that
 call SaveValue or LoadValue receive a per-table split of ``User/VPReg.stg``
 when their registry key can be isolated, or a copy of the shared registry
-otherwise. ``--empty-vpreg`` writes an empty file instead. A backglass the
-PuP/B2S switch renamed (``.BG`` by default, or ``--parked-b2s``) is copied back
-to ``<TableName>.directb2s``.
+otherwise. ``--empty-vpreg`` writes an empty file instead. Parked backglasses
+renamed so a PuP-Pack could run (e.g., ``.directb2s.bak``, ``.directb2s.disabled``,
+``.BG``, etc.) are detected automatically via XML header inspection (``--parked-b2s auto``)
+and copied back as ``<TableName>.directb2s``.
 
 Shared files (a ROM, PuP pack, music file, script, or the shared registry
 used by more than one table) are always copied, even with ``--move``, so
@@ -111,7 +112,6 @@ DEFAULT_SOURCE_ALTSOUND = r"C:\Visual Pinball\VPinMAME\altsound"
 DEFAULT_SOURCE_ALTCOLOR = r"C:\Visual Pinball\VPinMAME\altcolor"
 DEFAULT_SOURCE_SAMPLES = r"C:\Visual Pinball\VPinMAME\samples"
 DEFAULT_SOURCE_VPMALIAS = r"C:\Visual Pinball\VPinMAME\VPMAlias.txt"
-DEFAULT_SOURCE_VPMALIAS_SHARKUS = r"C:\Visual Pinball\VPinMAME\VPMAlias.sharkus.txt"
 DEFAULT_POPPER_MEDIA = r"C:\PinUPSystem\POPMedia\Visual Pinball X"
 DEFAULT_PUPVIDEOS = r"C:\PinUPSystem\PUPVideos"
 DEFAULT_POPPER_DB = r"C:\PinUPSystem\PUPDatabase.db"
@@ -379,13 +379,42 @@ def ignored_table(path: Path, keys: set[str]) -> bool:
     return path.name.casefold() in keys or path.stem.casefold() in keys
 
 
-def parked_suffix(value: str | None) -> str:
-    suffix = ".BG" if value is None else value.strip()
-    if not suffix:
-        return ".BG"
-    if not suffix.startswith("."):
-        suffix = "." + suffix
-    return suffix
+def parse_parked_b2s(value: str | None) -> tuple[str, tuple[str, ...]]:
+    """Parse ``--parked-b2s`` into ``(mode, suffixes)``.
+
+    ``auto`` (default) content-sniffs candidate sidecars for ``<DirectB2SData``
+    XML headers. ``none`` disables parked-backglass restoration. Otherwise a
+    comma-separated list of suffixes (e.g. ``.BG,.directb2s.bak``) is matched.
+    """
+
+    if value is None:
+        return ("auto", ())
+    cleaned = value.strip()
+    low = cleaned.casefold()
+    if not cleaned or low == "auto":
+        return ("auto", ())
+    if low in {"none", "off", "false", "disabled"}:
+        return ("none", ())
+    suffixes: list[str] = []
+    for raw in cleaned.split(","):
+        part = raw.strip()
+        if not part:
+            continue
+        if not part.startswith("."):
+            part = "." + part
+        suffixes.append(part.casefold())
+    return ("explicit", tuple(dict.fromkeys(suffixes))) if suffixes else ("auto", ())
+
+
+def is_directb2s_file(path: Path) -> bool:
+    """Return True when ``path`` begins with a DirectB2S XML header."""
+
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(512)
+    except OSError:
+        return False
+    return b"directb2sdata" in head.lower()
 
 
 def media_folder_label(
@@ -1577,17 +1606,61 @@ def safe_parts(relative: str) -> list[str]:
     return [part for part in re.split(r"[\\/]", relative) if part not in ("", ".", "..")]
 
 
-def load_aliases(alias_file: Path, sharkus_file: Path) -> dict[str, str]:
+def discover_alias_files(
+    alias_file: Path, extra_files: Sequence[Path] = ()
+) -> list[Path]:
+    """Return ``VPMAlias.txt`` followed by any sibling ``VPMAlias.*.txt`` / ``VPMAlias_*.txt`` files.
+
+    Later files override earlier ones, so custom cabinet alias files next to
+    ``VPMAlias.txt`` are picked up automatically without a dedicated flag.
+    """
+
+    found: list[Path] = []
+    seen: set[str] = set()
+
+    def add_path(candidate: Path) -> None:
+        if not candidate.is_file():
+            return
+        key = source_key(candidate)
+        if key not in seen:
+            seen.add(key)
+            found.append(candidate)
+
+    add_path(alias_file)
+    parent = alias_file.parent
+    if parent.is_dir():
+        extras = sorted(
+            (
+                child
+                for child in parent.iterdir()
+                if child.is_file()
+                and child.suffix.casefold() == ".txt"
+                and (
+                    child.name.casefold().startswith("vpmalias.")
+                    or child.name.casefold().startswith("vpmalias_")
+                )
+            ),
+            key=lambda p: p.name.casefold(),
+        )
+        for child in extras:
+            add_path(child)
+    for extra in extra_files:
+        add_path(extra)
+    return found
+
+
+def load_aliases(
+    alias_file: Path, extra_files: Sequence[Path] = ()
+) -> dict[str, str]:
     """Map a script ROM name to the ROM name VPMAlias says actually runs.
 
-    ``VPMAlias.sharkus.txt`` is loaded after ``VPMAlias.txt`` and overrides it.
-    The stored value keeps the spelling from the file.
+    Loads ``VPMAlias.txt`` first, then any sibling ``VPMAlias.*.txt`` /
+    ``VPMAlias_*.txt`` and explicit ``--extra-vpmalias`` files in order so
+    later files override earlier ones.
     """
 
     mapping: dict[str, str] = {}
-    for path in (alias_file, sharkus_file):
-        if not path.is_file():
-            continue
+    for path in discover_alias_files(alias_file, extra_files):
         for line in read_text(path).splitlines():
             line = line.strip()
             if not line or line.startswith("#") or "," not in line:
@@ -2101,8 +2174,7 @@ PATH_CONFIG_KEYS: tuple[tuple[str, str, str], ...] = (
     ("source_altsound", "AltSound folder", "dir"),
     ("source_altcolor", "AltColor folder", "dir"),
     ("source_samples", "PinMAME samples", "dir"),
-    ("source_vpmalias", "VPMAlias.txt", "file"),
-    ("source_vpmalias_sharkus", "VPMAlias.sharkus.txt", "file"),
+    ("source_vpmalias", "VPMAlias.txt (+ extras)", "file"),
     ("source_popper_db", "PinUP Popper DB", "file"),
     ("source_popper_media", "Popper POPMedia", "dir"),
     ("source_pupvideos", "PinUP PUPVideos", "dir"),
@@ -2154,15 +2226,14 @@ def _summarize_path(key: str, path: Path | None) -> str:
     if path is None:
         return ""
     try:
-        if key in {"source_vpmalias", "source_vpmalias_sharkus"}:
-            if not path.is_file():
+        if key == "source_vpmalias":
+            alias_files = discover_alias_files(path)
+            if not alias_files:
                 return ""
-            lines = [
-                line.strip()
-                for line in read_text(path).splitlines()
-                if line.strip() and not line.strip().startswith("#") and "," in line
-            ]
-            return f"{len(lines)} alias(es)"
+            aliases = load_aliases(path)
+            if len(alias_files) > 1:
+                return f"{len(aliases)} alias(es) across {len(alias_files)} files"
+            return f"{len(aliases)} alias(es)"
         if key == "source_popper_db":
             return "readable SQLite DB" if path.is_file() else ""
         if not path.is_dir():
@@ -2374,14 +2445,10 @@ def discover_cabinet(
             cands.append((vpin_found.path / child_name, f"under {vpin_found.source}"))
         result[key] = pick_dir(cands)
 
-    for key, fname in (
-        ("source_vpmalias", "VPMAlias.txt"),
-        ("source_vpmalias_sharkus", "VPMAlias.sharkus.txt"),
-    ):
-        cands = []
-        if vpin_found.path is not None:
-            cands.append((vpin_found.path / fname, f"under {vpin_found.source}"))
-        result[key] = pick_file(cands)
+    cands = []
+    if vpin_found.path is not None:
+        cands.append((vpin_found.path / "VPMAlias.txt", f"under {vpin_found.source}"))
+    result["source_vpmalias"] = pick_file(cands)
 
     # 4. Locate Popper media & PUPVideos
     media_candidates: list[tuple[Path | None, str]] = []
@@ -2419,7 +2486,7 @@ def render_config_ini(
     skip_menu_media: bool = False,
     empty_vpreg: bool = False,
     split_parents: bool = True,
-    parked_b2s: str = ".BG",
+    parked_b2s: str = "auto",
     html_report: bool = True,
 ) -> str:
     """Format a human-readable, commented ``migrate_vpx109.ini`` file."""
@@ -2806,16 +2873,14 @@ def _table_file_transfers(
             continue
         _add(plan, "COPY", path, dest / path.name, path.suffix.casefold().lstrip(".") or "sidecar")
 
-    # The PuP/B2S switch renamed an active backglass so B2S Server would not
-    # load it on top of the PuP pack. It is still the table's directb2s.
-    suffix = cabinet.parked_suffix
-    parked = cabinet.cache.child(plan.vpx.parent, f"{plan.stem}{suffix}")
-    if parked is not None and parked.is_file():
+    # Parked backglasses (renamed so a PuP-Pack could run, e.g. .directb2s.bak, .BG, .directb2s.disabled).
+    parked_hits = _find_parked_backglasses(plan, cabinet)
+    for parked, suffix_label in parked_hits:
         has_b2s = any(item.kind == "directb2s" for item in plan.transfers)
         if has_b2s:
             _add(plan, "COPY", parked, dest / parked.name, "directb2s-parked")
             plan.warnings.append(
-                f"found both .directb2s and a parked {suffix} backglass; kept both"
+                f"found both .directb2s and parked backglass {parked.name}; kept both"
             )
         else:
             _add(
@@ -2824,10 +2889,10 @@ def _table_file_transfers(
                 parked,
                 dest / f"{plan.stem}.directb2s",
                 "directb2s",
-                f"renamed from {suffix}",
+                f"restored from {suffix_label}",
             )
             plan.warnings.append(
-                f"backglass was renamed to {suffix} so the PuP pack could run; copied as .directb2s"
+                f"parked backglass {parked.name} was restored as {plan.stem}.directb2s"
             )
 
     if not any(item.kind == "directb2s" for item in plan.transfers):
@@ -2886,6 +2951,46 @@ def _table_file_transfers(
     _plan_info(plan, popper)
     _plan_vpreg(plan, cabinet, info, popper)
     return plan.transfers
+
+
+def _find_parked_backglasses(
+    plan: TablePlan, cabinet: "Cabinet"
+) -> list[tuple[Path, str]]:
+    """Locate parked ``.directb2s`` files beside ``plan.vpx``.
+
+    In ``auto`` mode, inspects any non-standard sidecar matching ``<stem>.<ext>``
+    or ``<stem>.directb2s.<ext>`` for a ``<DirectB2SData`` XML header.
+    """
+
+    mode, suffixes = cabinet.parked_b2s
+    if mode == "none":
+        return []
+    stem_cf = plan.stem.casefold()
+    found: list[tuple[Path, str]] = []
+    if mode == "explicit":
+        for suf in suffixes:
+            cand = cabinet.cache.child(plan.vpx.parent, f"{plan.stem}{suf}")
+            if cand is not None and cand.is_file():
+                found.append((cand, suf))
+        return found
+
+    # Auto mode: sniff candidate sidecars for DirectB2S XML header.
+    skip_exts = SIDECAR_SUFFIXES | {".vpx", ".pov"}
+    b2s_prefix = f"{stem_cf}.directb2s."
+    for name, path in sorted(cabinet.cache.list(plan.vpx.parent).items()):
+        if not path.is_file():
+            continue
+        ext = path.suffix.casefold()
+        if ext == ".directb2s" or ext == ".vpx":
+            continue
+        is_exact_stem = Path(name).stem.casefold() == stem_cf and ext not in skip_exts
+        is_b2s_suffixed = name.startswith(b2s_prefix)
+        if not (is_exact_stem or is_b2s_suffixed):
+            continue
+        if is_directb2s_file(path):
+            label = path.name[len(plan.stem) :] if len(path.name) > len(plan.stem) else ext
+            found.append((path, label))
+    return found
 
 
 def _match_vpreg_storages(
@@ -3464,13 +3569,13 @@ class SourceLayout:
     altcolor: Path
     samples: Path
     alias_file: Path
-    sharkus_file: Path
     media_root: Path
     pup_root: Path
     popper_db: Path | None
     dest: Path
     report: Path
     skip_stems: set[str] = field(default_factory=set)
+    extra_alias_files: tuple[Path, ...] = ()
 
     def source_dirs(self) -> list[Path]:
         """Directories that must not receive the destination or the report."""
@@ -3490,7 +3595,6 @@ class SourceLayout:
             self.altcolor,
             self.samples,
             self.alias_file.parent,
-            self.sharkus_file.parent,
             self.media_root,
             self.pup_root,
         ]
@@ -3627,11 +3731,8 @@ def resolve_layout(args: argparse.Namespace) -> SourceLayout:
         altcolor=vpin_child(args.source_altcolor, DEFAULT_SOURCE_ALTCOLOR, "altcolor", None),
         samples=vpin_child(source_samples, DEFAULT_SOURCE_SAMPLES, "samples", reg_samples),
         alias_file=vpin_child(args.source_vpmalias, DEFAULT_SOURCE_VPMALIAS, "VPMAlias.txt", None),
-        sharkus_file=vpin_child(
-            args.source_vpmalias_sharkus,
-            DEFAULT_SOURCE_VPMALIAS_SHARKUS,
-            "VPMAlias.sharkus.txt",
-            None,
+        extra_alias_files=tuple(
+            Path(p) for p in (getattr(args, "extra_vpmalias", None) or []) if p
         ),
         media_root=media_root,
         pup_root=pup_root,
@@ -3689,7 +3790,7 @@ class Cabinet:
     media_labels: dict[str, str]
     music_by_name: dict[str, list[Path]]
     empty_vpreg: bool
-    parked_suffix: str
+    parked_b2s: tuple[str, tuple[str, ...]]
     split_parents: bool
     samples: dict[str, Path] = field(default_factory=dict)
     clone_parents: dict[str, str] = field(default_factory=dict)
@@ -3722,7 +3823,7 @@ class Cabinet:
             dest=layout.dest,
             vpxtool=find_vpxtool(args.vpxtool),
             cache=cache,
-            aliases=load_aliases(layout.alias_file, layout.sharkus_file),
+            aliases=load_aliases(layout.alias_file, layout.extra_alias_files),
             zips=zip_index(layout.roms, cache) if layout.roms.is_dir() else {},
             nvram=stem_index(layout.nvram, ".nv", cache) if layout.nvram.is_dir() else {},
             cfg=stem_index(layout.cfg, ".cfg", cache) if layout.cfg.is_dir() else {},
@@ -3737,7 +3838,7 @@ class Cabinet:
             media_labels={},
             music_by_name={},
             empty_vpreg=bool(args.empty_vpreg),
-            parked_suffix=parked_suffix(args.parked_b2s),
+            parked_b2s=parse_parked_b2s(args.parked_b2s),
             split_parents=not args.no_split_parents,
             samples=zip_index(layout.samples, cache) if layout.samples.is_dir() else {},
             clone_parents=load_pinmame_clones(layout.vpinmame),
@@ -4420,8 +4521,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--source-altsound", default=None, help=f"altsound folder (default: altsound under VPinMAME, else {DEFAULT_SOURCE_ALTSOUND}; follows --source-vpinmame)")
     parser.add_argument("--source-altcolor", default=None, help=f"altcolor folder (default: altcolor under VPinMAME, else {DEFAULT_SOURCE_ALTCOLOR}; follows --source-vpinmame)")
     parser.add_argument("--source-samples", default=None, help=f"PinMAME samples folder (default: samples under VPinMAME, else {DEFAULT_SOURCE_SAMPLES}; follows --source-vpinmame)")
-    parser.add_argument("--source-vpmalias", default=None, help=f"VPMAlias.txt (default: VPMAlias.txt under VPinMAME, else {DEFAULT_SOURCE_VPMALIAS}; follows --source-vpinmame)")
-    parser.add_argument("--source-vpmalias-sharkus", default=None, help=f"VPMAlias.sharkus.txt (default: under VPinMAME, else {DEFAULT_SOURCE_VPMALIAS_SHARKUS}; follows --source-vpinmame)")
+    parser.add_argument("--source-vpmalias", default=None, help=f"VPMAlias.txt (default: VPMAlias.txt under VPinMAME, else {DEFAULT_SOURCE_VPMALIAS}; sibling VPMAlias.*.txt files are also loaded automatically)")
+    parser.add_argument("--extra-vpmalias", action="append", default=[], help="Additional VPMAlias text file to load after VPMAlias.txt (repeatable)")
     parser.add_argument("--source-popper-media", default=None, help=f"Popper media for Visual Pinball X (default: Popper DirMedia, else {DEFAULT_POPPER_MEDIA})")
     parser.add_argument("--source-pupvideos", default=None, help=f"PinUP PUPVideos folder (default: PUPVideos beside POPMedia, else {DEFAULT_PUPVIDEOS})")
     parser.add_argument("--source-popper-db", default=None, help=f"Read-only Popper database (default: {DEFAULT_POPPER_DB} when that file exists)")
@@ -4439,7 +4540,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--skip-menu-media", action="store_true", help="Skip Popper's Menu media folder instead of copying per-table Menu videos")
     parser.add_argument("--empty-vpreg", action="store_true", help="Write an empty user/VPReg.stg in every table instead of splitting/copying the shared registry")
     parser.add_argument("--no-split-parents", action="store_true", help="Do not copy split-set parent ROM zips")
-    parser.add_argument("--parked-b2s", default=".BG", help="Extension of a parked backglass to restore as .directb2s (default: .BG)")
+    parser.add_argument("--parked-b2s", default="auto", help="Restore parked backglasses as .directb2s: 'auto' (XML-sniff any parked file, default), 'none', or comma-separated suffixes like '.BG,.directb2s.bak'")
     parser.add_argument("--self-test", action="store_true", help="Run parser checks and exit")
     return parser
 
@@ -4544,7 +4645,8 @@ def run_interactive(args: argparse.Namespace) -> int:
     while True:
         print_discovery_summary(discovered)
         choice = _prompt(
-            "\nEnter a number (1-18) to edit a path, or press Enter to continue", ""
+            f"\nEnter a number (1-{len(PATH_CONFIG_KEYS)}) to edit a path, or press Enter to continue",
+            "",
         )
         if not choice:
             break
@@ -4558,7 +4660,7 @@ def run_interactive(args: argparse.Namespace) -> int:
                 p = Path(new_val)
                 discovered[key] = DiscoveredPath(p, "manual", _summarize_path(key, p))
         else:
-            print("Invalid selection. Enter a number from 1 to 18, or press Enter.")
+            print(f"Invalid selection. Enter a number from 1 to {len(PATH_CONFIG_KEYS)}, or press Enter.")
 
     dest_tables = _prompt("\nDestination VPX 10.9 Tables folder", dest_tables)
 
@@ -4986,7 +5088,7 @@ def run_self_test() -> int:
                 media_labels={},
                 music_by_name={},
                 empty_vpreg=False,
-                parked_suffix=".BG",
+                parked_b2s=("auto", ()),
                 split_parents=True,
             )
             values.update(overrides)
@@ -5151,6 +5253,37 @@ def run_self_test() -> int:
         dyn_dests = {t.dest.relative_to(dyn_plan.dest_dir).as_posix() for t in dyn_plan.transfers}
         assert dyn_dests == {"music/TNA/TNA1.mp3", "music/gotham1.mp3"}, dyn_dests
 
+        # Generic parked backglass detection (auto XML sniff, explicit list, none) & VPMAlias.*.txt
+        park_dir = root / "park_tables"
+        park_dir.mkdir()
+        b2s_xml = b'<?xml version="1.0" encoding="utf-8"?><DirectB2SData Version="1.0"></DirectB2SData>'
+        (park_dir / "TableA.vpx").write_bytes(b"vpx")
+        (park_dir / "TableA.BG").write_bytes(b2s_xml)
+        (park_dir / "TableA.bak").write_bytes(b"not a backglass")
+        (park_dir / "TableB.vpx").write_bytes(b"vpx")
+        (park_dir / "TableB.directb2s.disabled").write_bytes(b2s_xml)
+        park_cab = make_cabinet(tables=park_dir, parked_b2s=("auto", ()))
+        plan_a = TablePlan(stem="TableA", vpx=park_dir / "TableA.vpx", dest_dir=root / "out" / "TableA")
+        hits_a = _find_parked_backglasses(plan_a, park_cab)
+        assert [p.name for p, _ in hits_a] == ["TableA.BG"], hits_a
+        plan_b = TablePlan(stem="TableB", vpx=park_dir / "TableB.vpx", dest_dir=root / "out" / "TableB")
+        hits_b = _find_parked_backglasses(plan_b, park_cab)
+        assert [p.name for p, _ in hits_b] == ["TableB.directb2s.disabled"], hits_b
+        assert _find_parked_backglasses(plan_a, make_cabinet(tables=park_dir, parked_b2s=("none", ()))) == []
+        explicit_hits = _find_parked_backglasses(
+            plan_b, make_cabinet(tables=park_dir, parked_b2s=parse_parked_b2s(".BG,.directb2s.disabled"))
+        )
+        assert [p.name for p, _ in explicit_hits] == ["TableB.directb2s.disabled"], explicit_hits
+
+        alias_dir = root / "alias_test"
+        alias_dir.mkdir()
+        (alias_dir / "VPMAlias.txt").write_text("foo_mod,foo_base\nbar_mod,bar_old\n", encoding="utf-8")
+        (alias_dir / "VPMAlias.custom.txt").write_text("bar_mod,bar_new\nbaz_mod,baz_base\n", encoding="utf-8")
+        merged_aliases = load_aliases(alias_dir / "VPMAlias.txt")
+        assert merged_aliases["foo_mod"] == "foo_base"
+        assert merged_aliases["bar_mod"] == "bar_new"
+        assert merged_aliases["baz_mod"] == "baz_base"
+
         document = root / "VPReg.stg"
         document.write_bytes(empty_compound_file())
         with CompoundFileReader(document) as compound:
@@ -5175,7 +5308,6 @@ def run_self_test() -> int:
         source_altsound=None,
         source_altcolor=None,
         source_vpmalias=None,
-        source_vpmalias_sharkus=None,
         source_popper_media=DEFAULT_POPPER_MEDIA,
         source_pupvideos=DEFAULT_PUPVIDEOS,
         source_popper_db=DEFAULT_POPPER_DB,
@@ -5186,7 +5318,6 @@ def run_self_test() -> int:
     assert cabinet_defaults.tables == Path(DEFAULT_SOURCE_TABLES)
     assert cabinet_defaults.roms == Path(DEFAULT_SOURCE_ROMS)
     assert cabinet_defaults.alias_file == Path(DEFAULT_SOURCE_VPMALIAS)
-    assert cabinet_defaults.sharkus_file == Path(DEFAULT_SOURCE_VPMALIAS_SHARKUS)
     assert cabinet_defaults.report == Path(DEFAULT_DEST_TABLES).parent / "migration_report.csv"
     moved = Path(temp) / "Visual Pinball"
     defaults.source_vpx = str(moved)
@@ -5205,9 +5336,10 @@ def run_self_test() -> int:
     assert explicit.music == moved / "Music"
     assert explicit.roms == moved / "CustomRoms"
 
-    assert parked_suffix(None) == ".BG"
-    assert parked_suffix(" BG ") == ".BG"
-    assert parked_suffix(".directb2s") == ".directb2s"
+    assert parse_parked_b2s(None) == ("auto", ())
+    assert parse_parked_b2s("auto") == ("auto", ())
+    assert parse_parked_b2s("none") == ("none", ())
+    assert parse_parked_b2s(" BG , .directb2s.bak ") == ("explicit", (".bg", ".directb2s.bak"))
     skipped_names = ignore_keys(
         "Nudge Test and Calibration.vpx\r\nJP's VPX7 Elasticity_Test.vpx\r\n"
     )
@@ -5233,7 +5365,6 @@ def run_self_test() -> int:
                 "source_altsound",
                 "source_altcolor",
                 "source_vpmalias",
-                "source_vpmalias_sharkus",
                 "source_popper_media",
                 "source_pupvideos",
                 "source_popper_db",
