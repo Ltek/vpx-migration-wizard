@@ -32,6 +32,18 @@ VPX 10.9 moves to a clean **folder-per-table** layout where each table and all o
 
 ---
 
+## Screenshots (Offline HTML Report)
+
+Every dry-run and migration generates a self-contained `migration_report.html` with summary cards, instant search, category filter pills, and expandable per-table file lists:
+
+![VPX 10.9 Migration Report Overview](docs/report-overview.png)
+
+Expanding any table shows every planned or completed `COPY`, `LINK`, `MOVE`, and `CREATE` action:
+
+![Expanded Per-Table Transfer Details](docs/report-details.jpg)
+
+---
+
 ## Before & After Examples
 
 ### Before: Legacy VPX < 10.8 Global Layout
