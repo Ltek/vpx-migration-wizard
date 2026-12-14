@@ -1,0 +1,12 @@
+# OS & Python
+.DS_Store
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Local test output & cabinet data
+sample-tables/
+*migration_report.csv
+*.migrate_tmp

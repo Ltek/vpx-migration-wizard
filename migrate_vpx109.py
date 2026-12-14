@@ -1,0 +1,4158 @@
+#!/usr/bin/env python3
+"""Migrate a Visual Pinball 10.8 / PinUP Popper cabinet to VPX 10.9 table folders.
+
+Each ``<TableName>.vpx`` becomes ``<Tables>/<TableName>/`` with the companions
+VPX 10.9 looks up beside the table: backglass, POV, ini, PinMAME ROM (plus a
+split-set parent zip via PinMAME ``-listclones`` / ``gamelist.txt`` / heuristic
+fallback), plus all other potential ROMs from conditional branches or comments
+in the script, nvram, cfg, samples, alternate sound, Serum/VNI colorization,
+PuP-Pack, music, UltraDMD/FlexDMD, external scripts, Popper media, a
+``<TableName>.info`` file for frontends, and ``user/VPReg.stg``. Tables that
+call SaveValue or LoadValue receive a per-table split of ``User/VPReg.stg``
+when their registry key can be isolated, or a copy of the shared registry
+otherwise. ``--empty-vpreg`` writes an empty file instead. A backglass the
+PuP/B2S switch renamed (``.BG`` by default, or ``--parked-b2s``) is copied back
+to ``<TableName>.directb2s``.
+
+Shared files (a ROM, PuP pack, music file, script, or the shared registry
+used by more than one table) are always copied, even with ``--move``, so
+the next table still has them. ``--move`` moves only files that a single
+table references (and downgrades to COPY if any table fails to scan).
+``--hardlink`` hardlinks immutable files on the same volume while still copying
+mutable state (nvram, cfg, ini, VPReg.stg, info, alias.txt).
+
+The default is a dry-run. Nothing is written except the CSV report until you
+pass ``--execute``. ``--no-split-parents`` skips split-set parent zips.
+
+When ``PUPDatabase.db`` is readable, the Visual Pinball emulator row supplies
+launch, tables, ROM, and media folders, plus the IgnoreFileScan names to
+skip. An explicit flag wins. Point ``--source-vpx`` or ``--source-vpinmame``
+somewhere else and the folders under that root follow it, unless you also
+pass that folder's flag. On Windows without a Popper database, VPX/VPinMAME
+registry keys are checked before falling back to the built-in defaults
+(``C:\\Visual Pinball`` and ``C:\\PinUPSystem``).
+
+Examples
+--------
+Preview every action, including which files would be moved vs copied::
+
+    python migrate_vpx109.py --dry-run
+    python migrate_vpx109.py --dry-run --move
+
+Apply a non-destructive copy, leaving 10.8 where it is::
+
+    python migrate_vpx109.py --execute
+
+Move unique files and copy shared ones::
+
+    python migrate_vpx109.py --execute --move
+
+Hardlink immutable files on the same drive to save space::
+
+    python migrate_vpx109.py --execute --hardlink
+
+Prototype one table from a backup without touching that backup::
+
+    python migrate_vpx109.py --dry-run \\
+        --source-vpx "/Volumes/Backup Plus/Pinball Backup/Visual Pinball" \\
+        --source-vpinmame "/Volumes/Backup Plus/Pinball Backup/Visual Pinball/VPinMAME" \\
+        --source-popper-media "/Volumes/Backup Plus/Pinball Backup/PinUPSystem/POPMedia/Visual Pinball X" \\
+        --source-pupvideos "/Volumes/Backup Plus/Pinball Backup/PinUPSystem/PUPVideos" \\
+        --source-popper-db "/Volumes/Backup Plus/Pinball Backup/PinUPSystem/PUPDatabase.db" \\
+        --dest-tables "./sample-tables" \\
+        --only "Attack from Mars (Bally 1995)"
+
+Install the only third-party dependency (used to read table scripts and split VPReg.stg)::
+
+    pip install -r requirements.txt
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import traceback
+import xml.etree.ElementTree as ET
+import zipfile
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable, Iterator, Sequence
+
+try:
+    import olefile
+except ImportError:  # vpxtool can still extract scripts when olefile is absent
+    olefile = None  # type: ignore[assignment]
+
+
+# Built-in Windows paths. A Popper emulator path that exists on disk is
+# preferred, and an explicit flag wins over both. Child folders follow
+# --source-vpx or --source-vpinmame when that parent flag is set and the
+# child flag is left unset.
+DEFAULT_SOURCE_VPX = r"C:\Visual Pinball"
+DEFAULT_SOURCE_TABLES = r"C:\Visual Pinball\Tables"
+DEFAULT_SOURCE_MUSIC = r"C:\Visual Pinball\Music"
+DEFAULT_SOURCE_USER = r"C:\Visual Pinball\User"
+DEFAULT_SOURCE_SCRIPTS = r"C:\Visual Pinball\Scripts"
+DEFAULT_SOURCE_POV = r"C:\Visual Pinball\POV"
+DEFAULT_SOURCE_VPINMAME = r"C:\Visual Pinball\VPinMAME"
+DEFAULT_SOURCE_ROMS = r"C:\Visual Pinball\VPinMAME\roms"
+DEFAULT_SOURCE_NVRAM = r"C:\Visual Pinball\VPinMAME\nvram"
+DEFAULT_SOURCE_CFG = r"C:\Visual Pinball\VPinMAME\cfg"
+DEFAULT_SOURCE_ALTSOUND = r"C:\Visual Pinball\VPinMAME\altsound"
+DEFAULT_SOURCE_ALTCOLOR = r"C:\Visual Pinball\VPinMAME\altcolor"
+DEFAULT_SOURCE_SAMPLES = r"C:\Visual Pinball\VPinMAME\samples"
+DEFAULT_SOURCE_VPMALIAS = r"C:\Visual Pinball\VPinMAME\VPMAlias.txt"
+DEFAULT_SOURCE_VPMALIAS_SHARKUS = r"C:\Visual Pinball\VPinMAME\VPMAlias.sharkus.txt"
+DEFAULT_POPPER_MEDIA = r"C:\PinUPSystem\POPMedia\Visual Pinball X"
+DEFAULT_PUPVIDEOS = r"C:\PinUPSystem\PUPVideos"
+DEFAULT_POPPER_DB = r"C:\PinUPSystem\PUPDatabase.db"
+DEFAULT_DEST_TABLES = r"C:\VisualPinball109\Tables"
+
+# Shipped with VPX. Referenced by GetTextFile, but they belong to the 10.9
+# install rather than to one table. Names are compared case-insensitively.
+CORE_VBS = {
+    "core.vbs",
+    "controller.vbs",
+    "vpmkeys.vbs",
+    "b2s.vbs",
+    "wpc.vbs",
+    "wpc_ph.vbs",
+    "s11.vbs",
+    "s4.vbs",
+    "s6.vbs",
+    "s7.vbs",
+    "s8.vbs",
+    "de.vbs",
+    "de2.vbs",
+    "sam.vbs",
+    "sega.vbs",
+    "sega2.vbs",
+    "stern.vbs",
+    "sys80.vbs",
+    "sys80a.vbs",
+    "bally.vbs",
+    "ballyg.vbs",
+    "gts1.vbs",
+    "gts3.vbs",
+    "atari.vbs",
+    "capcom.vbs",
+    "hankin.vbs",
+    "inder.vbs",
+    "jvh.vbs",
+    "ltd.vbs",
+    "nuova.vbs",
+    "peyper.vbs",
+    "sleic.vbs",
+    "taito.vbs",
+    "zac.vbs",
+    "zac1.vbs",
+    "zac2.vbs",
+    "play1.vbs",
+    "play2.vbs",
+    "play4.vbs",
+    "mac.vbs",
+    "mrgame.vbs",
+    "spinball.vbs",
+    "gameplan.vbs",
+    "6803.vbs",
+}
+
+# Popper folder name -> the type prefix VPX 10.9 FileLayout.md expects.
+# Any other media folder is copied under its on-disk name. Menu and System
+# are launcher assets, not per-table media.
+MEDIA_TYPES = {
+    "backglass": "Backglass",
+    "playfield": "Playfield",
+    "wheel": "Wheel",
+    "dmd": "DMD",
+    "audio": "Audio",
+    "audiolaunch": "AudioLaunch",
+    "gamehelp": "GameHelp",
+    "gameinfo": "GameInfo",
+    "loading": "Loading",
+    "menu": "Menu",
+    "topper": "Topper",
+}
+
+SIDECAR_SUFFIXES = {".directb2s", ".ini", ".res", ".info", ".vbs", ".pdf", ".png", ".txt", ".jpg"}
+AUDIO_EXT = {".mp3", ".ogg", ".wav", ".wma", ".flac"}
+SERUM_EXT = {".crz", ".crom", ".cromc"}
+VNI_EXT = {".vni", ".pal", ".pac"}
+SKIP_COLOR_EXT = {".bak", ".ds_store"}
+USER_DENY = {"log.txt", "user.txt", "vpreg.stg", "vpsaveedit.exe"}
+PATH_IDENTS = {
+    "curdir",
+    "userdirectory",
+    "tablesdirectory",
+    "tablesdir",
+    "tablename",
+    "directory",
+    "gamedirectory",
+    "getmusicfolder",
+    "musicdirectory",
+    "musicdir",
+}
+GENERIC_DMD_NAMES = {"flexdmd", "ultradmd", "dmd"}
+PUP_PLACEHOLDERS = {"pup-pack_name", "yourgame", "puppackname", "puppack_name"}
+MUTABLE_KINDS = {"nvram", "cfg", "vpreg", "ini", "info", "alias", "user"}
+
+SCRIPT_START = re.compile(
+    r"(?i)(?:option\s+explicit|executeglobal\s+gettextfile|(?<![\w])cgamename\s*=|sub\s+table\d*_init)"
+)
+ASSIGN_RE = re.compile(
+    r'(?i)^\s*(?:(?:Public|Private|Dim)\s+)?(?:Const\s+)?([A-Za-z_][\w]*)\s*=\s*(.+)$'
+)
+CGAME_ASSIGN_RE = re.compile(
+    r'(?i)(?:^|\b(?:Public|Private|Dim|Const|Then)\s+)cGameName\s*=\s*(.+)$'
+)
+CGAME_COMPARE_RE = re.compile(r'(?i)\b(?:If|ElseIf)\b[^:]*\bcGameName\s*=\s*"([^"]+)"')
+GAMENAME_ASSIGN_RE = re.compile(r'(?i)\.GameName\s*=\s*(.+)$')
+PUP_RE = re.compile(r'(?i)(?:^|\b(?:Public|Private|Dim|Const|Then)\s+)cPuPPack\s*=\s*(.+)$')
+PUP_B2SINIT_RE = re.compile(r'(?i)PuPlayer\.B2SInit\s*(?:\(\s*)?""\s*,\s*([^,)\r\n]+)')
+PUP_INIT_RE = re.compile(r'(?i)PuPlayer\.Init\s*(?:\(\s*)?([^,)\r\n]+)')
+PLAYMUSIC_CALL_RE = re.compile(r"(?i)(?<![\w])PlayMusic\b(?:\s*\(\s*|\s+)(.+)$")
+PLAYMUSIC_LITERAL_RE = re.compile(r'(?i)(?<![\w])PlayMusic\s*(?:\(\s*)?"[^"]+"\s*(?:,|\)|$)')
+PUP_AUDIO_CALL_RE = re.compile(r"(?i)(?<![\w])(?:playmedia|pup_audio\w*|puplayer\.|playsound\w*)\b")
+AUDIO_QUOTE_RE = re.compile(r'(?i)"([^"]+\.(?:mp3|ogg|wav|wma|flac))"')
+GETTEXT_RE = re.compile(r'(?i)GetTextFile\s*\(\s*"([^"]+)"')
+PROJECT_RE = re.compile(r"(?i)(?:SetProjectFolder\s+|\.ProjectFolder\s*=\s*)(.+)$")
+QUOTE_RE = re.compile(r'"([^"]*)"')
+SAVEVALUE_CALL_RE = re.compile(r"(?i)(?<![\w])(?:SaveValue|LoadValue)\s*(?:\(\s*|\s+)([^,\r\n]+)")
+SAVEVALUE_RE = re.compile(r"(?i)(?<![\w])(?:SaveValue|LoadValue)\b")
+VPINSPA_RE = re.compile(r'(?i)CreateObject\s*\(\s*"VPinSPA\.Controller"\s*\)')
+SELECT_CASE_RE = re.compile(r"(?i)^Select\s+Case\s+([A-Za-z_][\w]*)\b")
+CASE_RE = re.compile(r"(?i)^Case\s+(.+)$")
+IF_EQ_RE = re.compile(r"(?i)^(?:If|ElseIf)\s+([A-Za-z_][\w]*)\s*=\s*([^\s]+)\s+Then(?:\s+(.*))?$")
+ELSE_RE = re.compile(r"(?i)^Else(?:\s+(.*))?$")
+END_IF_RE = re.compile(r"(?i)^End\s+If\b")
+END_SELECT_RE = re.compile(r"(?i)^End\s+Select\b")
+MUSIC_DIR_VAR_RE = re.compile(r"(?i)^(?:MusicSubDirectory|MusicDirectory|MusicFolder|MusicDir)$")
+ROM_TOKEN_RE = re.compile(r"^[A-Za-z0-9_.-]{2,}$")
+CONTROL_RE = re.compile(
+    r"(?i)^(if|elseif|else|for|while|select|case|call|with|sub|function|end|loop|next|wend|exit|dim|redim|set)\b"
+)
+
+
+@dataclass
+class ScriptInfo:
+    """What one VBScript (a table, or a script it includes) asked for."""
+
+    roms: list[str] = field(default_factory=list)
+    conditional_roms: list[str] = field(default_factory=list)
+    alternate_roms: list[str] = field(default_factory=list)
+    game_name_literals: list[str] = field(default_factory=list)
+    pup_packs: list[str] = field(default_factory=list)
+    music: list[str] = field(default_factory=list)
+    music_folders: list[str] = field(default_factory=list)
+    music_prefixes: list[str] = field(default_factory=list)
+    dynamic_music: int = 0
+    includes: list[str] = field(default_factory=list)
+    project_folders: list[str] = field(default_factory=list)
+    quoted: list[str] = field(default_factory=list)
+    vpreg_keys: list[str] = field(default_factory=list)
+    uses_vpreg: bool = False
+    uses_vpinspa: bool = False
+
+
+@dataclass
+class Transfer:
+    action: str  # COPY, MOVE, LINK, or CREATE
+    source: Path | None
+    dest: Path
+    kind: str
+    note: str = ""
+    shared: bool = False
+    payload: bytes | None = None
+    status: str = ""
+
+
+@dataclass
+class TablePlan:
+    stem: str
+    vpx: Path
+    dest_dir: Path
+    rom: str | None = None
+    rom_source: str = ""
+    base_rom: str | None = None
+    parent_roms: list[str] = field(default_factory=list)
+    alternate_roms: list[str] = field(default_factory=list)
+    pup_pack: str | None = None
+    pup_explicit: bool = False
+    pup_dir: Path | None = None
+    transfers: list[Transfer] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    shared_overrides: list[str] = field(default_factory=list)
+    source_keys: set[str] = field(default_factory=set)
+    selected: bool = True
+    error: str = ""
+    used_popper: bool = False
+
+
+def eprint(message: str) -> None:
+    print(message, file=sys.stderr)
+
+
+def source_key(path: Path) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def resolve_under(
+    explicit: str | None,
+    default_path: str,
+    parent: Path,
+    parent_default: str,
+    child: str,
+) -> Path:
+    """Pick an explicit path, the cabinet default, or ``parent/child``.
+
+    An omitted flag keeps ``default_path`` while ``parent`` is still the
+    cabinet default. Moving the parent (``--source-vpx`` or
+    ``--source-vpinmame``) carries the unset child along.
+    """
+
+    if explicit:
+        return Path(explicit)
+    if source_key(parent) == source_key(Path(parent_default)):
+        return Path(default_path)
+    return parent / child
+
+
+def choose_child(
+    explicit: str | None,
+    default_path: str,
+    parent: Path,
+    parent_default: str,
+    child: str,
+    parent_explicit: bool,
+    db_dir: Path | None,
+) -> Path:
+    """Explicit flag, then an explicit parent, then a Popper directory, then the default."""
+
+    if explicit:
+        return Path(explicit)
+    followed = resolve_under(None, default_path, parent, parent_default, child)
+    if parent_explicit:
+        return followed
+    if db_dir is not None:
+        return db_dir
+    return followed
+
+
+def existing_dir(value: str) -> Path | None:
+    if not value:
+        return None
+    path = Path(value)
+    try:
+        if path.is_dir():
+            return path
+    except OSError:
+        return None
+    return None
+
+
+def ignore_keys(text: str) -> set[str]:
+    """Case-folded filenames and stems from a Popper IgnoreFileScan list."""
+
+    keys: set[str] = set()
+    for line in text.splitlines():
+        name = line.strip().strip('"')
+        if not name or name.startswith("#"):
+            continue
+        keys.add(name.casefold())
+        keys.add(Path(name).name.casefold())
+        keys.add(Path(name).stem.casefold())
+    return keys
+
+
+def ignored_table(path: Path, keys: set[str]) -> bool:
+    return path.name.casefold() in keys or path.stem.casefold() in keys
+
+
+def parked_suffix(value: str | None) -> str:
+    suffix = ".BG" if value is None else value.strip()
+    if not suffix:
+        return ".BG"
+    if not suffix.startswith("."):
+        suffix = "." + suffix
+    return suffix
+
+
+def media_folder_label(
+    folder_name: str, display_name: str, skip_menu: bool = False
+) -> str | None:
+    """Popper media type for one folder. System is not table media; Menu is optional."""
+
+    key = folder_name.casefold()
+    if key == "system" or (skip_menu and key == "menu"):
+        return None
+    return MEDIA_TYPES.get(key, display_name)
+
+
+def is_inside(child: Path, parent: Path) -> bool:
+    try:
+        child.resolve().relative_to(parent.resolve())
+    except (ValueError, OSError):
+        return False
+    return True
+
+
+def read_text(path: Path) -> str:
+    data = path.read_bytes()
+    for encoding in ("utf-8-sig", "cp1252"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("latin-1", errors="replace")
+
+
+def _cfb_name_key(name: str) -> tuple[int, str]:
+    """MS-CFB directory sibling sort order: length first, then uppercase UTF-16."""
+
+    return (len(name), name.upper())
+
+
+def _cfb_build_bst(
+    indices: list[int],
+    names: dict[int, str],
+    left_sib: dict[int, int],
+    right_sib: dict[int, int],
+    colors: dict[int, int],
+) -> int:
+    """Arrange sibling directory entry IDs into a valid balanced red-black tree."""
+
+    NOSTREAM = 0xFFFFFFFF
+    ordered = sorted(indices, key=lambda idx: _cfb_name_key(names[idx]))
+    if not ordered:
+        return NOSTREAM
+    max_depth = ordered and (len(ordered).bit_length() - 1)
+
+    def build(lo: int, hi: int, depth: int) -> int:
+        if lo > hi:
+            return NOSTREAM
+        mid = (lo + hi) // 2
+        node = ordered[mid]
+        left_sib[node] = build(lo, mid - 1, depth + 1)
+        right_sib[node] = build(mid + 1, hi, depth + 1)
+        # Keep every complete level black; only leaves on an incomplete deepest level are red.
+        colors[node] = 0 if (depth == max_depth and depth > 0) else 1
+        return node
+
+    root = build(0, len(ordered) - 1, 0)
+    colors[root] = 1
+    return root
+
+
+def build_compound_file(storages: dict[str, dict[str, bytes]]) -> bytes:
+    """Build a valid MS-CFB v3 OLE compound file for ``user/VPReg.stg``.
+
+    ``storages`` maps top-level storage names (e.g., table registry keys) to
+    ``{stream_name: data}``. Streams under 4096 bytes are stored in the Mini
+    Stream per MS-CFB §2.2; larger streams use regular 512-byte sectors.
+    """
+
+    SECTOR = 512
+    MINI_SECTOR = 64
+    MINI_CUTOFF = 4096
+    FREESECT = 0xFFFFFFFF
+    ENDOFCHAIN = 0xFFFFFFFE
+    FATSECT = 0xFFFFFFFD
+    NOSTREAM = 0xFFFFFFFF
+
+    regular_sectors: list[bytes] = []
+    fat_entries: list[int] = []
+    mini_stream = bytearray()
+    minifat_entries: list[int] = []
+
+    def alloc_regular(data: bytes) -> int:
+        if not data:
+            return ENDOFCHAIN
+        start = len(regular_sectors)
+        chunks = [data[i : i + SECTOR] for i in range(0, len(data), SECTOR)]
+        for offset, chunk in enumerate(chunks):
+            regular_sectors.append(chunk.ljust(SECTOR, b"\x00"))
+            is_last = offset == len(chunks) - 1
+            fat_entries.append(ENDOFCHAIN if is_last else start + offset + 1)
+        return start
+
+    def alloc_mini(data: bytes) -> int:
+        if not data:
+            return ENDOFCHAIN
+        start = len(minifat_entries)
+        chunks = [data[i : i + MINI_SECTOR] for i in range(0, len(data), MINI_SECTOR)]
+        for offset, chunk in enumerate(chunks):
+            mini_stream.extend(chunk.ljust(MINI_SECTOR, b"\x00"))
+            is_last = offset == len(chunks) - 1
+            minifat_entries.append(ENDOFCHAIN if is_last else start + offset + 1)
+        return start
+
+    # Directory entry records: (name, obj_type, start_sector, size)
+    dir_records: list[list[object]] = [["Root Entry", 5, ENDOFCHAIN, 0]]
+    names: dict[int, str] = {0: "Root Entry"}
+    left_sib: dict[int, int] = {0: NOSTREAM}
+    right_sib: dict[int, int] = {0: NOSTREAM}
+    child_id: dict[int, int] = {0: NOSTREAM}
+    colors: dict[int, int] = {0: 1}
+
+    top_ids: list[int] = []
+    for storage_name, streams in storages.items():
+        storage_id = len(dir_records)
+        dir_records.append([storage_name, 1, 0, 0])
+        names[storage_id] = storage_name
+        left_sib[storage_id] = NOSTREAM
+        right_sib[storage_id] = NOSTREAM
+        child_id[storage_id] = NOSTREAM
+        colors[storage_id] = 1
+        top_ids.append(storage_id)
+
+        stream_ids: list[int] = []
+        for stream_name, data in streams.items():
+            sid = len(dir_records)
+            if not data:
+                start_sec = ENDOFCHAIN
+            elif len(data) < MINI_CUTOFF:
+                start_sec = alloc_mini(data)
+            else:
+                start_sec = alloc_regular(data)
+            dir_records.append([stream_name, 2, start_sec, len(data)])
+            names[sid] = stream_name
+            left_sib[sid] = NOSTREAM
+            right_sib[sid] = NOSTREAM
+            child_id[sid] = NOSTREAM
+            colors[sid] = 1
+            stream_ids.append(sid)
+        child_id[storage_id] = _cfb_build_bst(stream_ids, names, left_sib, right_sib, colors)
+
+    child_id[0] = _cfb_build_bst(top_ids, names, left_sib, right_sib, colors)
+
+    # Store the Mini Stream in regular sectors (if non-empty) and wire it to Root Entry.
+    if mini_stream:
+        mini_start = alloc_regular(bytes(mini_stream))
+        dir_records[0][2] = mini_start
+        dir_records[0][3] = len(mini_stream)
+
+    # MiniFAT sectors
+    minifat_start = ENDOFCHAIN
+    minifat_sector_count = 0
+    if minifat_entries:
+        entries_per_sector = SECTOR // 4
+        while len(minifat_entries) % entries_per_sector != 0:
+            minifat_entries.append(FREESECT)
+        minifat_bytes = b"".join(val.to_bytes(4, "little") for val in minifat_entries)
+        minifat_start = alloc_regular(minifat_bytes)
+        minifat_sector_count = len(minifat_bytes) // SECTOR
+
+    # Directory sectors (4 entries of 128 bytes per 512-byte sector)
+    dir_bytes = bytearray()
+    for idx, (entry_name, obj_type, start_sec, size) in enumerate(dir_records):
+        encoded = str(entry_name).encode("utf-16-le")[:62] + b"\x00\x00"
+        entry = bytearray(128)
+        entry[0:64] = encoded.ljust(64, b"\x00")
+        entry[64:66] = len(encoded).to_bytes(2, "little")
+        entry[66] = int(obj_type)
+        entry[67] = colors[idx]
+        entry[68:72] = left_sib[idx].to_bytes(4, "little")
+        entry[72:76] = right_sib[idx].to_bytes(4, "little")
+        entry[76:80] = child_id[idx].to_bytes(4, "little")
+        entry[116:120] = int(start_sec).to_bytes(4, "little")
+        entry[120:124] = int(size).to_bytes(4, "little")
+        dir_bytes.extend(entry)
+    while len(dir_bytes) % SECTOR != 0:
+        dir_bytes.extend(bytes(128))
+    dir_start = alloc_regular(bytes(dir_bytes))
+
+    # FAT sectors (each holds 128 4-byte sector pointers; FAT sectors mark themselves FATSECT)
+    entries_per_fat = SECTOR // 4
+    fat_count = 1
+    while (len(fat_entries) + fat_count) > fat_count * entries_per_fat:
+        fat_count += 1
+    if fat_count > 109:
+        raise ValueError("VPReg.stg split exceeds 109 FAT sectors")
+    fat_sector_ids: list[int] = []
+    for _ in range(fat_count):
+        fat_sector_ids.append(len(fat_entries))
+        fat_entries.append(FATSECT)
+    while len(fat_entries) < fat_count * entries_per_fat:
+        fat_entries.append(FREESECT)
+    for idx in range(fat_count):
+        chunk = fat_entries[idx * entries_per_fat : (idx + 1) * entries_per_fat]
+        regular_sectors.append(b"".join(val.to_bytes(4, "little") for val in chunk))
+
+    header = bytearray(SECTOR)
+    header[0:8] = bytes.fromhex("D0CF11E0A1B11AE1")
+    header[24:26] = (0x003E).to_bytes(2, "little")
+    header[26:28] = (0x0003).to_bytes(2, "little")
+    header[28:30] = (0xFFFE).to_bytes(2, "little")
+    header[30:32] = (9).to_bytes(2, "little")
+    header[32:34] = (6).to_bytes(2, "little")
+    header[44:48] = fat_count.to_bytes(4, "little")
+    header[48:52] = dir_start.to_bytes(4, "little")
+    header[56:60] = MINI_CUTOFF.to_bytes(4, "little")
+    header[60:64] = minifat_start.to_bytes(4, "little")
+    header[64:68] = minifat_sector_count.to_bytes(4, "little")
+    header[68:72] = ENDOFCHAIN.to_bytes(4, "little")
+    for slot in range(109):
+        value = fat_sector_ids[slot] if slot < len(fat_sector_ids) else FREESECT
+        header[76 + slot * 4 : 80 + slot * 4] = value.to_bytes(4, "little")
+    return bytes(header) + b"".join(regular_sectors)
+
+
+def empty_compound_file() -> bytes:
+    """A valid empty OLE compound file, which is what an empty VPReg.stg is."""
+
+    return build_compound_file({})
+
+
+def read_vpreg_storages(path: Path) -> dict[str, tuple[str, dict[str, bytes]]]:
+    """Read top-level storages from a shared ``User/VPReg.stg`` via ``olefile``.
+
+    Returns ``{casefolded_storage_name: (original_name, {stream_name: bytes})}``.
+    """
+
+    if olefile is None or not path.is_file() or not olefile.isOleFile(str(path)):
+        return {}
+    result: dict[str, tuple[str, dict[str, bytes]]] = {}
+    compound = olefile.OleFileIO(str(path))
+    try:
+        for entry in compound.listdir():
+            if len(entry) != 2:
+                continue
+            storage_name, stream_name = entry
+            key = storage_name.casefold()
+            if key not in result:
+                result[key] = (storage_name, {})
+            result[key][1][stream_name] = compound.openstream(entry).read()
+    finally:
+        compound.close()
+    return result
+
+
+def comment_body(line: str) -> str:
+    """Return the text after a VBScript comment marker, outside strings."""
+
+    in_string = False
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if char == '"':
+            if in_string and index + 1 < len(line) and line[index + 1] == '"':
+                index += 2
+                continue
+            in_string = not in_string
+            index += 1
+            continue
+        if not in_string and char == "'":
+            return line[index + 1 :]
+        if not in_string and line[index : index + 4].lower() == "rem " and (
+            index == 0 or line[index - 1].isspace()
+        ):
+            return line[index + 4 :]
+        index += 1
+    return ""
+
+
+def strip_vbs_comment(line: str) -> str:
+    """Drop a VBScript comment, keeping apostrophes that sit inside strings."""
+
+    in_string = False
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if char == '"':
+            if in_string and index + 1 < len(line) and line[index + 1] == '"':
+                index += 2
+                continue
+            in_string = not in_string
+            index += 1
+            continue
+        if not in_string and char == "'":
+            return line[:index]
+        if not in_string and line[index : index + 4].lower() == "rem " and (
+            index == 0 or line[index - 1].isspace()
+        ):
+            return line[:index]
+        index += 1
+    return line
+
+
+def logical_lines(text: str) -> list[str]:
+    """Join VBScript line continuations (a trailing `` _`` on uncommented code)."""
+
+    lines: list[str] = []
+    buffer = ""
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        code = strip_vbs_comment(stripped).rstrip()
+        if code.endswith(" _"):
+            buffer += code[:-2].rstrip() + " "
+            continue
+        buffer += stripped
+        if buffer:
+            lines.append(buffer)
+        buffer = ""
+    if buffer:
+        lines.append(buffer)
+    return lines
+
+
+def split_top_level(line: str, delimiter: str) -> list[str]:
+    """Split a VBScript expression on ``delimiter`` outside quotes and parentheses."""
+
+    parts: list[str] = []
+    buffer: list[str] = []
+    in_string = False
+    depth = 0
+    index = 0
+    while index < len(line):
+        char = line[index]
+        if char == '"':
+            if in_string and index + 1 < len(line) and line[index + 1] == '"':
+                buffer.append('""')
+                index += 2
+                continue
+            in_string = not in_string
+            buffer.append(char)
+        elif not in_string and char == "(":
+            depth += 1
+            buffer.append(char)
+        elif not in_string and char == ")" and depth > 0:
+            depth -= 1
+            buffer.append(char)
+        elif char == delimiter and not in_string and depth == 0:
+            parts.append("".join(buffer).strip())
+            buffer = []
+        else:
+            buffer.append(char)
+        index += 1
+    if buffer:
+        parts.append("".join(buffer).strip())
+    return [part for part in parts if part]
+
+
+def split_colon(line: str) -> list[str]:
+    """Split a VBScript line on ``:`` statement separators, not on string contents."""
+
+    return split_top_level(line, ":")
+
+
+def _mostly_text(line: str) -> bool:
+    if not line:
+        return False
+    readable = sum(32 <= ord(char) < 127 or char in "\t" for char in line)
+    return readable >= len(line) * 0.75
+
+
+def code_statements(text: str) -> Iterator[str]:
+    """Yield uncommented statements from the script portion of a table.
+
+    Only gates on ``SCRIPT_START`` when binary preamble lines were stripped
+    (raw GameData fallback); clean scripts from the BIFF ``CODE`` chunk,
+    ``vpxtool``, or ``.vbs`` files start from line 1 so top-of-file
+    declarations like ``RomSet = 0`` are never skipped.
+    """
+
+    raw_lines = logical_lines(text)
+    lines = [line for line in raw_lines if _mostly_text(line)]
+    had_binary_preamble = len(lines) < len(raw_lines)
+    has_marker = False
+    if had_binary_preamble:
+        for line in lines:
+            code = strip_vbs_comment(line).strip()
+            if code and SCRIPT_START.search(code):
+                has_marker = True
+                break
+    started = not has_marker
+    for line in lines:
+        code = strip_vbs_comment(line).strip()
+        if not started:
+            if code and SCRIPT_START.search(code):
+                started = True
+            else:
+                continue
+        if not code:
+            continue
+        for statement in split_colon(code):
+            if statement:
+                yield statement
+
+
+def eval_vbs_expr(expr: str, env: dict[str, str], allow_unknown_paths: bool) -> str | None:
+    """Evaluate a ``&`` concatenation of string literals and known constants.
+
+    Identifiers such as ``curDir`` are directory prefixes the migration does
+    not need. They are dropped only on the last pass, so a later constant can
+    still fill in. Returns None when an unknown piece is not one of those.
+    """
+
+    pieces = split_top_level(expr.strip(), "&")
+    output: list[str] = []
+    for piece in pieces:
+        piece = piece.strip()
+        if not piece:
+            continue
+        if len(piece) >= 2 and piece[0] == '"' and piece[-1] == '"':
+            output.append(piece[1:-1].replace('""', '"'))
+            continue
+        if piece.endswith(",") and len(piece) >= 3 and piece[0] == '"' and piece[-2] == '"':
+            output.append(piece[1:-2].replace('""', '"'))
+            continue
+        clean = piece.rstrip(",")
+        if re.fullmatch(r"[A-Za-z_][\w]*", clean):
+            known = env.get(clean.casefold())
+            if known is not None:
+                output.append(known)
+                continue
+            if allow_unknown_paths and clean.casefold() in PATH_IDENTS:
+                continue
+            return None
+        return None
+    if not output:
+        return None
+    return "".join(output)
+
+
+def _eval_int_literal(expr: str) -> int | None:
+    text = expr.strip()
+    if re.fullmatch(r"[+-]?\d+", text):
+        return int(text)
+    return None
+
+
+def _extract_leading_prefix(expr: str, env: dict[str, str]) -> str | None:
+    """Return the static prefix of a concatenated expression like ``"gotham" & n & ".mp3"``."""
+
+    pieces = split_top_level(expr.strip(), "&")
+    prefix: list[str] = []
+    for piece in pieces:
+        val = eval_vbs_expr(piece, env, True)
+        if val is None:
+            break
+        prefix.append(val)
+    joined = "".join(prefix).strip()
+    return joined or None
+
+
+def _normalize_music_folder(value: str) -> str | None:
+    """Extract a relative music subfolder from a path or MusicDirectory value."""
+
+    cleaned = value.replace("\\", "/").strip().strip("/")
+    if not cleaned:
+        return None
+    lower = cleaned.casefold()
+    marker = "/music/"
+    if marker in lower:
+        idx = lower.rfind(marker)
+        cleaned = cleaned[idx + len(marker) :]
+    elif lower.startswith("music/"):
+        cleaned = cleaned[len("music/") :]
+    elif ":" in cleaned:
+        # Unrecognized absolute path without /music/
+        return None
+    parts = safe_parts(cleaned)
+    if not parts:
+        return None
+    return "/".join(parts)
+
+
+def _split_const_decl(statement: str) -> list[str]:
+    """Expand comma-separated ``Const a=1, b=2`` declarations into individual assignments."""
+
+    match = re.match(r"(?i)^(?:(?:Public|Private)\s+)?(?:Const|Dim)\s+(.+)$", statement)
+    if not match or "," not in match.group(1):
+        return [statement]
+    pieces = split_top_level(match.group(1), ",")
+    if len(pieces) <= 1:
+        return [statement]
+    return pieces
+
+
+def _extract_rom_value(expr: str, env: dict[str, str]) -> str | None:
+    """Evaluate a ROM assignment RHS to a clean ROM token."""
+
+    val = eval_vbs_expr(expr, env, False)
+    if val is None:
+        m = re.match(r'^\s*"([^"]+)"', expr.strip())
+        if m:
+            val = m.group(1)
+    if val is None:
+        return None
+    val = val.strip()
+    return val if ROM_TOKEN_RE.fullmatch(val) else None
+
+
+def parse_script(text: str) -> ScriptInfo:
+    info = ScriptInfo()
+    statements = list(code_statements(text))
+    env: dict[str, str] = {}
+    num_env: dict[str, int] = {}
+    pending: list[tuple[str, str]] = []
+
+    def consider(expr: str, allow_unknown: bool) -> str | None:
+        return eval_vbs_expr(expr, env, allow_unknown)
+
+    # Pass 1: collect string & integer constants/variables (expanding comma-separated Const/Dim).
+    for statement in statements:
+        for piece in _split_const_decl(statement):
+            if CONTROL_RE.match(piece) and not ASSIGN_RE.match(piece):
+                continue
+            match = ASSIGN_RE.match(piece)
+            if not match:
+                continue
+            name, expr = match.group(1), match.group(2).strip()
+            num = _eval_int_literal(expr)
+            if num is not None:
+                num_env.setdefault(name.casefold(), num)
+                continue
+            value = consider(expr, False)
+            if value is None:
+                pending.append((name, expr))
+            else:
+                if MUSIC_DIR_VAR_RE.match(name) and value.strip():
+                    folder = _normalize_music_folder(value)
+                    if folder and folder not in info.music_folders:
+                        info.music_folders.append(folder)
+                env[name.casefold()] = value
+
+    for _ in range(6):
+        still_pending: list[tuple[str, str]] = []
+        progressed = False
+        for name, expr in pending:
+            value = consider(expr, False)
+            if value is None:
+                still_pending.append((name, expr))
+            else:
+                env[name.casefold()] = value
+                progressed = True
+        pending = still_pending
+        if not progressed:
+            break
+    for name, expr in pending:
+        value = consider(expr, True)
+        if value is not None:
+            env[name.casefold()] = value
+
+    # Capture MusicDirectory / MusicSubDirectory variables resolved in later passes.
+    for key, val in env.items():
+        if MUSIC_DIR_VAR_RE.match(key):
+            folder = _normalize_music_folder(val)
+            if folder and folder not in info.music_folders:
+                info.music_folders.append(folder)
+
+    # Pass 2: walk statements with lightweight If/Select Case tracking for RomSet selection.
+    select_stack: list[tuple[str, bool, bool]] = []  # (var_key, any_matched, current_active)
+    if_stack: list[tuple[str | None, bool, bool]] = []  # (var_key, any_matched, current_active)
+
+    def current_branch_state() -> str:
+        """Return 'unconditional', 'active', 'inactive', or 'unknown'."""
+
+        if not select_stack and not if_stack:
+            return "unconditional"
+        active = True
+        unknown = False
+        for var_key, _matched, branch_active in select_stack:
+            if var_key not in num_env and var_key not in env:
+                unknown = True
+            elif not branch_active:
+                active = False
+        for var_key, _matched, branch_active in if_stack:
+            if var_key is None or (var_key not in num_env and var_key not in env):
+                unknown = True
+            elif not branch_active:
+                active = False
+        if not active:
+            return "inactive"
+        return "unknown" if unknown else "active"
+
+    def record_cgame(rom_name: str, state: str) -> None:
+        if state in ("unconditional", "active"):
+            info.roms.append(rom_name)
+        elif state == "unknown":
+            info.conditional_roms.append(rom_name)
+        else:
+            info.alternate_roms.append(rom_name)
+
+    def _matches_var(var_key: str, raw_val: str) -> bool | None:
+        if var_key in num_env:
+            num = _eval_int_literal(raw_val)
+            return None if num is None else (num_env[var_key] == num)
+        if var_key in env:
+            val = consider(raw_val, False)
+            return None if val is None else (env[var_key].casefold() == val.casefold())
+        return None
+
+    for statement in statements:
+        if VPINSPA_RE.search(statement):
+            info.uses_vpinspa = True
+
+        # Track Select Case / Case / End Select
+        sel = SELECT_CASE_RE.match(statement)
+        if sel:
+            select_stack.append((sel.group(1).casefold(), False, False))
+            continue
+        if END_SELECT_RE.match(statement):
+            if select_stack:
+                select_stack.pop()
+            continue
+        case_m = CASE_RE.match(statement)
+        if case_m and select_stack:
+            var_key, any_matched, _ = select_stack[-1]
+            expr_part = case_m.group(1).strip()
+            if expr_part.casefold() == "else":
+                branch_active = not any_matched
+            else:
+                branch_active = False
+                for opt in split_top_level(expr_part, ","):
+                    res = _matches_var(var_key, opt)
+                    if res is True:
+                        branch_active = True
+                        break
+            select_stack[-1] = (var_key, any_matched or branch_active, branch_active)
+            continue
+
+        # Track If / ElseIf / Else / End If
+        if END_IF_RE.match(statement):
+            if if_stack:
+                if_stack.pop()
+            continue
+        if_eq = IF_EQ_RE.match(statement)
+        if if_eq:
+            var_key = if_eq.group(1).casefold()
+            raw_val = if_eq.group(2)
+            inline_body = (if_eq.group(3) or "").strip()
+            is_elseif = statement.casefold().startswith("elseif")
+            res = _matches_var(var_key, raw_val)
+            if var_key == "cgamename":
+                # Comparison like `If cGameName = "SS_01" then` — record as alternate ROM!
+                cmp_rom = _extract_rom_value(raw_val, env)
+                if cmp_rom:
+                    info.alternate_roms.append(cmp_rom)
+            if inline_body:
+                # Single-line If ... Then <body> [End If]
+                body_clean = re.sub(r"(?i)\s+End\s+If\s*$", "", inline_body).strip()
+                cgame_in = CGAME_ASSIGN_RE.search(body_clean)
+                if cgame_in:
+                    rom_val = _extract_rom_value(cgame_in.group(1), env)
+                    if rom_val:
+                        branch_state = (
+                            "active" if res is True else ("inactive" if res is False else "unknown")
+                        )
+                        record_cgame(rom_val, branch_state)
+            else:
+                if is_elseif and if_stack:
+                    prev_var, prev_matched, _ = if_stack[-1]
+                    branch_active = (not prev_matched) and (res is True)
+                    if_stack[-1] = (prev_var or var_key, prev_matched or branch_active, branch_active)
+                else:
+                    if_stack.append((var_key, res is True, res is True))
+            continue
+
+        else_m = ELSE_RE.match(statement)
+        if else_m and if_stack:
+            var_key, prev_matched, _ = if_stack[-1]
+            branch_active = not prev_matched
+            if_stack[-1] = (var_key, True, branch_active)
+            inline_body = (else_m.group(1) or "").strip()
+            if inline_body:
+                cgame_in = CGAME_ASSIGN_RE.search(inline_body)
+                if cgame_in:
+                    rom_val = _extract_rom_value(cgame_in.group(1), env)
+                    if rom_val:
+                        record_cgame(rom_val, "active" if branch_active else "inactive")
+            continue
+
+        # Check `If cGameName = "..."` in complex conditions (e.g., `If x And cGameName = "foo" Then`)
+        for cmp_match in CGAME_COMPARE_RE.finditer(statement):
+            cmp_rom = cmp_match.group(1).strip()
+            if ROM_TOKEN_RE.fullmatch(cmp_rom):
+                info.alternate_roms.append(cmp_rom)
+
+        if SAVEVALUE_RE.search(statement):
+            info.uses_vpreg = True
+            for sv_match in SAVEVALUE_CALL_RE.finditer(statement):
+                arg0 = sv_match.group(1).strip()
+                val = consider(arg0, False)
+                if val:
+                    info.vpreg_keys.append(val.strip())
+
+        # Expand comma-separated Const declarations so `Const cGameName="poto",UseSolenoids=2` works.
+        for sub_stmt in _split_const_decl(statement):
+            if not re.match(r"(?i)^(?:If|ElseIf)\b", sub_stmt):
+                rom_m = CGAME_ASSIGN_RE.search(sub_stmt)
+                if rom_m:
+                    rom_val = _extract_rom_value(rom_m.group(1), env)
+                    if rom_val:
+                        record_cgame(rom_val, current_branch_state())
+
+        game_m = GAMENAME_ASSIGN_RE.search(statement)
+        if game_m:
+            gval = _extract_rom_value(game_m.group(1), env)
+            if gval:
+                info.game_name_literals.append(gval)
+
+        pup_m = PUP_RE.search(statement)
+        if pup_m and not re.match(r"(?i)^(?:If|ElseIf)\b", statement):
+            pval = consider(pup_m.group(1), False)
+            if pval and pval.strip() and pval.strip().casefold() not in PUP_PLACEHOLDERS:
+                info.pup_packs.append(pval.strip())
+
+        for init_re in (PUP_B2SINIT_RE, PUP_INIT_RE):
+            init_m = init_re.search(statement)
+            if init_m:
+                pval = consider(init_m.group(1).strip(), False)
+                if pval and pval.strip() and pval.strip().casefold() not in PUP_PLACEHOLDERS:
+                    info.pup_packs.append(pval.strip())
+
+        pm_m = PLAYMUSIC_CALL_RE.search(statement)
+        if pm_m and not PLAYMUSIC_LITERAL_RE.search(statement):
+            info.dynamic_music += 1
+            pm_arg = split_top_level(pm_m.group(1), ",")[0].rstrip(")") if pm_m.group(1) else ""
+            prefix = _extract_leading_prefix(pm_arg, env)
+            if prefix:
+                if "/" in prefix or "\\" in prefix:
+                    parent_part = prefix.replace("\\", "/").rsplit("/", 1)[0]
+                    folder = _normalize_music_folder(parent_part)
+                    if folder and folder not in info.music_folders:
+                        info.music_folders.append(folder)
+                if prefix not in info.music_prefixes:
+                    info.music_prefixes.append(prefix)
+
+        if not PUP_AUDIO_CALL_RE.search(statement):
+            info.music.extend(match.group(1) for match in AUDIO_QUOTE_RE.finditer(statement))
+
+        for include in GETTEXT_RE.finditer(statement):
+            filename = Path(include.group(1).replace("\\", "/")).name
+            if filename and "." not in filename:
+                filename += ".vbs"
+            if filename:
+                info.includes.append(filename)
+
+        project = PROJECT_RE.search(statement)
+        if project:
+            raw_proj = project.group(1).strip()
+            value = consider(raw_proj, True)
+            if value is None:
+                value = env.get(raw_proj.casefold())
+            if value:
+                cleaned_parts = [
+                    p for p in value.replace("\\", "/").split("/") if p not in ("", ".", "..")
+                ]
+                if cleaned_parts:
+                    info.project_folders.append(cleaned_parts[-1])
+
+        info.quoted.extend(match.group(1) for match in QUOTE_RE.finditer(statement))
+
+    info.alternate_roms.extend(commented_rom_names(text))
+    return info
+
+
+def commented_rom_names(text: str) -> list[str]:
+    """ROM assignments an author left commented out, so a player can switch.
+
+    Only a quoted ``cGameName = "..."`` or ``.GameName = "..."`` inside a
+    comment counts. A ROM name is the token PinMAME uses: letters, digits,
+    underscore, dot, or hyphen.
+    """
+
+    assignment = re.compile(r'(?i)(?<![\w])(?<!if\s)cGameName\s*=\s*"([^"]+)"')
+    game_lit = re.compile(r'(?i)\.GameName\s*=\s*"([^"]+)"')
+    skip = {"rom_name", "romname", "game_name", "gamename"}
+    found: list[str] = []
+    seen: set[str] = set()
+    for line in logical_lines(text):
+        if not _mostly_text(line):
+            continue
+        comment = comment_body(line)
+        if not comment:
+            continue
+        for pattern in (assignment, game_lit):
+            for match in pattern.finditer(comment):
+                name = match.group(1).strip()
+                if not ROM_TOKEN_RE.fullmatch(name):
+                    continue
+                key = name.casefold()
+                if key in seen or key in skip:
+                    continue
+                seen.add(key)
+                found.append(name)
+    return found
+
+
+def extract_biff_code(data: bytes) -> str | None:
+    """Extract the exact VBScript payload from VPX's ``CODE`` BIFF chunk in GameData."""
+
+    offset = 0
+    while True:
+        pos = data.find(b"CODE", offset)
+        if pos == -1 or pos + 8 > len(data):
+            return None
+        length = int.from_bytes(data[pos + 4 : pos + 8], "little")
+        if 16 <= length <= len(data) - (pos + 8):
+            chunk = data[pos + 8 : pos + 8 + length]
+            for encoding in ("utf-8-sig", "cp1252", "latin-1"):
+                try:
+                    text = chunk.decode(encoding)
+                except UnicodeDecodeError:
+                    continue
+                if SCRIPT_START.search(text) or "Sub " in text or "End Sub" in text:
+                    return text
+        offset = pos + 4
+
+
+def script_from_gamedata(data: bytes) -> str | None:
+    """Pull the table script out of a GameData stream.
+
+    Tries the exact BIFF ``CODE`` chunk first; falls back to heuristic decoding
+    with ``cp1252`` ahead of ``latin-1`` so Windows punctuation survives.
+    """
+
+    exact = extract_biff_code(data)
+    if exact is not None:
+        return exact
+    best: tuple[int, str] | None = None
+    for encoding in ("cp1252", "utf-16-le", "latin-1"):
+        text = data.decode(encoding, errors="ignore")
+        score = 0
+        if SCRIPT_START.search(text):
+            score += 5
+        score += text.count("Sub ")
+        score += text.count("End Sub")
+        if score and (best is None or score > best[0]):
+            best = (score, text)
+    if best is None:
+        raw = re.search(br'(?i)cGameName\s*=\s*"([^"]+)"', data)
+        if raw:
+            return raw.group(0).decode("cp1252", errors="ignore")
+        return None
+    return best[1]
+
+
+def extract_script_ole(vpx: Path) -> str | None:
+    if olefile is None or not olefile.isOleFile(str(vpx)):
+        return None
+    compound = olefile.OleFileIO(str(vpx))
+    try:
+        entries = compound.listdir()
+        ordered = [entry for entry in entries if "/".join(entry).lower() == "gamestg/gamedata"]
+        ordered.extend(
+            entry
+            for entry in entries
+            if entry not in ordered and compound.get_size(entry) <= 2_000_000
+        )
+        for entry in ordered:
+            text = script_from_gamedata(compound.openstream(entry).read())
+            if text and (SCRIPT_START.search(text) or "Sub " in text):
+                return text
+    finally:
+        compound.close()
+    return None
+
+
+def extract_script_vpxtool(vpx: Path, tool: str) -> str | None:
+    """Run ``vpxtool extractvbs`` without ever modifying the source Tables folder."""
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_vpx = Path(tmpdir) / vpx.name
+        try:
+            os.symlink(vpx.resolve(), tmp_vpx)
+        except OSError:
+            shutil.copy2(vpx, tmp_vpx)
+        sidecar = tmp_vpx.with_suffix(".vbs")
+        try:
+            completed = subprocess.run(
+                [tool, "extractvbs", str(tmp_vpx)],
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        file_text = read_text(sidecar) if sidecar.is_file() else ""
+        stdout = completed.stdout or ""
+        for candidate in (stdout, file_text):
+            if candidate and ("cGameName" in candidate or "Sub " in candidate):
+                return candidate
+    return None
+
+
+def extract_script(
+    vpx: Path, vpxtool: str | None, prefer_vpxtool: bool = False
+) -> tuple[str | None, str]:
+    """Extract the VBScript from a ``.vpx`` file.
+
+    Prefers read-only ``olefile`` extraction unless ``--vpxtool`` was explicitly
+    supplied, avoiding subprocess overhead and filesystem writes.
+    """
+
+    if prefer_vpxtool and vpxtool:
+        text = extract_script_vpxtool(vpx, vpxtool)
+        if text:
+            return text, "vpxtool"
+    if olefile is not None:
+        try:
+            text = extract_script_ole(vpx)
+        except Exception as exc:  # a bad OLE file should not stop the cabinet scan
+            if vpxtool:
+                fallback = extract_script_vpxtool(vpx, vpxtool)
+                if fallback:
+                    return fallback, "vpxtool"
+            return None, f"olefile failed: {exc}"
+        if text:
+            return text, "olefile"
+    if vpxtool:
+        text = extract_script_vpxtool(vpx, vpxtool)
+        if text:
+            return text, "vpxtool"
+    if olefile is None:
+        return None, "no extractor (install olefile or put vpxtool on PATH)"
+    return None, "no script found in the vpx file"
+
+
+def find_vpxtool(explicit: str | None) -> str | None:
+    if explicit:
+        candidate = Path(explicit)
+        if candidate.is_file():
+            return str(candidate)
+        found = shutil.which(explicit)
+        return found
+    return shutil.which("vpxtool") or shutil.which("vpxtool.exe")
+
+
+class DirCache:
+    """Case-insensitive directory listings. Listing a folder on a USB disk is slow."""
+
+    def __init__(self) -> None:
+        self._entries: dict[str, dict[str, Path]] = {}
+
+    def list(self, directory: Path) -> dict[str, Path]:
+        key = source_key(directory)
+        cached = self._entries.get(key)
+        if cached is None:
+            cached = {}
+            if directory.is_dir():
+                for child in directory.iterdir():
+                    cached.setdefault(child.name.casefold(), child)
+            self._entries[key] = cached
+        return cached
+
+    def resolve(self, root: Path, parts: Sequence[str]) -> Path | None:
+        current = root
+        for part in parts:
+            current_match = self.list(current).get(part.casefold())
+            if current_match is None:
+                return None
+            current = current_match
+        return current
+
+    def child(self, directory: Path, name: str) -> Path | None:
+        return self.list(directory).get(name.casefold())
+
+
+def safe_parts(relative: str) -> list[str]:
+    return [part for part in re.split(r"[\\/]", relative) if part not in ("", ".", "..")]
+
+
+def load_aliases(alias_file: Path, sharkus_file: Path) -> dict[str, str]:
+    """Map a script ROM name to the ROM name VPMAlias says actually runs.
+
+    ``VPMAlias.sharkus.txt`` is loaded after ``VPMAlias.txt`` and overrides it.
+    The stored value keeps the spelling from the file.
+    """
+
+    mapping: dict[str, str] = {}
+    for path in (alias_file, sharkus_file):
+        if not path.is_file():
+            continue
+        for line in read_text(path).splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "," not in line:
+                continue
+            alias, _base = line.split(",", 1)
+            base = _base.strip()
+            alias = alias.strip()
+            if alias and base:
+                mapping[alias.casefold()] = base
+    return mapping
+
+
+@dataclass
+class PopperRecord:
+    """The Popper fields that belong in a table's ``.info`` file."""
+
+    rom: str = ""
+    game_name: str = ""
+    display: str = ""
+    year: int | None = None
+    manufacturer: str = ""
+    authors: list[str] = field(default_factory=list)
+    ipdb: str = ""
+    tags: list[str] = field(default_factory=list)
+    designer: str = ""
+    players: int | None = None
+    game_type: str = ""
+    theme: str = ""
+    version: str = ""
+    last_run: str = ""
+    start_count: int | None = None
+    run_time: int | None = None
+
+
+def _csv_list(value: object) -> list[str]:
+    if value is None:
+        return []
+    return [part.strip() for part in str(value).split(",") if part.strip()]
+
+
+def _text(value: object) -> str:
+    if value is None:
+        return ""
+    return str(value).strip()
+
+
+def _positive_int(value: object) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _popper_time(value: object) -> str:
+    """Popper stores ``YYYY-MM-DD HH:MM:SS.mmm`` with no timezone."""
+
+    text = _text(value)
+    if " " not in text:
+        return text
+    date, clock = text.split(" ", 1)
+    return f"{date}T{clock.split('.', 1)[0]}"
+
+
+@dataclass
+class EmulatorPaths:
+    """Source folders recorded on the Visual Pinball emulator row."""
+
+    launch_dir: str = ""
+    games_dir: str = ""
+    roms_dir: str = ""
+    media_dir: str = ""
+    ignore_file_scan: str = ""
+
+
+def popper_db_path(args: argparse.Namespace) -> Path | None:
+    """The database flag, or the Windows default when that file is present."""
+
+    chosen = args.source_popper_db
+    if chosen:
+        return Path(chosen)
+    default = Path(DEFAULT_POPPER_DB)
+    return default if default.is_file() else None
+
+
+def load_popper_emulator(database: Path | None) -> EmulatorPaths | None:
+    """Read the legacy Visual Pinball emulator row. A 10.9 row is not the source."""
+
+    if database is None or not database.is_file():
+        return None
+    try:
+        connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+    except sqlite3.Error:
+        try:
+            connection = sqlite3.connect(str(database))
+        except sqlite3.Error:
+            return None
+    try:
+        try:
+            rows = connection.execute(
+                """
+                SELECT EmuName, EmuLaunchDir, DirGames, DirRoms, DirMedia, IgnoreFileScan
+                FROM Emulators
+                WHERE EmuName LIKE '%Visual Pinball%'
+                ORDER BY EMUID
+                """
+            ).fetchall()
+        except sqlite3.Error:
+            return None
+    finally:
+        connection.close()
+    if not rows:
+        return None
+    chosen = next((row for row in rows if "10.9" not in _text(row[0])), rows[0])
+    return EmulatorPaths(
+        launch_dir=_text(chosen[1]),
+        games_dir=_text(chosen[2]),
+        roms_dir=_text(chosen[3]),
+        media_dir=_text(chosen[4]),
+        ignore_file_scan=_text(chosen[5]),
+    )
+
+
+def load_popper_games(database: Path | None) -> dict[str, PopperRecord]:
+    """Map a table filename to the Popper row for that Visual Pinball game.
+
+    Play stats are summed when a game has more than one ``GamesStats`` row.
+    The database is opened read-only.
+    """
+
+    if database is None or not database.is_file():
+        return {}
+    found: dict[str, PopperRecord] = {}
+    try:
+        connection = sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)
+    except sqlite3.Error:
+        connection = sqlite3.connect(str(database))
+    try:
+        emu_rows = connection.execute(
+            "SELECT EMUID, EmuName FROM Emulators WHERE EmuName LIKE '%Visual Pinball%' ORDER BY EMUID"
+        ).fetchall()
+        emu_ids = [row[0] for row in emu_rows if "10.9" not in _text(row[1])]
+        if not emu_ids and emu_rows:
+            emu_ids = [emu_rows[0][0]]
+        if not emu_ids:
+            return {}
+        placeholders = ",".join("?" for _ in emu_ids)
+        query = f"""
+            SELECT g.GameFileName, g.GameDisplay, g.ROM, g.GameYear, g.Manufact,
+                   g.Author, g.IPDBNum, g.TAGS, g.DesignedBy, g.CUSTOM2,
+                   g.NumPlayers, g.GameType, g.GameTheme, g.GAMEVER,
+                   MAX(s.LastPlayed), SUM(s.NumberPlays), SUM(s.TimePlayedSecs),
+                   g.GameName
+            FROM Games g
+            LEFT JOIN GamesStats s ON s.GameID = g.GameID
+            WHERE g.EMUID IN ({placeholders})
+            GROUP BY g.GameID
+        """
+        for row in connection.execute(query, emu_ids):
+            filename = _text(row[0])
+            if not filename:
+                continue
+            designer = _text(row[8]) or _text(row[9])
+            record = PopperRecord(
+                rom=_text(row[2]),
+                game_name=_text(row[17]),
+                display=_text(row[1]),
+                year=_positive_int(row[3]),
+                manufacturer=_text(row[4]),
+                authors=_csv_list(row[5]),
+                ipdb=_text(row[6]),
+                tags=_csv_list(row[7]),
+                designer=designer,
+                players=_positive_int(row[10]),
+                game_type=_text(row[11]),
+                theme=_text(row[12]),
+                version=_text(row[13]),
+                last_run=_popper_time(row[14]),
+                start_count=_positive_int(row[15]),
+                run_time=_positive_int(row[16]),
+            )
+            found[filename.casefold()] = record
+            base_name = Path(filename.replace("\\", "/")).name.casefold()
+            found.setdefault(base_name, record)
+    finally:
+        connection.close()
+    return found
+
+
+def build_table_info(record: PopperRecord | None, stem: str, rom: str | None) -> str:
+    """JSON ``.info`` document. The ``VPX`` block is left out for Visual Pinball to fill."""
+
+    info: dict[str, object] = {"Title": record.display if record and record.display else stem}
+    if record is not None:
+        if record.authors:
+            info["Authors"] = record.authors
+        if record.manufacturer:
+            info["Manufacturer"] = record.manufacturer
+        if record.year is not None:
+            info["Year"] = record.year
+        if record.ipdb:
+            info["IPDBId"] = record.ipdb
+        if record.designer:
+            info["Designer"] = record.designer
+        if record.players is not None:
+            info["Players"] = record.players
+        if record.game_type:
+            info["Type"] = record.game_type
+        if record.theme:
+            info["Theme"] = record.theme
+        if record.version:
+            info["Version"] = record.version
+    if rom:
+        info["ROM"] = rom
+    document: dict[str, object] = {"Info": info}
+    user: dict[str, object] = {}
+    if record is not None:
+        if record.last_run:
+            user["LastRun"] = record.last_run
+        if record.start_count is not None:
+            user["StartCount"] = record.start_count
+        if record.run_time is not None:
+            user["RunTime"] = record.run_time
+        if record.tags:
+            user["Tags"] = record.tags
+    if user:
+        document["User"] = user
+    return json.dumps(document, indent=2, ensure_ascii=False) + "\n"
+
+
+def index_files(directory: Path, cache: DirCache) -> dict[str, Path]:
+    """Map a case-folded file name to the file. The first name wins."""
+
+    return dict(cache.list(directory)) if directory.is_dir() else {}
+
+
+def zip_index(roms_dir: Path, cache: DirCache) -> dict[str, Path]:
+    found: dict[str, Path] = {}
+    for name, path in index_files(roms_dir, cache).items():
+        if name.endswith(".zip") and path.is_file():
+            found[Path(name).stem.casefold()] = path
+    return found
+
+
+def stem_index(directory: Path, suffix: str, cache: DirCache) -> dict[str, Path]:
+    found: dict[str, Path] = {}
+    for name, path in index_files(directory, cache).items():
+        if name.endswith(suffix) and path.is_file():
+            found.setdefault(Path(name).stem.casefold(), path)
+    return found
+
+
+def load_pinmame_clones(vpinmame_dir: Path) -> dict[str, str]:
+    """Query ``PinMAME -listclones`` on Windows for exact clone -> parent ROM pairs."""
+
+    if sys.platform != "win32" or not vpinmame_dir.is_dir():
+        return {}
+    exe = None
+    for candidate in ("PinMAME64.exe", "PinMAME.exe"):
+        path = vpinmame_dir / candidate
+        if path.is_file():
+            exe = str(path)
+            break
+    if exe is None:
+        return {}
+    try:
+        completed = subprocess.run(
+            [exe, "-listclones"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    clones: dict[str, str] = {}
+    for line in (completed.stdout or "").splitlines():
+        parts = line.strip().split()
+        if len(parts) == 2 and parts[0].casefold() != "name":
+            clones[parts[0].casefold()] = parts[1].casefold()
+    return clones
+
+
+def load_gamelist_families(vpinmame_dir: Path) -> dict[str, tuple[str, bool]]:
+    """Parse ``VPinMAME/gamelist.txt`` into ``{rom_key: (family_key, is_prototype)}``."""
+
+    gamelist = vpinmame_dir / "gamelist.txt"
+    if not gamelist.is_file():
+        return {}
+    families: dict[str, tuple[str, bool]] = {}
+    row_re = re.compile(r"^\|\s*([^|]+?)\s*\|[^|]*\|[^|]*\|[^|]*\|[^|]*\|\s*([A-Za-z0-9_.-]+)\s*\|")
+    for line in read_text(gamelist).splitlines():
+        match = row_re.match(line)
+        if not match:
+            continue
+        desc = match.group(1).strip()
+        rom = match.group(2).strip().casefold()
+        if rom == "romset":
+            continue
+        family = desc.split("(", 1)[0].strip().casefold()
+        if not family:
+            continue
+        is_proto = "prototype" in desc.casefold() or bool(re.search(r"\bP-?\d+\b", desc))
+        families[rom] = (family, is_proto)
+    return families
+
+
+def _zip_member_count(path: Path, cache: dict[str, int]) -> int:
+    key = source_key(path)
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
+    try:
+        with zipfile.ZipFile(path) as archive:
+            count = len(archive.namelist())
+    except (OSError, zipfile.BadZipFile):
+        count = 0
+    cache[key] = count
+    return count
+
+
+def split_set_parents(
+    rom_zip: Path,
+    zips: dict[str, Path],
+    clone_parents: dict[str, str] | None = None,
+    gamelist_families: dict[str, tuple[str, bool]] | None = None,
+    member_counts: dict[str, int] | None = None,
+) -> list[tuple[Path, str]]:
+    """Parent zips a split PinMAME set still needs.
+
+    Resolution order:
+    1. Authoritative ``PinMAME -listclones`` map (when available on Windows).
+    2. ``VPinMAME/gamelist.txt`` game-family matching using zip member count & size,
+       excluding prototype ROMs (catches non-prefix parents like ``tz_94h -> tz_92``
+       and small Gottlieb parents like ``blkhole7 -> blckhole``).
+    3. Prefix + size heuristic fallback when neither metadata source knows the ROM.
+    """
+
+    key = rom_zip.stem.casefold()
+    counts = member_counts if member_counts is not None else {}
+
+    # 1. Exact PinMAME -listclones lookup
+    if clone_parents and key in clone_parents:
+        parent_key = clone_parents[key]
+        parent_path = zips.get(parent_key)
+        if parent_path is not None and source_key(parent_path) != source_key(rom_zip):
+            return [(parent_path, "split-set parent (PinMAME)")]
+        return []
+
+    # 2. VPinMAME/gamelist.txt family lookup
+    if gamelist_families and key in gamelist_families:
+        family, _is_proto = gamelist_families[key]
+        rom_size = rom_zip.stat().st_size
+        rom_members = _zip_member_count(rom_zip, counts)
+        candidates: list[tuple[int, int, Path]] = []
+        for other_key, (other_family, other_proto) in gamelist_families.items():
+            if other_key == key or other_family != family or other_proto:
+                continue
+            other_path = zips.get(other_key)
+            if other_path is None:
+                continue
+            other_members = _zip_member_count(other_path, counts)
+            other_size = other_path.stat().st_size
+            if (other_members > rom_members and other_size > rom_size) or (
+                rom_size < 2_000_000 and other_size > rom_size * 2
+            ):
+                candidates.append((other_members, other_size, other_path))
+        if candidates:
+            candidates.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            best_path = candidates[0][2]
+            return [(best_path, "split-set parent (gamelist family)")]
+        return []
+
+    # 3. Prefix + size heuristic fallback
+    current_size = rom_zip.stat().st_size
+    parents: list[tuple[Path, str]] = []
+    seen: set[str] = set()
+    prefixes: list[Path] = []
+    for length in range(len(key) - 1, 2, -1):
+        candidate = key[:length]
+        path = zips.get(candidate)
+        if path is not None and candidate not in seen:
+            seen.add(candidate)
+            prefixes.append(path)
+    for parent in prefixes:
+        parent_size = parent.stat().st_size
+        if current_size < 2_000_000 and parent_size > current_size * 2:
+            parents.append(
+                (parent, "split-set parent (zip under 2 MB and parent more than twice as large)")
+            )
+            current_size = parent_size
+            if parent_size >= 2_000_000:
+                break
+    return parents
+
+
+def load_b2s_settings(tables_dir: Path) -> set[str]:
+    """Return case-folded ROM names that have per-table entries in ``B2STableSettings.xml``."""
+
+    xml_path = tables_dir / "B2STableSettings.xml"
+    if not xml_path.is_file():
+        return set()
+    global_tags = {
+        "arepluginson",
+        "defaultstartmode",
+        "disablefuzzymatching",
+        "logpath",
+        "islampsstatelogon",
+        "issolenoidsstatelogon",
+        "isgistringsstatelogon",
+        "isledsstatelogon",
+        "ispaintinglogon",
+        "isstatisticsbackglasson",
+        "showstartuperror",
+        "screenshotpath",
+        "screenshotfiletype",
+        "formtofront",
+        "formtoback",
+        "formnodisplay",
+    }
+    try:
+        root = ET.fromstring(read_text(xml_path))
+    except (OSError, ET.ParseError):
+        return set()
+    roms: set[str] = set()
+    for child in root:
+        tag = child.tag.strip().casefold()
+        if tag and tag not in global_tags and len(child) > 0:
+            roms.add(tag)
+    return roms
+
+
+def discover_windows_registry() -> dict[str, str]:
+    """On Windows without a Popper DB, read legacy VPX/VPinMAME paths from the registry."""
+
+    if sys.platform != "win32":
+        return {}
+    try:
+        import winreg  # type: ignore[import-not-found]
+    except ImportError:
+        return {}
+    found: dict[str, str] = {}
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Visual Pinball\VP10\RecentDir") as key:
+            for reg_name, out_key in (("LoadDir", "tables"), ("POVDir", "pov")):
+                try:
+                    val, _ = winreg.QueryValueEx(key, reg_name)
+                    if isinstance(val, str) and val.strip():
+                        found[out_key] = val.strip()
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, r"Software\Freeware\Visual PinMame\globals"
+        ) as key:
+            for reg_name, out_key in (
+                ("rompath", "roms"),
+                ("nvram_directory", "nvram"),
+                ("cfg_directory", "cfg"),
+                ("samplepath", "samples"),
+            ):
+                try:
+                    val, _ = winreg.QueryValueEx(key, reg_name)
+                    if isinstance(val, str) and val.strip():
+                        # VPinMAME allows semicolon-separated paths; use the first existing one.
+                        first = val.split(";", 1)[0].strip()
+                        if first:
+                            found[out_key] = first
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    return found
+
+
+def resolve_rom(
+    script_rom: str, aliases: dict[str, str], zips: dict[str, Path]
+) -> tuple[Path | None, list[str]]:
+    """Find the zip for a script ROM, following VPMAlias when that zip is absent.
+
+    The returned chain is the alias steps from the script name to the zip name.
+    It is empty when the script name has its own zip.
+    """
+
+    seen: set[str] = set()
+    current = script_rom
+    chain: list[str] = []
+    while current.casefold() not in seen:
+        seen.add(current.casefold())
+        owned = zips.get(current.casefold())
+        if owned is not None:
+            return owned, chain
+        target = aliases.get(current.casefold())
+        if not target:
+            break
+        chain.append(target)
+        current = target
+    return None, chain
+
+
+def dmd_directories(tables_dir: Path, cache: DirCache) -> dict[str, Path]:
+    found: dict[str, Path] = {}
+    for name, path in cache.list(tables_dir).items():
+        if not path.is_dir():
+            continue
+        if name in GENERIC_DMD_NAMES:
+            continue
+        if name.endswith("dmd"):
+            found[name] = path
+    return found
+
+
+def lookup_named_dir(index: dict[str, Path], *names: str) -> Path | None:
+    for name in names:
+        if not name:
+            continue
+        found = index.get(name.casefold())
+        if found is not None:
+            return found
+    return None
+
+
+def analyze_table(
+    vpx: Path,
+    cabinet: "Cabinet",
+    popper_games: dict[str, PopperRecord],
+) -> TablePlan:
+    plan = TablePlan(stem=vpx.stem, vpx=vpx, dest_dir=cabinet.dest / vpx.stem)
+    text, how = extract_script(vpx, cabinet.vpxtool, cabinet.prefer_vpxtool)
+    if text is None:
+        plan.warnings.append(how)
+    else:
+        plan.rom_source = how
+
+    info = parse_script(text or "")
+    included: list[str] = []
+    seen_includes: set[str] = set()
+    queue = list(info.includes)
+    while queue and len(seen_includes) < 30:
+        filename = queue.pop(0)
+        key = filename.casefold()
+        if key in seen_includes:
+            continue
+        seen_includes.add(key)
+        if key in CORE_VBS:
+            continue
+        path = cabinet.scripts.get(key)
+        if path is None:
+            plan.missing.append(f"external script {filename}")
+            continue
+        included.append(filename)
+        extra_text = read_text(path)
+        extra = parse_script(extra_text)
+        info.music.extend(extra.music)
+        info.music_folders.extend(extra.music_folders)
+        info.music_prefixes.extend(extra.music_prefixes)
+        info.dynamic_music += extra.dynamic_music
+        info.project_folders.extend(extra.project_folders)
+        info.quoted.extend(extra.quoted)
+        info.pup_packs.extend(extra.pup_packs)
+        info.conditional_roms.extend(extra.conditional_roms)
+        info.alternate_roms.extend(extra.alternate_roms)
+        info.vpreg_keys.extend(extra.vpreg_keys)
+        info.uses_vpreg = info.uses_vpreg or extra.uses_vpreg
+        info.uses_vpinspa = info.uses_vpinspa or extra.uses_vpinspa
+        if not info.roms:
+            info.roms.extend(extra.roms)
+        queue.extend(extra.includes)
+        # The included file is itself part of the text searched for DMD folder names.
+        text = (text or "") + "\n" + extra_text
+
+    rel_key = ""
+    try:
+        rel_key = str(vpx.relative_to(cabinet.tables)).replace("/", "\\").casefold()
+    except ValueError:
+        pass
+    popper = popper_games.get(rel_key) or popper_games.get(vpx.name.casefold())
+    plan.used_popper = popper is not None
+    popper_rom = popper.rom if popper and popper.rom else None
+
+    active_candidates = list(dict.fromkeys(info.roms))
+    conditional_candidates = list(dict.fromkeys(info.conditional_roms))
+    if active_candidates:
+        distinct_ci = {name.casefold(): name for name in active_candidates}
+        if len(distinct_ci) > 1 and popper_rom and popper_rom.casefold() in distinct_ci:
+            plan.rom = distinct_ci[popper_rom.casefold()]
+        else:
+            plan.rom = active_candidates[-1]
+        plan.rom_source = plan.rom_source or "script"
+        if len(distinct_ci) > 1:
+            plan.warnings.append(
+                "multiple cGameName values ({}); active {} (all potential ROMs copied)".format(
+                    ", ".join(active_candidates), plan.rom
+                )
+            )
+        # Copy every other candidate ROM from the script too.
+        for candidate in active_candidates + conditional_candidates:
+            if candidate.casefold() != plan.rom.casefold():
+                info.alternate_roms.append(candidate)
+    elif conditional_candidates:
+        distinct_ci = {name.casefold(): name for name in conditional_candidates}
+        if popper_rom and popper_rom.casefold() in distinct_ci:
+            plan.rom = distinct_ci[popper_rom.casefold()]
+        else:
+            plan.rom = conditional_candidates[0]
+        plan.rom_source = plan.rom_source or "script (conditional)"
+        if len(distinct_ci) > 1:
+            plan.warnings.append(
+                "conditional cGameName values ({}); active {} (all potential ROMs copied)".format(
+                    ", ".join(conditional_candidates), plan.rom
+                )
+            )
+        for candidate in conditional_candidates:
+            if candidate.casefold() != plan.rom.casefold():
+                info.alternate_roms.append(candidate)
+    elif info.game_name_literals:
+        literals = list(dict.fromkeys(info.game_name_literals))
+        plan.rom = literals[-1]
+        plan.rom_source = "script .GameName"
+        for candidate in literals[:-1]:
+            if candidate.casefold() != plan.rom.casefold():
+                info.alternate_roms.append(candidate)
+
+    if plan.rom is None and popper_rom:
+        plan.rom = popper_rom
+        plan.rom_source = "popper database"
+        plan.warnings.append("ROM taken from Popper because the script did not name one")
+    elif plan.rom and popper_rom and plan.rom.casefold() != popper_rom.casefold():
+        plan.warnings.append(
+            f"script ROM {plan.rom} differs from Popper ROM {popper_rom}; using the script"
+        )
+
+    if info.uses_vpinspa:
+        plan.warnings.append(
+            "script uses legacy VPinSPA.Controller (not supported by VPX 10.9's built-in PinMAME plugin)"
+        )
+
+    if info.pup_packs:
+        plan.pup_pack = info.pup_packs[-1]
+        plan.pup_explicit = True
+    elif plan.rom:
+        plan.pup_pack = plan.rom
+
+    _table_file_transfers(plan, cabinet, info, included, text or "", popper)
+    return plan
+
+
+def _add(
+    plan: TablePlan,
+    action: str,
+    source: Path | None,
+    dest: Path,
+    kind: str,
+    note: str = "",
+    payload: bytes | None = None,
+) -> bool:
+    dest_key = str(dest).casefold()
+    for existing in plan.transfers:
+        if str(existing.dest).casefold() == dest_key:
+            # Windows and the cabinet disk are case-insensitive. Two script
+            # spellings of one music file must not be copied twice.
+            return False
+    if source is not None:
+        plan.source_keys.add(source_key(source))
+    plan.transfers.append(Transfer(action, source, dest, kind, note, payload=payload))
+    return True
+
+
+def _table_file_transfers(
+    plan: TablePlan,
+    cabinet: "Cabinet",
+    info: ScriptInfo,
+    included: list[str],
+    script_text: str,
+    popper: PopperRecord | None,
+) -> list[Transfer]:
+    """Record the files this table needs. MOVE/LINK vs COPY is decided after the scan."""
+
+    dest = plan.dest_dir
+    _add(plan, "COPY", plan.vpx, dest / plan.vpx.name, "vpx")
+
+    for name, path in cabinet.cache.list(plan.vpx.parent).items():
+        if not path.is_file():
+            continue
+        if Path(name).stem.casefold() != plan.stem.casefold():
+            continue
+        if path.suffix.casefold() not in SIDECAR_SUFFIXES:
+            continue
+        if path.suffix.casefold() == ".vbs" and path.stem.casefold() == plan.stem.casefold():
+            _add(plan, "COPY", path, dest / path.name, "sidecar-vbs")
+            continue
+        if path.suffix.casefold() == ".vbs":
+            continue
+        _add(plan, "COPY", path, dest / path.name, path.suffix.casefold().lstrip(".") or "sidecar")
+
+    # The PuP/B2S switch renamed an active backglass so B2S Server would not
+    # load it on top of the PuP pack. It is still the table's directb2s.
+    suffix = cabinet.parked_suffix
+    parked = cabinet.cache.child(plan.vpx.parent, f"{plan.stem}{suffix}")
+    if parked is not None and parked.is_file():
+        has_b2s = any(item.kind == "directb2s" for item in plan.transfers)
+        if has_b2s:
+            _add(plan, "COPY", parked, dest / parked.name, "directb2s-parked")
+            plan.warnings.append(
+                f"found both .directb2s and a parked {suffix} backglass; kept both"
+            )
+        else:
+            _add(
+                plan,
+                "COPY",
+                parked,
+                dest / f"{plan.stem}.directb2s",
+                "directb2s",
+                f"renamed from {suffix}",
+            )
+            plan.warnings.append(
+                f"backglass was renamed to {suffix} so the PuP pack could run; copied as .directb2s"
+            )
+
+    if not any(item.kind == "directb2s" for item in plan.transfers):
+        plan.missing.append("directb2s")
+
+    pov = cabinet.povs.get(plan.stem.casefold())
+    if pov is not None:
+        _add(plan, "COPY", pov, dest / f"{plan.stem}.pov", "pov")
+
+    if plan.rom:
+        _plan_rom(plan, cabinet, info.alternate_roms, info.uses_vpinspa)
+        _plan_color_and_sound(plan, cabinet)
+        _plan_pup(plan, cabinet)
+    elif plan.pup_explicit and plan.pup_pack:
+        _plan_pup(plan, cabinet)
+
+    # Gottlieb System 80/80A tables rely on VPinMAME's s3250u3 sample zip when present.
+    if any(inc.casefold() in {"sys80.vbs", "sys80a.vbs"} for inc in info.includes):
+        sample = cabinet.samples.get("s3250u3")
+        if sample is not None:
+            _add(plan, "COPY", sample, dest / "pinmame" / "samples" / sample.name, "sample")
+
+    if cabinet.b2s_settings:
+        rom_keys = {name.casefold() for name in (plan.rom, plan.base_rom) if name}
+        if rom_keys & cabinet.b2s_settings:
+            plan.warnings.append(
+                "has custom per-table overrides in B2STableSettings.xml; review 10.9 B2S settings"
+            )
+
+    # Plan music AFTER PuP so audio files living inside the matched PuP-Pack are not flagged missing.
+    copied_music = 0
+    for relative in dict.fromkeys(info.music):
+        if _plan_music(plan, cabinet, relative):
+            copied_music += 1
+    copied_music += _plan_dynamic_music(plan, cabinet, info)
+    if info.dynamic_music:
+        if copied_music:
+            plan.warnings.append(
+                f"{info.dynamic_music} PlayMusic call(s) build the filename in code; "
+                f"copied {copied_music} matching audio file(s)"
+            )
+        else:
+            plan.warnings.append(
+                f"{info.dynamic_music} PlayMusic call(s) build the filename in code; "
+                "no music file was copied"
+            )
+
+    for filename in included:
+        path = cabinet.scripts.get(filename.casefold())
+        if path is not None:
+            _add(plan, "COPY", path, dest / "scripts" / path.name, "script")
+
+    _plan_dmd(plan, cabinet, info, script_text)
+    _plan_user_files(plan, cabinet, info)
+    _plan_media(plan, cabinet, popper)
+    _plan_info(plan, popper)
+    _plan_vpreg(plan, cabinet, info, popper)
+    return plan.transfers
+
+
+def _match_vpreg_storages(
+    plan: TablePlan,
+    cabinet: "Cabinet",
+    info: ScriptInfo,
+    popper: PopperRecord | None,
+) -> dict[str, dict[str, bytes]]:
+    """Find top-level storages inside the shared ``VPReg.stg`` that belong to this table."""
+
+    if not cabinet.vpreg_storages:
+        return {}
+    candidates: list[str] = []
+    candidates.extend(info.vpreg_keys)
+    for extra in (
+        plan.rom,
+        plan.base_rom,
+        plan.pup_pack,
+        plan.stem,
+        popper.game_name if popper else "",
+        popper.rom if popper else "",
+    ):
+        if extra:
+            candidates.append(extra)
+    # Also check quoted string literals in the script against known VPReg storage names.
+    for literal in info.quoted:
+        stripped = literal.strip()
+        if stripped and stripped.casefold() in cabinet.vpreg_storages:
+            candidates.append(stripped)
+
+    matched: dict[str, dict[str, bytes]] = {}
+    for candidate in candidates:
+        hit = cabinet.vpreg_storages.get(candidate.casefold())
+        if hit is not None:
+            orig_name, streams = hit
+            matched[orig_name] = streams
+    return matched
+
+
+def _plan_vpreg(
+    plan: TablePlan,
+    cabinet: "Cabinet",
+    info: ScriptInfo,
+    popper: PopperRecord | None = None,
+) -> None:
+    """Split per-table storages out of ``User/VPReg.stg`` when possible, else copy or create empty."""
+
+    dest = plan.dest_dir / "user" / "VPReg.stg"
+    source = cabinet.user_files.get("vpreg.stg")
+    if info.uses_vpreg and not cabinet.empty_vpreg:
+        matched = _match_vpreg_storages(plan, cabinet, info, popper)
+        if matched:
+            try:
+                payload = build_compound_file(matched)
+            except ValueError:
+                payload = None
+            if payload is not None:
+                names = ", ".join(sorted(matched))
+                _add(
+                    plan,
+                    "CREATE",
+                    None,
+                    dest,
+                    "vpreg",
+                    f"split from VPReg.stg ({names})",
+                    payload=payload,
+                )
+                return
+        if source is not None and source.is_file():
+            _add(plan, "COPY", source, dest, "vpreg", "shared registry")
+            plan.warnings.append(
+                "script calls SaveValue/LoadValue; could not isolate its key, so copied the shared "
+                "VPReg.stg (still holds every table's scores)"
+            )
+            return
+    if info.uses_vpreg and cabinet.empty_vpreg:
+        plan.warnings.append("script calls SaveValue/LoadValue; user/VPReg.stg is created empty")
+    elif info.uses_vpreg:
+        plan.warnings.append(
+            "script calls SaveValue/LoadValue but User/VPReg.stg was not found; "
+            "user/VPReg.stg is created empty"
+        )
+    _add(plan, "CREATE", None, dest, "vpreg", "empty registry")
+
+
+def _plan_info(plan: TablePlan, popper: PopperRecord | None) -> None:
+    """Write ``<TableName>.info`` unless the table already ships one."""
+
+    dest = plan.dest_dir / f"{plan.stem}.info"
+    dest_key = str(dest).casefold()
+    for transfer in plan.transfers:
+        if transfer.kind == "info" or str(transfer.dest).casefold() == dest_key:
+            return
+    document = build_table_info(popper, plan.stem, plan.rom)
+    plan.transfers.append(Transfer("CREATE", None, dest, "info", document))
+
+
+def _plan_rom(
+    plan: TablePlan,
+    cabinet: "Cabinet",
+    alternate_names: Sequence[str],
+    uses_vpinspa: bool = False,
+) -> None:
+    assert plan.rom is not None
+    alias_lines: list[str] = []
+    alias_lines.extend(_attach_rom(plan, cabinet, plan.rom, "", uses_vpinspa=uses_vpinspa))
+    seen = {plan.rom.casefold()}
+    if plan.base_rom:
+        seen.add(plan.base_rom.casefold())
+    for name in alternate_names:
+        key = name.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        plan.alternate_roms.append(name)
+        alias_lines.extend(_attach_rom(plan, cabinet, name, f"alternate ROM {name}"))
+    if alias_lines:
+        # One alias file per table. Later lines override earlier ones in PinMAME.
+        unique_lines = list(dict.fromkeys(alias_lines))
+        alias_text = "\r\n".join(unique_lines) + "\r\n"
+        plan.transfers.append(
+            Transfer(
+                "CREATE",
+                None,
+                plan.dest_dir / "pinmame" / "alias.txt",
+                "alias",
+                alias_text,
+            )
+        )
+
+
+def _attach_rom(
+    plan: TablePlan,
+    cabinet: "Cabinet",
+    rom_name: str,
+    note: str,
+    uses_vpinspa: bool = False,
+) -> list[str]:
+    """Copy one ROM zip, its split-set parent, samples, and its nvram and cfg.
+
+    ``note`` is empty for the active ROM. Alternate/commented ROMs keep that
+    note on the copy. Returns ``alias.txt`` lines when the name is aliased.
+    """
+
+    rom_zip, chain = resolve_rom(rom_name, cabinet.aliases, cabinet.zips)
+    names_for_state = [rom_name]
+    if rom_zip is None:
+        if not uses_vpinspa or note:
+            label = f"alternate ROM zip {rom_name}" if note else f"ROM zip {rom_name}"
+            plan.missing.append(label)
+        if not note:
+            plan.base_rom = chain[-1] if chain else rom_name
+    else:
+        if not note:
+            plan.base_rom = rom_zip.stem
+        names_for_state.append(rom_zip.stem)
+        _add(plan, "COPY", rom_zip, plan.dest_dir / "pinmame" / "roms" / rom_zip.name, "rom", note)
+        parents = (
+            split_set_parents(
+                rom_zip,
+                cabinet.zips,
+                cabinet.clone_parents,
+                cabinet.gamelist_families,
+                cabinet.zip_member_counts,
+            )
+            if cabinet.split_parents
+            else []
+        )
+        for parent, reason in parents:
+            if not note:
+                plan.parent_roms.append(parent.stem)
+            names_for_state.append(parent.stem)
+            parent_note = reason if not note else f"{note} parent"
+            _add(
+                plan,
+                "COPY",
+                parent,
+                plan.dest_dir / "pinmame" / "roms" / parent.name,
+                "rom-parent",
+                parent_note,
+            )
+    lines: list[str] = []
+    if chain:
+        previous = rom_name
+        for target in chain:
+            lines.append(f"{previous},{target}")
+            previous = target
+            names_for_state.append(target)
+
+    # Under VPMAlias / alias.txt, PinMAME stores NVRAM and CFG under the aliased name.
+    # If the alias has no NVRAM/CFG of its own yet, seed it from the base ROM's state.
+    if chain:
+        alias_key = rom_name.casefold()
+        base_key = chain[-1].casefold()
+        if alias_key not in cabinet.nvram and base_key in cabinet.nvram:
+            base_nv = cabinet.nvram[base_key]
+            seed_note = f"seeded from {base_nv.name}" if not note else f"{note}; seeded from {base_nv.name}"
+            _add(
+                plan,
+                "COPY",
+                base_nv,
+                plan.dest_dir / "pinmame" / "nvram" / f"{rom_name}.nv",
+                "nvram",
+                seed_note,
+            )
+        if alias_key not in cabinet.cfg and base_key in cabinet.cfg:
+            base_cfg = cabinet.cfg[base_key]
+            if base_cfg.stem.casefold() != "default":
+                seed_note = (
+                    f"seeded from {base_cfg.name}" if not note else f"{note}; seeded from {base_cfg.name}"
+                )
+                _add(
+                    plan,
+                    "COPY",
+                    base_cfg,
+                    plan.dest_dir / "pinmame" / "cfg" / f"{rom_name}.cfg",
+                    "cfg",
+                    seed_note,
+                )
+
+    seen_state: set[str] = set()
+    for name in names_for_state:
+        key = name.casefold()
+        if key in seen_state:
+            continue
+        seen_state.add(key)
+        nvram = cabinet.nvram.get(key)
+        if nvram is not None:
+            _add(
+                plan,
+                "COPY",
+                nvram,
+                plan.dest_dir / "pinmame" / "nvram" / nvram.name,
+                "nvram",
+                note,
+            )
+        cfg = cabinet.cfg.get(key)
+        if cfg is not None and cfg.stem.casefold() != "default":
+            _add(plan, "COPY", cfg, plan.dest_dir / "pinmame" / "cfg" / cfg.name, "cfg", note)
+        sample = cabinet.samples.get(key)
+        if sample is not None:
+            _add(
+                plan,
+                "COPY",
+                sample,
+                plan.dest_dir / "pinmame" / "samples" / sample.name,
+                "sample",
+                note,
+            )
+    return lines
+
+
+def _plan_color_and_sound(plan: TablePlan, cabinet: "Cabinet") -> None:
+    assert plan.rom is not None
+    lookup_names = [plan.rom, plan.base_rom or "", *plan.parent_roms]
+    sound = lookup_named_dir(cabinet.altsound, *lookup_names)
+    if sound is not None:
+        _add(
+            plan,
+            "COPY",
+            sound,
+            plan.dest_dir / "altsound" / plan.rom,
+            "altsound",
+            "" if sound.name.casefold() == plan.rom.casefold() else f"from {sound.name}",
+        )
+    color = lookup_named_dir(cabinet.altcolor, *lookup_names)
+    if color is None:
+        return
+    serum: list[Path] = []
+    vni: list[Path] = []
+    pac: list[Path] = []
+    other: list[Path] = []
+    for path in color.rglob("*"):
+        if not path.is_file():
+            continue
+        extension = path.suffix.casefold()
+        if extension in SKIP_COLOR_EXT or path.name.casefold() == ".ds_store":
+            continue
+        if extension in SERUM_EXT:
+            serum.append(path)
+        elif extension == ".pac":
+            pac.append(path)
+            vni.append(path)
+        elif extension in VNI_EXT:
+            vni.append(path)
+        else:
+            other.append(path)
+    if serum:
+        _plan_color_files(plan, color, serum + other, plan.dest_dir / "serum" / plan.rom, "serum")
+    if vni:
+        extras = other if not serum else [path for path in other if path.suffix.casefold() == ".txt"]
+        _plan_color_files(plan, color, vni + extras, plan.dest_dir / "vni" / plan.rom, "vni")
+    has_unencrypted_vni = any(p.suffix.casefold() in {".vni", ".pal"} for p in vni)
+    if pac and not serum and not has_unencrypted_vni:
+        plan.warnings.append(
+            f"altcolor folder {color.name} only has encrypted .pac colorization, which VPX 10.9's "
+            "native vni plugin does not support (replace with .pal/.vni or Serum .cRZ)"
+        )
+    if not serum and not vni and other:
+        plan.warnings.append(f"altcolor folder {color.name} has no .cRZ/.vni/.pal/.pac files")
+
+
+def _plan_color_files(
+    plan: TablePlan, root: Path, files: list[Path], dest_root: Path, kind: str
+) -> None:
+    assert plan.rom is not None
+    used_names: set[str] = set()
+    source_rom_key = root.name.casefold()
+    rom_differs = source_rom_key != plan.rom.casefold()
+    color_exts = SERUM_EXT | VNI_EXT
+    for path in files:
+        relative = path.relative_to(root)
+        renamed = relative
+        rename_note = ""
+        if path.name.casefold() in {"pin2dmd.vni", "pin2dmd.pal", "pin2dmd.pac"}:
+            renamed = relative.with_name(plan.rom + path.suffix.lower())
+            rename_note = "renamed from pin2dmd"
+        elif rom_differs and path.stem.casefold() == source_rom_key and path.suffix.casefold() in color_exts:
+            # Preserve exact suffix case for Serum (.cRZ / .cROM), lowercase for VNI.
+            ext = path.suffix if path.suffix.casefold() in SERUM_EXT else path.suffix.lower()
+            renamed = relative.with_name(plan.rom + ext)
+            rename_note = f"renamed from {path.name}"
+        if any(
+            other.relative_to(root).name.casefold() == renamed.name.casefold() and other != path
+            for other in files
+        ):
+            # A rom-named file already exists next to the generic pin2dmd file.
+            if path.name.casefold().startswith("pin2dmd."):
+                plan.warnings.append(
+                    f"skipped {path.name} because {renamed.name} is already in the pack"
+                )
+                continue
+        key = str(renamed).casefold()
+        if key in used_names:
+            continue
+        used_names.add(key)
+        _add(plan, "COPY", path, dest_root / renamed, kind, rename_note)
+
+
+def _plan_pup(plan: TablePlan, cabinet: "Cabinet") -> None:
+    if not plan.pup_pack:
+        return
+    names = [plan.pup_pack]
+    if plan.rom and plan.rom.casefold() != plan.pup_pack.casefold():
+        names.append(plan.rom)
+    if plan.base_rom:
+        names.append(plan.base_rom)
+    folder = lookup_named_dir(cabinet.pupvideos, *names)
+    if folder is None:
+        if plan.pup_explicit:
+            plan.missing.append(f"PuP pack {plan.pup_pack}")
+        return
+    _add(plan, "COPY", folder, plan.dest_dir / "pupvideos" / folder.name, "pup")
+    plan.pup_pack = folder.name
+    plan.pup_dir = folder
+
+
+def _index_pup_audio(pup_dir: Path) -> set[str]:
+    """Return case-folded audio filenames present inside a matched PuP-Pack tree."""
+
+    found: set[str] = set()
+    if not pup_dir.is_dir():
+        return found
+    for _root, _dirs, files in os.walk(pup_dir):
+        for filename in files:
+            if Path(filename).suffix.casefold() in AUDIO_EXT:
+                found.add(filename.casefold())
+    return found
+
+
+def _plan_music(plan: TablePlan, cabinet: "Cabinet", relative: str) -> bool:
+    parts = safe_parts(relative)
+    if not parts:
+        return False
+    found = cabinet.cache.resolve(cabinet.music, parts) if cabinet.music.is_dir() else None
+    dest_rel = Path(*parts)
+    if found is None and cabinet.tables.is_dir():
+        found = cabinet.cache.resolve(cabinet.tables, parts)
+    if found is None and len(parts) == 1 and cabinet.music.is_dir():
+        found = cabinet.cache.child(cabinet.music, parts[0])
+    note = ""
+    if (found is None or not found.is_file()) and parts:
+        # PlayMusic was given a bare filename. The file may live in a Music subfolder.
+        hits = [path for path in cabinet.music_by_name.get(parts[-1].casefold(), []) if path.is_file()]
+        if len(hits) == 1:
+            found = hits[0]
+            try:
+                dest_rel = found.relative_to(cabinet.music)
+            except ValueError:
+                dest_rel = Path(*parts)
+            if len(dest_rel.parts) > 1:
+                note = f"from {found.parent.name}"
+    if found is None or not found.is_file():
+        # Lazily check the matched PuP-Pack tree before reporting missing music.
+        if plan.pup_dir is not None:
+            pkey = source_key(plan.pup_dir)
+            pup_audio = cabinet.pup_audio_cache.get(pkey)
+            if pup_audio is None:
+                pup_audio = _index_pup_audio(plan.pup_dir)
+                cabinet.pup_audio_cache[pkey] = pup_audio
+            if parts[-1].casefold() in pup_audio:
+                return False
+        plan.missing.append(f"music {relative}")
+        return False
+    return _add(plan, "COPY", found, plan.dest_dir / "music" / dest_rel, "music", note)
+
+
+def _plan_dynamic_music(plan: TablePlan, cabinet: "Cabinet", info: ScriptInfo) -> int:
+    """Copy audio files for dynamic ``PlayMusic`` calls referencing a subfolder or filename prefix."""
+
+    added = 0
+    # 1. Explicit MusicDirectory / MusicSubDirectory folders (e.g., Music/TNA or Tables/Jaws)
+    for folder_rel in dict.fromkeys(info.music_folders):
+        parts = safe_parts(folder_rel)
+        if not parts:
+            continue
+        source_dir = cabinet.cache.resolve(cabinet.music, parts) if cabinet.music.is_dir() else None
+        base_root = cabinet.music
+        if source_dir is None or not source_dir.is_dir():
+            source_dir = (
+                cabinet.cache.resolve(cabinet.tables, parts) if cabinet.tables.is_dir() else None
+            )
+            base_root = cabinet.tables
+        if source_dir is None or not source_dir.is_dir():
+            continue
+        for root_str, _dirs, files in os.walk(source_dir):
+            for filename in sorted(files):
+                if Path(filename).suffix.casefold() not in AUDIO_EXT:
+                    continue
+                src_file = Path(root_str) / filename
+                rel = src_file.relative_to(base_root)
+                if _add(plan, "COPY", src_file, plan.dest_dir / "music" / rel, "music", "dynamic folder"):
+                    added += 1
+
+    # 2. Static prefixes in dynamic PlayMusic calls (e.g., `PlayMusic "gotham" & n & ".mp3"`)
+    for raw_prefix in dict.fromkeys(info.music_prefixes):
+        norm = raw_prefix.replace("\\", "/").lstrip("/")
+        if not norm:
+            continue
+        parts = safe_parts(norm)
+        if not parts:
+            continue
+        if len(parts) > 1:
+            search_dir = (
+                cabinet.cache.resolve(cabinet.music, parts[:-1]) if cabinet.music.is_dir() else None
+            )
+            file_prefix = parts[-1].casefold()
+            rel_dir = Path(*parts[:-1])
+        else:
+            search_dir = cabinet.music if cabinet.music.is_dir() else None
+            file_prefix = parts[0].casefold()
+            rel_dir = Path()
+        if search_dir is None or not search_dir.is_dir() or len(file_prefix) < 3:
+            continue
+        for name, path in sorted(cabinet.cache.list(search_dir).items()):
+            if not path.is_file() or path.suffix.casefold() not in AUDIO_EXT:
+                continue
+            if name.startswith(file_prefix):
+                dest_rel = rel_dir / path.name if rel_dir.parts else Path(path.name)
+                if _add(plan, "COPY", path, plan.dest_dir / "music" / dest_rel, "music", "dynamic prefix"):
+                    added += 1
+    return added
+
+
+def _plan_dmd(plan: TablePlan, cabinet: "Cabinet", info: ScriptInfo, script_text: str) -> None:
+    wanted: dict[str, Path] = {}
+    for folder_name in info.project_folders:
+        match = cabinet.cache.child(cabinet.tables, folder_name)
+        if match is not None and match.is_dir():
+            wanted[source_key(match)] = match
+        elif folder_name.casefold().endswith("dmd"):
+            plan.missing.append(f"DMD folder {folder_name}")
+    searchable = script_text
+    for name, path in cabinet.dmd_dirs.items():
+        if re.search(r"(?i)(?<![\w])" + re.escape(path.name) + r"(?![\w])", searchable):
+            wanted[source_key(path)] = path
+    for path in wanted.values():
+        _add(plan, "COPY", path, plan.dest_dir / path.name, "dmd")
+
+
+def _plan_user_files(plan: TablePlan, cabinet: "Cabinet", info: ScriptInfo) -> None:
+    for quoted in dict.fromkeys(info.quoted):
+        filename = Path(quoted.replace("\\", "/")).name
+        key = filename.casefold()
+        if key in USER_DENY or key not in cabinet.user_files:
+            continue
+        path = cabinet.user_files[key]
+        if path.is_file():
+            _add(plan, "COPY", path, plan.dest_dir / "user" / path.name, "user")
+
+
+def _plan_media(plan: TablePlan, cabinet: "Cabinet", popper: PopperRecord | None = None) -> None:
+    stem_keys = [plan.stem.casefold()]
+    if popper and popper.game_name and popper.game_name.casefold() not in stem_keys:
+        stem_keys.append(popper.game_name.casefold())
+    found_types: set[str] = set()
+    for folder_key, files in cabinet.media.items():
+        label = cabinet.media_labels.get(folder_key)
+        if not label:
+            continue
+        matches: list[Path] = []
+        for skey in stem_keys:
+            matches = files.get(skey, [])
+            if matches:
+                break
+        for path in matches:
+            # Preserve any multi-file suffix (e.g., `Table(2).mp4` -> `(Backglass) Table(2).mp4`).
+            matched_stem = path.stem
+            extra_suffix = ""
+            for skey in stem_keys:
+                if matched_stem.casefold().startswith(skey) and len(matched_stem) > len(skey):
+                    extra_suffix = matched_stem[len(skey) :]
+                    break
+            dest_name = f"({label}) {plan.stem}{extra_suffix}{path.suffix}"
+            _add(plan, "COPY", path, plan.dest_dir / "medias" / dest_name, "media")
+            found_types.add(label)
+    for required in ("Backglass", "Playfield", "Wheel"):
+        if required not in found_types:
+            plan.missing.append(f"Popper {required}")
+
+
+def apply_share_policy(
+    plans: Sequence[TablePlan], move: bool, hardlink: bool = False
+) -> bool:
+    """Decide COPY vs MOVE vs LINK for every planned file.
+
+    Files used by more than one table stay put and are copied (or hardlinked
+    with ``--hardlink``). Mutable per-table state (nvram, cfg, ini, VPReg,
+    info, alias, user files) is never hardlinked. If any table failed to scan,
+    ``--move`` is downgraded to ``COPY`` so unrecorded shared assets are never
+    moved out from under the failed table. Returns True if ``--move`` had to
+    be downgraded for safety.
+    """
+
+    has_scan_errors = any(plan.error for plan in plans)
+    downgraded_move = move and has_scan_errors
+    effective_move = move and not has_scan_errors
+
+    counts: dict[str, int] = {}
+    for plan in plans:
+        for key in plan.source_keys:
+            counts[key] = counts.get(key, 0) + 1
+    for plan in plans:
+        for transfer in plan.transfers:
+            if transfer.source is None:
+                continue
+            shared = counts.get(source_key(transfer.source), 0) > 1
+            transfer.shared = shared
+            if hardlink and transfer.kind not in MUTABLE_KINDS:
+                transfer.action = "LINK"
+            elif effective_move and not shared and transfer.kind != "vpreg":
+                transfer.action = "MOVE"
+            else:
+                transfer.action = "COPY"
+            if shared:
+                relative = transfer.dest.relative_to(plan.dest_dir).as_posix()
+                plan.shared_overrides.append(relative)
+    return downgraded_move
+
+
+@dataclass
+class SourceLayout:
+    """Every directory and file the migration reads or writes."""
+
+    vpx_root: Path
+    tables: Path
+    music: Path
+    user_dir: Path
+    scripts_dir: Path
+    pov_dir: Path
+    vpinmame: Path
+    roms: Path
+    nvram: Path
+    cfg: Path
+    altsound: Path
+    altcolor: Path
+    samples: Path
+    alias_file: Path
+    sharkus_file: Path
+    media_root: Path
+    pup_root: Path
+    popper_db: Path | None
+    dest: Path
+    report: Path
+    skip_stems: set[str] = field(default_factory=set)
+
+    def source_dirs(self) -> list[Path]:
+        """Directories that must not receive the destination or the report."""
+
+        dirs = [
+            self.vpx_root,
+            self.tables,
+            self.music,
+            self.user_dir,
+            self.scripts_dir,
+            self.pov_dir,
+            self.vpinmame,
+            self.roms,
+            self.nvram,
+            self.cfg,
+            self.altsound,
+            self.altcolor,
+            self.samples,
+            self.alias_file.parent,
+            self.sharkus_file.parent,
+            self.media_root,
+            self.pup_root,
+        ]
+        if self.popper_db is not None:
+            dirs.append(self.popper_db.parent)
+        return dirs
+
+
+def resolve_layout(args: argparse.Namespace) -> SourceLayout:
+    """Resolve every source path for this run.
+
+    An explicit flag wins. If ``--source-vpx`` or ``--source-vpinmame`` was
+    passed, unset children follow that parent. Otherwise a Popper path (or on
+    Windows without Popper, the VPX/VPinMAME registry) is used when that folder
+    exists. Anything still unset keeps the Windows default.
+    """
+
+    database = popper_db_path(args)
+    emulator = load_popper_emulator(database)
+    reg = {} if emulator is not None else discover_windows_registry()
+
+    vpx_explicit = bool(args.source_vpx)
+    games_dir = (
+        existing_dir(emulator.games_dir)
+        if emulator
+        else existing_dir(reg.get("tables", ""))
+    )
+    games_parent = games_dir.parent if games_dir is not None else None
+    roms_dir = (
+        existing_dir(emulator.roms_dir)
+        if emulator
+        else existing_dir(reg.get("roms", ""))
+    )
+    reg_pov = existing_dir(reg.get("pov", ""))
+    reg_nvram = existing_dir(reg.get("nvram", ""))
+    reg_cfg = existing_dir(reg.get("cfg", ""))
+    reg_samples = existing_dir(reg.get("samples", ""))
+
+    if vpx_explicit:
+        vpx_root = Path(args.source_vpx)
+    else:
+        launch = existing_dir(emulator.launch_dir) if emulator else None
+        if launch is not None:
+            vpx_root = launch
+        elif games_parent is not None:
+            vpx_root = games_parent
+        else:
+            vpx_root = Path(DEFAULT_SOURCE_VPX)
+
+    def vpx_child(explicit: str | None, default_path: str, child: str, db_dir: Path | None) -> Path:
+        return choose_child(
+            explicit, default_path, vpx_root, DEFAULT_SOURCE_VPX, child, vpx_explicit, db_dir
+        )
+
+    if args.source_vpinmame:
+        vpinmame = Path(args.source_vpinmame)
+    elif not vpx_explicit and roms_dir is not None:
+        vpinmame = roms_dir.parent
+    else:
+        vpinmame = resolve_under(
+            None, DEFAULT_SOURCE_VPINMAME, vpx_root, DEFAULT_SOURCE_VPX, "VPinMAME"
+        )
+    sibling = vpx_root / "VPinMAME"
+    if (
+        not vpinmame.is_dir()
+        and source_key(vpinmame) == source_key(Path(DEFAULT_SOURCE_VPINMAME))
+        and sibling.is_dir()
+        and source_key(sibling) != source_key(vpinmame)
+    ):
+        eprint(f"warning: {vpinmame} not found; using {sibling}")
+        vpinmame = sibling
+
+    vpin_parent_explicit = bool(args.source_vpinmame) or vpx_explicit
+
+    def vpin_child(explicit: str | None, default_path: str, child: str, db_dir: Path | None) -> Path:
+        return choose_child(
+            explicit,
+            default_path,
+            vpinmame,
+            DEFAULT_SOURCE_VPINMAME,
+            child,
+            vpin_parent_explicit,
+            db_dir,
+        )
+
+    if args.source_popper_media:
+        media_root = Path(args.source_popper_media)
+    else:
+        media_db = existing_dir(emulator.media_dir) if emulator else None
+        media_root = media_db if media_db is not None else Path(DEFAULT_POPPER_MEDIA)
+    if args.source_pupvideos:
+        pup_root = Path(args.source_pupvideos)
+    else:
+        pup_root = Path(DEFAULT_PUPVIDEOS)
+        if media_root.parent.name.casefold() == "popmedia":
+            pup_sibling = media_root.parent.parent / "PUPVideos"
+            if pup_sibling.is_dir():
+                pup_root = pup_sibling
+
+    dest = Path(args.dest_tables)
+    source_samples = getattr(args, "source_samples", None)
+    return SourceLayout(
+        vpx_root=vpx_root,
+        tables=vpx_child(args.source_tables, DEFAULT_SOURCE_TABLES, "Tables", games_dir),
+        music=vpx_child(
+            args.source_music,
+            DEFAULT_SOURCE_MUSIC,
+            "Music",
+            None if games_parent is None else games_parent / "Music",
+        ),
+        user_dir=vpx_child(
+            args.source_user,
+            DEFAULT_SOURCE_USER,
+            "User",
+            None if games_parent is None else games_parent / "User",
+        ),
+        scripts_dir=vpx_child(
+            args.source_scripts,
+            DEFAULT_SOURCE_SCRIPTS,
+            "Scripts",
+            None if games_parent is None else games_parent / "Scripts",
+        ),
+        pov_dir=vpx_child(
+            args.source_pov,
+            DEFAULT_SOURCE_POV,
+            "POV",
+            reg_pov if reg_pov is not None else (None if games_parent is None else games_parent / "POV"),
+        ),
+        vpinmame=vpinmame,
+        roms=vpin_child(args.source_roms, DEFAULT_SOURCE_ROMS, "roms", roms_dir),
+        nvram=vpin_child(args.source_nvram, DEFAULT_SOURCE_NVRAM, "nvram", reg_nvram),
+        cfg=vpin_child(args.source_cfg, DEFAULT_SOURCE_CFG, "cfg", reg_cfg),
+        altsound=vpin_child(args.source_altsound, DEFAULT_SOURCE_ALTSOUND, "altsound", None),
+        altcolor=vpin_child(args.source_altcolor, DEFAULT_SOURCE_ALTCOLOR, "altcolor", None),
+        samples=vpin_child(source_samples, DEFAULT_SOURCE_SAMPLES, "samples", reg_samples),
+        alias_file=vpin_child(args.source_vpmalias, DEFAULT_SOURCE_VPMALIAS, "VPMAlias.txt", None),
+        sharkus_file=vpin_child(
+            args.source_vpmalias_sharkus,
+            DEFAULT_SOURCE_VPMALIAS_SHARKUS,
+            "VPMAlias.sharkus.txt",
+            None,
+        ),
+        media_root=media_root,
+        pup_root=pup_root,
+        popper_db=database,
+        dest=dest,
+        report=Path(args.report) if args.report else dest.parent / "migration_report.csv",
+        skip_stems=ignore_keys(emulator.ignore_file_scan) if emulator else set(),
+    )
+
+
+def layout_for(args: argparse.Namespace) -> SourceLayout:
+    """Resolve paths once per run so the VPinMAME fallback warning is not repeated."""
+
+    cached = getattr(args, "_layout", None)
+    if isinstance(cached, SourceLayout):
+        return cached
+    cached = resolve_layout(args)
+    args._layout = cached
+    return cached
+
+
+@dataclass
+class Cabinet:
+    vpx_root: Path
+    vpinmame: Path
+    tables: Path
+    music: Path
+    pov_dir: Path
+    scripts_dir: Path
+    user_dir: Path
+    media_root: Path
+    pup_root: Path
+    dest: Path
+    vpxtool: str | None
+    cache: DirCache
+    aliases: dict[str, str]
+    zips: dict[str, Path]
+    nvram: dict[str, Path]
+    cfg: dict[str, Path]
+    altsound: dict[str, Path]
+    altcolor: dict[str, Path]
+    pupvideos: dict[str, Path]
+    povs: dict[str, Path]
+    scripts: dict[str, Path]
+    user_files: dict[str, Path]
+    dmd_dirs: dict[str, Path]
+    media: dict[str, dict[str, list[Path]]]
+    media_labels: dict[str, str]
+    music_by_name: dict[str, list[Path]]
+    empty_vpreg: bool
+    parked_suffix: str
+    split_parents: bool
+    samples: dict[str, Path] = field(default_factory=dict)
+    clone_parents: dict[str, str] = field(default_factory=dict)
+    gamelist_families: dict[str, tuple[str, bool]] = field(default_factory=dict)
+    zip_member_counts: dict[str, int] = field(default_factory=dict)
+    b2s_settings: set[str] = field(default_factory=set)
+    vpreg_storages: dict[str, tuple[str, dict[str, bytes]]] = field(default_factory=dict)
+    pup_audio_cache: dict[str, set[str]] = field(default_factory=dict)
+    prefer_vpxtool: bool = False
+
+    @classmethod
+    def open(cls, args: argparse.Namespace) -> "Cabinet":
+        cache = DirCache()
+        layout = layout_for(args)
+        if not layout.tables.is_dir():
+            raise SystemExit(f"Tables folder not found: {layout.tables}")
+        skip_menu = bool(getattr(args, "skip_menu_media", False))
+        cabinet = cls(
+            vpx_root=layout.vpx_root,
+            vpinmame=layout.vpinmame,
+            tables=layout.tables,
+            music=layout.music,
+            pov_dir=layout.pov_dir,
+            scripts_dir=layout.scripts_dir,
+            user_dir=layout.user_dir,
+            media_root=layout.media_root,
+            pup_root=layout.pup_root,
+            dest=layout.dest,
+            vpxtool=find_vpxtool(args.vpxtool),
+            cache=cache,
+            aliases=load_aliases(layout.alias_file, layout.sharkus_file),
+            zips=zip_index(layout.roms, cache) if layout.roms.is_dir() else {},
+            nvram=stem_index(layout.nvram, ".nv", cache) if layout.nvram.is_dir() else {},
+            cfg=stem_index(layout.cfg, ".cfg", cache) if layout.cfg.is_dir() else {},
+            altsound={},
+            altcolor={},
+            pupvideos={},
+            povs=stem_index(layout.pov_dir, ".pov", cache) if layout.pov_dir.is_dir() else {},
+            scripts={},
+            user_files={},
+            dmd_dirs={},
+            media={},
+            media_labels={},
+            music_by_name={},
+            empty_vpreg=bool(args.empty_vpreg),
+            parked_suffix=parked_suffix(args.parked_b2s),
+            split_parents=not args.no_split_parents,
+            samples=zip_index(layout.samples, cache) if layout.samples.is_dir() else {},
+            clone_parents=load_pinmame_clones(layout.vpinmame),
+            gamelist_families=load_gamelist_families(layout.vpinmame),
+            b2s_settings=load_b2s_settings(layout.tables),
+            prefer_vpxtool=bool(args.vpxtool),
+        )
+        if layout.altsound.is_dir():
+            cabinet.altsound = {
+                name: path
+                for name, path in cache.list(layout.altsound).items()
+                if path.is_dir()
+            }
+        if layout.altcolor.is_dir():
+            cabinet.altcolor = {
+                name: path
+                for name, path in cache.list(layout.altcolor).items()
+                if path.is_dir()
+            }
+        if layout.pup_root.is_dir():
+            cabinet.pupvideos = {
+                name: path for name, path in cache.list(layout.pup_root).items() if path.is_dir()
+            }
+        if cabinet.scripts_dir.is_dir():
+            cabinet.scripts = {
+                name: path
+                for name, path in cache.list(cabinet.scripts_dir).items()
+                if path.is_file() and name.endswith(".vbs")
+            }
+        if cabinet.user_dir.is_dir():
+            cabinet.user_files = {
+                name: path
+                for name, path in cache.list(cabinet.user_dir).items()
+                if path.is_file()
+            }
+            vpreg_path = cabinet.user_files.get("vpreg.stg")
+            if vpreg_path is not None and not cabinet.empty_vpreg:
+                try:
+                    cabinet.vpreg_storages = read_vpreg_storages(vpreg_path)
+                except Exception:
+                    cabinet.vpreg_storages = {}
+        cabinet.dmd_dirs = dmd_directories(layout.tables, cache)
+        if cabinet.music.is_dir():
+            for directory, _dirs, files in os.walk(cabinet.music):
+                for filename in files:
+                    cabinet.music_by_name.setdefault(filename.casefold(), []).append(
+                        Path(directory) / filename
+                    )
+        if layout.media_root.is_dir():
+            cabinet.media, cabinet.media_labels = index_media(
+                layout.media_root, cache, skip_menu=skip_menu
+            )
+        return cabinet
+
+
+MEDIA_MULTI_SUFFIX_RE = re.compile(r"\s*\(\d+\)$")
+
+
+def index_media(
+    root: Path, cache: DirCache, skip_menu: bool = False
+) -> tuple[dict[str, dict[str, list[Path]]], dict[str, str]]:
+    """Index Popper media folders (skipping System, and optionally Menu)."""
+
+    media: dict[str, dict[str, list[Path]]] = {}
+    labels: dict[str, str] = {}
+    if not root.is_dir():
+        return media, labels
+    for folder_name, folder in cache.list(root).items():
+        label = media_folder_label(folder_name, folder.name, skip_menu=skip_menu)
+        if label is None or not folder.is_dir():
+            continue
+        by_stem: dict[str, list[Path]] = {}
+        for filename, path in cache.list(folder).items():
+            if not path.is_file():
+                continue
+            stem = Path(filename).stem
+            key = stem.casefold()
+            by_stem.setdefault(key, []).append(path)
+            # Also index Popper multi-file suffixes like `Table(1).mp4` under `table`.
+            base = MEDIA_MULTI_SUFFIX_RE.sub("", stem).strip().casefold()
+            if base and base != key:
+                by_stem.setdefault(base, []).append(path)
+        media[folder_name] = by_stem
+        labels[folder_name] = label
+    return media, labels
+
+
+def discover_tables(
+    cabinet: Cabinet,
+    include_tests: bool,
+    skip_stems: set[str],
+    recursive: bool = False,
+) -> tuple[list[Path], int]:
+    if recursive:
+        tables = [
+            Path(root_str) / filename
+            for root_str, _dirs, files in os.walk(cabinet.tables)
+            for filename in files
+            if Path(filename).suffix.casefold() == ".vpx"
+        ]
+    else:
+        tables = [
+            path
+            for path in cabinet.cache.list(cabinet.tables).values()
+            if path.is_file() and path.suffix.casefold() == ".vpx"
+        ]
+    tables.sort(key=lambda path: path.name.casefold())
+    if include_tests:
+        return tables, 0
+    kept = [path for path in tables if not ignored_table(path, skip_stems)]
+    return kept, len(tables) - len(kept)
+
+
+def _atomic_write_bytes(dest: Path, data: bytes) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(f".{dest.name}.migrate_tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
+    if transfer.action == "CREATE":
+        if dry_run:
+            return "planned"
+        transfer.dest.parent.mkdir(parents=True, exist_ok=True)
+        if transfer.dest.exists():
+            return "skipped-exists"
+        if transfer.kind == "alias":
+            _atomic_write_bytes(transfer.dest, transfer.note.encode("ascii", errors="replace"))
+            return "created"
+        if transfer.kind == "info":
+            _atomic_write_bytes(transfer.dest, transfer.note.encode("utf-8"))
+            return "created"
+        if transfer.kind == "vpreg":
+            data = transfer.payload if transfer.payload is not None else empty_compound_file()
+            _atomic_write_bytes(transfer.dest, data)
+            return "created"
+        return "skipped"
+    assert transfer.source is not None
+    source = transfer.source
+    dest = transfer.dest
+    if dry_run:
+        return "planned"
+    if source.is_dir():
+        return _transfer_tree(source, dest, transfer.action)
+    return _transfer_file(source, dest, transfer.action)
+
+
+def _transfer_file(source: Path, dest: Path, action: str) -> str:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        try:
+            same = dest.stat().st_size == source.stat().st_size
+        except OSError:
+            same = False
+        return "skipped-same-size" if same else "skipped-exists"
+    if action == "MOVE":
+        shutil.move(str(source), str(dest))
+        return "moved"
+    if action == "LINK":
+        try:
+            os.link(source, dest)
+            return "hardlinked"
+        except OSError:
+            pass  # Cross-volume or unsupported filesystem; fall back to atomic copy.
+    tmp = dest.with_name(f".{dest.name}.migrate_tmp")
+    try:
+        shutil.copy2(source, tmp)
+        os.replace(tmp, dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+    return "copied"
+
+
+def _transfer_tree(source: Path, dest: Path, action: str) -> str:
+    if action == "MOVE":
+        if dest.exists():
+            return "skipped-exists"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(source), str(dest))
+        return "moved"
+    file_action = "LINK" if action == "LINK" else "COPY"
+    result = "hardlinked" if file_action == "LINK" else "copied"
+    for directory, _dirs, files in os.walk(source):
+        relative = Path(directory).relative_to(source)
+        target_dir = dest / relative
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for filename in files:
+            status = _transfer_file(Path(directory) / filename, target_dir / filename, file_action)
+            if status == "copied" and result == "hardlinked":
+                result = "copied"
+            elif status.startswith("skipped") and result in {"copied", "hardlinked"}:
+                result = status
+    return result
+
+
+def path_size(path: Path) -> int:
+    if path.is_file():
+        try:
+            return path.stat().st_size
+        except OSError:
+            return 0
+    total = 0
+    for directory, _dirs, files in os.walk(path):
+        for filename in files:
+            try:
+                total += (Path(directory) / filename).stat().st_size
+            except OSError:
+                continue
+    return total
+
+
+def format_bytes(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024 or unit == "TB":
+            return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+        value /= 1024
+    return f"{size} B"
+
+
+def transfer_mode(plan: TablePlan) -> str:
+    actions = {item.action for item in plan.transfers if item.action in {"COPY", "MOVE", "LINK"}}
+    if len(actions) == 1:
+        return next(iter(actions))
+    if len(actions) > 1:
+        return "MIXED"
+    return "COPY"
+
+
+def write_report(plans: Sequence[TablePlan], report: Path, dry_run: bool) -> None:
+    report.parent.mkdir(parents=True, exist_ok=True)
+    with report.open("w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.DictWriter(
+            handle,
+            fieldnames=[
+                "table",
+                "mode",
+                "transfer_mode",
+                "detected_rom",
+                "rom_source",
+                "resolved_base_rom",
+                "parent_roms",
+                "alternate_roms",
+                "pup_pack",
+                "transferred_items",
+                "shared_asset_overrides",
+                "warnings",
+                "missing",
+            ],
+        )
+        writer.writeheader()
+        for plan in plans:
+            items = []
+            for transfer in plan.transfers:
+                relative = transfer.dest.relative_to(plan.dest_dir).as_posix()
+                if transfer.kind == "info":
+                    note = " (from Popper)" if plan.used_popper else " (generated)"
+                elif transfer.note and transfer.kind != "alias":
+                    note = f" ({transfer.note})"
+                else:
+                    note = ""
+                items.append(f"{transfer.action} {relative}{note}")
+            writer.writerow(
+                {
+                    "table": plan.stem,
+                    "mode": "DRY-RUN" if dry_run or not plan.selected else "EXECUTE",
+                    "transfer_mode": transfer_mode(plan),
+                    "detected_rom": plan.rom or "",
+                    "rom_source": plan.rom_source,
+                    "resolved_base_rom": plan.base_rom or "",
+                    "parent_roms": " ".join(plan.parent_roms),
+                    "alternate_roms": " ".join(plan.alternate_roms),
+                    "pup_pack": plan.pup_pack or "",
+                    "transferred_items": "; ".join(items),
+                    "shared_asset_overrides": "; ".join(plan.shared_overrides),
+                    "warnings": " | ".join(plan.warnings),
+                    "missing": " | ".join(plan.missing),
+                }
+            )
+
+
+def print_plan(plan: TablePlan, dry_run: bool) -> None:
+    prefix = "DRY-RUN " if dry_run else ""
+    print(f"\n{plan.stem}")
+    rom = plan.rom or "(none)"
+    base = plan.base_rom or "(none)"
+    print(f"  ROM {rom} -> {base}  source={plan.rom_source or 'n/a'}")
+    if plan.parent_roms:
+        print(f"  split-set parents: {', '.join(plan.parent_roms)}")
+    if plan.alternate_roms:
+        print(f"  alternate ROMs: {', '.join(plan.alternate_roms)}")
+    if plan.pup_explicit:
+        print(f"  PuP pack: {plan.pup_pack}")
+    for transfer in plan.transfers:
+        relative = transfer.dest.relative_to(plan.dest_dir).as_posix()
+        if transfer.source is None:
+            print(f"  {prefix}{transfer.action:6} {relative}")
+        else:
+            print(f"  {prefix}{transfer.action:6} {transfer.source} -> {relative}")
+    for warning in plan.warnings:
+        print(f"  warning: {warning}")
+    for missing in plan.missing:
+        print(f"  missing: {missing}")
+    if plan.error:
+        print(f"  error: {plan.error}")
+
+
+def planned_payload_bytes(plans: Sequence[TablePlan]) -> int:
+    """Measure payload bytes before transfers execute (so moved files are counted)."""
+
+    total = 0
+    for plan in plans:
+        if not plan.selected:
+            continue
+        for transfer in plan.transfers:
+            if transfer.source is not None:
+                total += path_size(transfer.source)
+    return total
+
+
+def print_summary(
+    plans: Sequence[TablePlan],
+    dry_run: bool,
+    report: Path,
+    bytes_planned: int | None = None,
+) -> None:
+    selected = [plan for plan in plans if plan.selected]
+    missing = sum(len(plan.missing) for plan in selected)
+    warnings = sum(len(plan.warnings) for plan in selected)
+    shared = sum(len(plan.shared_overrides) for plan in selected)
+    if bytes_planned is None:
+        bytes_planned = planned_payload_bytes(selected)
+    print("\nSummary")
+    print(f"  tables selected: {len(selected)} of {len(plans)} scanned")
+    if dry_run:
+        copy_count = sum(1 for plan in selected for item in plan.transfers if item.action == "COPY")
+        move_count = sum(1 for plan in selected for item in plan.transfers if item.action == "MOVE")
+        link_count = sum(1 for plan in selected for item in plan.transfers if item.action == "LINK")
+        create_count = sum(1 for plan in selected for item in plan.transfers if item.action == "CREATE")
+        parts = [f"COPY: {copy_count}", f"MOVE: {move_count}"]
+        if link_count:
+            parts.append(f"LINK: {link_count}")
+        parts.append(f"CREATE: {create_count}")
+        print("  Planned " + "   ".join(parts))
+    else:
+        copied = sum(1 for plan in selected for item in plan.transfers if item.status == "copied")
+        moved = sum(1 for plan in selected for item in plan.transfers if item.status == "moved")
+        linked = sum(1 for plan in selected for item in plan.transfers if item.status == "hardlinked")
+        created = sum(1 for plan in selected for item in plan.transfers if item.status == "created")
+        skipped = sum(
+            1 for plan in selected for item in plan.transfers if item.status.startswith("skipped")
+        )
+        failed = sum(1 for plan in selected for item in plan.transfers if item.status == "error")
+        parts = [f"copied: {copied}", f"moved: {moved}"]
+        if linked:
+            parts.append(f"hardlinked: {linked}")
+        parts.extend([f"created: {created}", f"skipped: {skipped}", f"failed: {failed}"])
+        print("  Completed " + "   ".join(parts))
+    print(f"  payload: {format_bytes(bytes_planned)} (shared files counted once per selected table)")
+    print(f"  missing items: {missing}   warnings: {warnings}   shared-asset overrides: {shared}")
+    print(f"  report: {report}")
+
+
+def print_checklist(dest: Path, source_vpx: Path) -> None:
+    root = dest.parent
+    print(
+        f"""
+PinUP Popper checklist (this script does not edit PUPDatabase.db)
+  1. Install the VPX 10.9 x64 build as {root} and leave {source_vpx} in place.
+  2. Run VPinballX_BGFX64.exe once. Set the Tables folder to {dest} and lay out
+     the playfield, backglass, and DMD in the 10.9 display settings. ScreenRes.txt
+     is not copied; 10.9 does not use the old B2S screen-res file.
+  3. In Popper, add a new emulator. Point it at {root}. Do not reuse
+     Scripts\\vpx_launch.bat. Launch VPinballX_BGFX64.exe with -play "[GAMEFULLNAME]".
+     Turn on subfolder scanning when you import tables.
+  4. During the transition, widen the Visual Pinball playlist SQL so it includes
+     both the 10.8 emulator id and the new 10.9 emulator id.
+  5. Update PinUpMenu.exe for 10.9 raw keyboard input, or set RawKeyboard=0 in
+     the 10.9 VPinballX.ini under %AppData%\\VPinballX\\10.9.
+  6. DirectOutput (DOF), cabinet.xml, and the DOF config files stay global.
+     Per-table PinMAME cfg files are copied; the binary VPinMAME cfg\\default.cfg
+     is not. ROM nvram is copied, so ROM high scores and adjustments come along.
+     Tables that call SaveValue or LoadValue get a per-table split of
+     User/VPReg.stg when their registry key can be isolated, or a copy of the
+     shared registry otherwise. Pass --empty-vpreg for an empty registry.
+  7. Launch each table from 10.9 by itself before adding it to Popper.
+  8. Tables named in the Popper emulator IgnoreFileScan list are skipped
+     unless you pass --include-tests. With no database, nothing is skipped.
+"""
+    )
+
+
+def refuse_writes_into_sources(args: argparse.Namespace) -> None:
+    layout = layout_for(args)
+    for source in layout.source_dirs():
+        if not source.exists():
+            continue
+        for target in (layout.dest, layout.report):
+            if is_inside(target, source) or source_key(target) == source_key(source):
+                raise SystemExit(
+                    f"Refusing to write {target} inside the legacy source {source}."
+                )
+        if is_inside(source, layout.dest):
+            raise SystemExit(
+                f"Refusing to use {layout.dest} because it contains the legacy source {source}."
+            )
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Migrate Visual Pinball 10.8 tables into VPX 10.9 per-table folders.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--source-vpx", default=None, help=f"Legacy Visual Pinball root (default: Popper EmuLaunchDir, else {DEFAULT_SOURCE_VPX})")
+    parser.add_argument("--source-tables", default=None, help=f".vpx folder (default: Popper DirGames, else {DEFAULT_SOURCE_TABLES}; follows --source-vpx)")
+    parser.add_argument("--source-music", default=None, help=f"Music folder (default: Music next to DirGames, else {DEFAULT_SOURCE_MUSIC}; follows --source-vpx)")
+    parser.add_argument("--source-user", default=None, help=f"User folder (default: User next to DirGames, else {DEFAULT_SOURCE_USER}; follows --source-vpx)")
+    parser.add_argument("--source-scripts", default=None, help=f"Scripts folder (default: Scripts next to DirGames, else {DEFAULT_SOURCE_SCRIPTS}; follows --source-vpx)")
+    parser.add_argument("--source-pov", default=None, help=f"POV folder (default: POV next to DirGames, else {DEFAULT_SOURCE_POV}; follows --source-vpx)")
+    parser.add_argument("--source-vpinmame", default=None, help=f"Legacy VPinMAME folder (default: parent of Popper DirRoms, else {DEFAULT_SOURCE_VPINMAME})")
+    parser.add_argument("--source-roms", default=None, help=f"ROM zip folder (default: Popper DirRoms, else {DEFAULT_SOURCE_ROMS}; follows --source-vpinmame)")
+    parser.add_argument("--source-nvram", default=None, help=f"nvram folder (default: nvram under VPinMAME, else {DEFAULT_SOURCE_NVRAM}; follows --source-vpinmame)")
+    parser.add_argument("--source-cfg", default=None, help=f"PinMAME cfg folder (default: cfg under VPinMAME, else {DEFAULT_SOURCE_CFG}; follows --source-vpinmame)")
+    parser.add_argument("--source-altsound", default=None, help=f"altsound folder (default: altsound under VPinMAME, else {DEFAULT_SOURCE_ALTSOUND}; follows --source-vpinmame)")
+    parser.add_argument("--source-altcolor", default=None, help=f"altcolor folder (default: altcolor under VPinMAME, else {DEFAULT_SOURCE_ALTCOLOR}; follows --source-vpinmame)")
+    parser.add_argument("--source-samples", default=None, help=f"PinMAME samples folder (default: samples under VPinMAME, else {DEFAULT_SOURCE_SAMPLES}; follows --source-vpinmame)")
+    parser.add_argument("--source-vpmalias", default=None, help=f"VPMAlias.txt (default: VPMAlias.txt under VPinMAME, else {DEFAULT_SOURCE_VPMALIAS}; follows --source-vpinmame)")
+    parser.add_argument("--source-vpmalias-sharkus", default=None, help=f"VPMAlias.sharkus.txt (default: under VPinMAME, else {DEFAULT_SOURCE_VPMALIAS_SHARKUS}; follows --source-vpinmame)")
+    parser.add_argument("--source-popper-media", default=None, help=f"Popper media for Visual Pinball X (default: Popper DirMedia, else {DEFAULT_POPPER_MEDIA})")
+    parser.add_argument("--source-pupvideos", default=None, help=f"PinUP PUPVideos folder (default: PUPVideos beside POPMedia, else {DEFAULT_PUPVIDEOS})")
+    parser.add_argument("--source-popper-db", default=None, help=f"Read-only Popper database (default: {DEFAULT_POPPER_DB} when that file exists)")
+    parser.add_argument("--dest-tables", default=DEFAULT_DEST_TABLES, help=f"VPX 10.9 Tables folder (default: {DEFAULT_DEST_TABLES})")
+    parser.add_argument("--report", default=None, help="CSV path (default: <dest-tables> parent / migration_report.csv)")
+    parser.add_argument("--vpxtool", default=None, help="Path to vpxtool.exe (optional; olefile is preferred by default)")
+    parser.add_argument("--move", action="store_true", help="Move files used by only one table; always copy shared files")
+    parser.add_argument("--hardlink", action="store_true", help="Hardlink immutable files on the same drive to save space; mutable state is still copied")
+    parser.add_argument("--dry-run", action="store_true", help="Preview actions and write the CSV only")
+    parser.add_argument("--execute", action="store_true", help="Apply the copy/move/hardlink plan")
+    parser.add_argument("--only", action="append", default=[], help="Exact table name to apply. Repeatable. The share scan still covers every table")
+    parser.add_argument("--recursive", action="store_true", help="Also scan subfolders under --source-tables for .vpx files")
+    parser.add_argument("--include-tests", action="store_true", help="Also migrate tables named in the Popper IgnoreFileScan list")
+    parser.add_argument("--skip-menu-media", action="store_true", help="Skip Popper's Menu media folder instead of copying per-table Menu videos")
+    parser.add_argument("--empty-vpreg", action="store_true", help="Write an empty user/VPReg.stg in every table instead of splitting/copying the shared registry")
+    parser.add_argument("--no-split-parents", action="store_true", help="Do not copy split-set parent ROM zips")
+    parser.add_argument("--parked-b2s", default=".BG", help="Extension of a parked backglass to restore as .directb2s (default: .BG)")
+    parser.add_argument("--self-test", action="store_true", help="Run parser checks and exit")
+    return parser
+
+
+def select_plans(plans: Sequence[TablePlan], only: Sequence[str]) -> None:
+    if not only:
+        return
+    wanted = {item.casefold() for item in only}
+    known = {plan.stem.casefold() for plan in plans}
+    missing = sorted(wanted - known)
+    if missing:
+        raise SystemExit("No table matches --only: " + ", ".join(missing))
+    for plan in plans:
+        plan.selected = plan.stem.casefold() in wanted
+
+
+def run(args: argparse.Namespace) -> int:
+    if args.dry_run and args.execute:
+        eprint("Both --dry-run and --execute were given. Staying in dry-run.")
+        args.execute = False
+    if args.move and args.hardlink:
+        eprint("Both --move and --hardlink were given; using --hardlink (non-destructive).")
+        args.move = False
+    dry_run = not args.execute
+    if dry_run and not args.dry_run:
+        eprint("No --execute flag. Previewing only. Pass --execute to apply the plan.")
+    refuse_writes_into_sources(args)
+    try:
+        cabinet = Cabinet.open(args)
+    except SystemExit:
+        raise
+    except OSError as exc:
+        raise SystemExit(f"Could not read the cabinet folders: {exc}") from exc
+    if not cabinet.vpinmame.is_dir():
+        eprint(f"warning: VPinMAME folder not found: {cabinet.vpinmame}")
+    if cabinet.prefer_vpxtool and cabinet.vpxtool:
+        eprint(f"script extractor: vpxtool ({cabinet.vpxtool})")
+    elif olefile is not None:
+        eprint("script extractor: olefile")
+    elif cabinet.vpxtool:
+        eprint(f"script extractor: vpxtool ({cabinet.vpxtool})")
+    else:
+        eprint("warning: neither olefile nor vpxtool is available; ROM detection falls back to Popper")
+
+    layout = layout_for(args)
+    database = layout.popper_db
+    try:
+        popper_games = load_popper_games(database)
+    except sqlite3.Error as exc:
+        eprint(f"warning: could not read Popper database ({exc}); continuing without it")
+        popper_games = {}
+    if popper_games:
+        eprint(f"Popper game records: {len(popper_games)}")
+
+    tables, skipped = discover_tables(
+        cabinet, args.include_tests, layout.skip_stems, recursive=bool(args.recursive)
+    )
+    eprint(f"scanning {len(tables)} tables ({skipped} skipped from IgnoreFileScan)")
+    plans: list[TablePlan] = []
+    for index, vpx in enumerate(tables, start=1):
+        eprint(f"scan {index}/{len(tables)} {vpx.stem}")
+        try:
+            plans.append(analyze_table(vpx, cabinet, popper_games))
+        except Exception as exc:  # keep scanning the rest of the cabinet
+            plan = TablePlan(stem=vpx.stem, vpx=vpx, dest_dir=cabinet.dest / vpx.stem)
+            plan.error = str(exc)
+            plan.warnings.append(f"scan failed: {exc}")
+            plans.append(plan)
+            traceback.print_exc()
+    downgraded = apply_share_policy(plans, args.move, hardlink=bool(args.hardlink))
+    if downgraded:
+        eprint(
+            "warning: one or more tables failed to scan; downgraded --move to COPY so shared "
+            "assets are not moved out from under failed tables"
+        )
+    try:
+        select_plans(plans, args.only)
+    except SystemExit:
+        raise
+
+    bytes_planned = planned_payload_bytes(plans)
+    failed_transfers = 0
+    for plan in plans:
+        if plan.selected:
+            print_plan(plan, dry_run)
+            if args.execute:
+                for transfer in plan.transfers:
+                    try:
+                        status = execute_transfer(transfer, dry_run=False)
+                    except OSError as exc:
+                        status = "error"
+                        failed_transfers += 1
+                        plan.warnings.append(f"{transfer.dest.name}: {exc}")
+                    transfer.status = status
+                    if status not in {"copied", "moved", "hardlinked", "created", "planned"}:
+                        if status != "error":
+                            plan.warnings.append(f"{transfer.dest.name}: {status}")
+
+    report = layout_for(args).report
+    reported = [plan for plan in plans if plan.selected] if args.only else list(plans)
+    write_report(reported, report, dry_run or not args.execute)
+    print_summary(plans, dry_run, report, bytes_planned=bytes_planned)
+    claimed = {
+        source_key(transfer.source)
+        for plan in plans
+        for transfer in plan.transfers
+        if transfer.kind == "dmd" and transfer.source is not None
+    }
+    orphans = [path.name for path in cabinet.dmd_dirs.values() if source_key(path) not in claimed]
+    if orphans:
+        print("DMD folders no table script referenced: " + ", ".join(sorted(orphans)))
+    print_checklist(cabinet.dest, cabinet.vpx_root)
+    if dry_run:
+        print("Dry-run only. Pass --execute to apply these changes.")
+    return 1 if failed_transfers else 0
+
+
+def run_self_test() -> int:
+    """Check the script parser, alias resolution, and the empty VPReg document."""
+
+    medieval = """
+    'Const cGameName = "mm_10"
+    Const cGameName="mm_109c" 'Unofficial
+    .GameName = cGameName
+    ExecuteGlobal GetTextFile("core.vbs")
+    ExecuteGlobal GetTextFile("controller.vbs")
+    """
+    info = parse_script(medieval)
+    assert info.roms == ["mm_109c"], info.roms
+    assert info.alternate_roms == ["mm_10"], info.alternate_roms
+    switched = """
+    'Const cGameName = "mm_10"
+    'Const cGameName = "mm_109"
+    '  If cGameName = "jd_l1" Then
+    '  cGameName = "rom_name"
+    Const cGameName = "mm_109c"
+    """
+    switched_info = parse_script(switched)
+    assert switched_info.roms == ["mm_109c"]
+    assert switched_info.alternate_roms == ["mm_10", "mm_109"], switched_info.alternate_roms
+
+    sample = PopperRecord(
+        rom="afm_113",
+        display="Attack from Mars (Bally 1995)",
+        year=1995,
+        manufacturer="Bally",
+        authors=["G5k", "DJRobX"],
+        ipdb="3781",
+        tags=["FastFlips", "PuP-Pack"],
+        designer="Brian Eddy",
+        players=4,
+        game_type="SS",
+        theme="Aliens - Martians - Fantasy",
+        version="1.1",
+        last_run="2025-10-26T20:14:05",
+        start_count=53,
+        run_time=6881,
+    )
+    document = json.loads(build_table_info(sample, sample.display, "afm_113b"))
+    assert document["Info"]["Title"] == sample.display
+    assert document["Info"]["ROM"] == "afm_113b"
+    assert document["Info"]["Year"] == 1995
+    assert document["Info"]["Designer"] == "Brian Eddy"
+    assert document["User"]["StartCount"] == 53
+    assert document["User"]["Tags"] == ["FastFlips", "PuP-Pack"]
+    assert "VPX" not in document
+    assert "Description" not in document["Info"]
+    bare = json.loads(build_table_info(None, "No Database", None))
+    assert bare == {"Info": {"Title": "No Database"}}
+    assert [name.casefold() for name in info.includes] == ["core.vbs", "controller.vbs"]
+
+    wizard = r"""
+    Const cGameName = "woz_original"
+    Const tempcGameName = "WoZ"
+    DirName = curDir & "\" & tempcGameName & ".UltraDMD"
+    UltraDMD.SetProjectFolder DirName
+    """
+    info = parse_script(wizard)
+    assert info.roms == ["woz_original"], info.roms
+    assert info.project_folders == ["WoZ.UltraDMD"], info.project_folders
+
+    jaws = r"""
+    Const cGameName = "Jaws"
+    Sub myPlayMusicForMode(Mode)
+    Case 1: song = "Jaws\Music_Theme.mp3": endmusic: playmusic song
+    End Sub
+    UltraDMD.SetProjectFolder curDir & "\Jaws.UltraDMD"
+    """
+    info = parse_script(jaws)
+    assert info.roms == ["Jaws"]
+    assert info.music == [r"Jaws\Music_Theme.mp3"], info.music
+    assert info.dynamic_music == 1, info.dynamic_music
+    assert info.project_folders == ["Jaws.UltraDMD"], info.project_folders
+
+    kiss = """
+    ExecuteGlobal GetTextFile("core.vbs")
+    ExecuteGlobal GetTextFile("KISSMusic.vbs")
+    Const cGameName = "kiss_original_2016"
+    """
+    info = parse_script(kiss)
+    assert "KISSMusic.vbs" in info.includes
+    assert "core.vbs" in info.includes
+
+    # Scared Stiff: `If cGameName = "SS_01" then` is a comparison, not an active override,
+    # while SS_01 is still collected into alternate_roms so all potential ROMs are copied.
+    scared = """
+    'Const cGameName = "SS_01"
+    Const cGameName = "SS_15"
+    If cGameName = "SS_01" then
+        x = 1
+    End If
+    """
+    scared_info = parse_script(scared)
+    assert scared_info.roms == ["SS_15"], scared_info.roms
+    assert "SS_01" in scared_info.alternate_roms, scared_info.alternate_roms
+
+    # Twilight Zone: Select Case Romset evaluates Romset = 0 -> tz_94ch active, tz_94h alternate.
+    tz = """
+    Romset = 0
+    Select Case Romset
+    Case 0: cGameName = "tz_94ch"
+    Case 1: cGameName = "tz_94h"
+    End Select
+    """
+    tz_info = parse_script(tz)
+    assert tz_info.roms == ["tz_94ch"], tz_info.roms
+    assert tz_info.alternate_roms == ["tz_94h"], tz_info.alternate_roms
+
+    # Black Hole: single-line If RomSet = N then cGameName=...
+    bh = """
+    RomSet = 5
+    If RomSet = 1 then cGameName="blckhole":DisplayTimer6.Enabled = true End If
+    If RomSet = 5 then cGameName="blkhole7":DisplayTimer7.Enabled = true End If
+    If RomSet = 6 then cGameName="blkhol7s":DisplayTimer7.Enabled = true End If
+    """
+    bh_info = parse_script(bh)
+    assert bh_info.roms == ["blkhole7"], bh_info.roms
+    assert set(bh_info.alternate_roms) == {"blckhole", "blkhol7s"}, bh_info.alternate_roms
+
+    # Haunted House: multi-line If/Else/End If
+    hh = """
+    Dim RomSet: RomSet = 1
+    If RomSet = 1 then
+        cGameName = "hh"
+    Else
+        cGameName = "hh7"
+    End If
+    """
+    hh_info = parse_script(hh)
+    assert hh_info.roms == ["hh"], hh_info.roms
+    assert hh_info.alternate_roms == ["hh7"], hh_info.alternate_roms
+
+    # Comma-separated Const, `&` inside quotes, comment ending with ` _`, FlexDMD, PuP, VPinSPA
+    misc = r"""
+    ' A comment ending in underscore _
+    Const cGameName="poto",UseSolenoids=2
+    Const myGameName = "gameofthrones"
+    Const pGameName = "IM_LOTB"
+    cPuPPack = "pup-pack_name"
+    PuPlayer.B2SInit "", pGameName
+    .ProjectFolder = ".\" & myGameName & ".FlexDMD\"
+    Dim MusicSubDirectory : MusicSubDirectory = "TNA\"
+    playmedia "player1.wav", "Music", pAudio
+    PlayMusic "gotham" & INT(RND*4)+1 & ".mp3"
+    SaveValue cGameName, "HighScore1", 100
+    Set Controller = CreateObject("VPinSPA.Controller")
+    """
+    misc_info = parse_script(misc)
+    assert misc_info.roms == ["poto"], misc_info.roms
+    assert misc_info.pup_packs == ["IM_LOTB"], misc_info.pup_packs
+    assert "gameofthrones.FlexDMD" in misc_info.project_folders, misc_info.project_folders
+    assert "TNA" in misc_info.music_folders, misc_info.music_folders
+    assert "gotham" in misc_info.music_prefixes, misc_info.music_prefixes
+    assert "player1.wav" not in misc_info.music, misc_info.music
+    assert "poto" in misc_info.vpreg_keys, misc_info.vpreg_keys
+    assert misc_info.uses_vpinspa is True
+    assert eval_vbs_expr('"Cheech & Chong" & " - Trip"', {}, False) == "Cheech & Chong - Trip"
+
+    with tempfile.TemporaryDirectory() as temp:
+        root = Path(temp)
+        roms = root / "roms"
+        roms.mkdir()
+        parent = roms / "afm_113.zip"
+        child = roms / "afm_113b.zip"
+        parent.write_bytes(b"p" * 1000)
+        child.write_bytes(b"c" * 100)
+        (roms / "mm_10.zip").write_bytes(b"p" * 5000)
+        (roms / "mm_109.zip").write_bytes(b"s" * 100)
+        (roms / "mm_109c.zip").write_bytes(b"c" * 100)
+        (roms / "acd_170.zip").write_bytes(b"p" * 1000)
+        (roms / "acd_170hc.zip").write_bytes(b"f" * 900)
+        zips = zip_index(roms, DirCache())
+        aliases = {"afm_113bw": "afm_113", "taf_l7_bw": "taf_l7"}
+        owned, chain = resolve_rom("afm_113b", aliases, zips)
+        assert owned == child and chain == [], (owned, chain)
+        parents = split_set_parents(child, zips)
+        assert [path.name for path, _reason in parents] == ["afm_113.zip"], parents
+        medieval = zips["mm_109c"]
+        assert [path.name for path, _reason in split_set_parents(medieval, zips)] == ["mm_10.zip"]
+        full, _chain = resolve_rom("acd_170hc", aliases, zips)
+        assert full is not None and split_set_parents(full, zips) == []
+        aliased, chain = resolve_rom("afm_113bw", aliases, zips)
+        assert aliased == parent and chain == ["afm_113"], (aliased, chain)
+        missing, chain = resolve_rom("taf_l7_bw", aliases, zips)
+        assert missing is None and chain == ["taf_l7"]
+
+        # gamelist.txt family split-set parent resolution (non-prefix tz_94h -> tz_92, ignoring tz_p4)
+        for zname, members in [
+            ("tz_92.zip", {"tzone9_2.rom": b"a" * 300, "tzu14_l2.rom": b"b" * 1000}),
+            ("tz_94h.zip", {"tz_94h.rom": b"c" * 300}),
+            ("tz_p4.zip", {"tz_p4.rom": b"d" * 300, "u14.rom": b"e" * 1500, "u15.rom": b"f" * 500}),
+        ]:
+            with zipfile.ZipFile(roms / zname, "w") as zf:
+                for mname, mdata in members.items():
+                    zf.writestr(mname, mdata)
+        gamelist_path = root / "gamelist.txt"
+        gamelist_path.write_text(
+            "| Twilight Zone (9.2)              |  Yes  |  Yes  | Yes(2)|  Yes  | tz_92    |\n"
+            "| Twilight Zone (9.4H)             |  Yes  |  Yes  | Yes(2)|  Yes  | tz_94h   |\n"
+            "| Twilight Zone (P-4 Prototype)    |  Yes  |  Yes  | Yes(2)|  Yes  | tz_p4    |\n",
+            encoding="utf-8",
+        )
+        zips_tz = zip_index(roms, DirCache())
+        families = load_gamelist_families(root)
+        tz_parents = split_set_parents(zips_tz["tz_94h"], zips_tz, gamelist_families=families)
+        assert [p.name for p, _r in tz_parents] == ["tz_92.zip"], tz_parents
+
+        def make_cabinet(**overrides: object) -> Cabinet:
+            values: dict[str, object] = dict(
+                vpx_root=root,
+                vpinmame=root,
+                tables=root,
+                music=root,
+                pov_dir=root,
+                scripts_dir=root,
+                user_dir=root,
+                media_root=root,
+                pup_root=root,
+                dest=root / "out",
+                vpxtool=None,
+                cache=DirCache(),
+                aliases={},
+                zips=zips,
+                nvram={},
+                cfg={},
+                altsound={},
+                altcolor={},
+                pupvideos={},
+                povs={},
+                scripts={},
+                user_files={},
+                dmd_dirs={},
+                media={},
+                media_labels={},
+                music_by_name={},
+                empty_vpreg=False,
+                parked_suffix=".BG",
+                split_parents=True,
+            )
+            values.update(overrides)
+            return Cabinet(**values)  # type: ignore[arg-type]
+
+        active = TablePlan(stem="Medieval Madness", vpx=root / "MM.vpx", dest_dir=root / "out" / "MM")
+        active.rom = "mm_109c"
+        _attach_rom(active, make_cabinet(), "mm_109c", "")
+        assert active.parent_roms == ["mm_10"], active.parent_roms
+        parent_notes = [item.note for item in active.transfers if item.kind == "rom-parent"]
+        assert parent_notes == [
+            "split-set parent (zip under 2 MB and parent more than twice as large)"
+        ], parent_notes
+        disabled = TablePlan(
+            stem="Medieval Madness", vpx=root / "MM.vpx", dest_dir=root / "out" / "MM2"
+        )
+        disabled.rom = "mm_109c"
+        _attach_rom(disabled, make_cabinet(split_parents=False), "mm_109c", "")
+        assert disabled.parent_roms == []
+        assert any(item.kind == "rom" for item in disabled.transfers)
+
+        # Aliased ROM NVRAM seeding & aliased colorization file renaming & .pac warning
+        nv_file = root / "afm_113.nv"
+        nv_file.write_bytes(b"nv")
+        ac_dir = root / "altcolor" / "afm_113"
+        ac_dir.mkdir(parents=True)
+        (ac_dir / "afm_113.cRZ").write_bytes(b"serum")
+        pac_dir = root / "altcolor" / "gw_l5"
+        pac_dir.mkdir(parents=True)
+        (pac_dir / "pin2dmd.pac").write_bytes(b"pac")
+        alias_plan = TablePlan(stem="AFM BW", vpx=root / "AFM.vpx", dest_dir=root / "out" / "AFM")
+        alias_plan.rom = "afm_113bw"
+        cab_alias = make_cabinet(
+            aliases={"afm_113bw": "afm_113"},
+            nvram={"afm_113": nv_file},
+            altcolor={"afm_113": ac_dir, "gw_l5": pac_dir},
+        )
+        _attach_rom(alias_plan, cab_alias, "afm_113bw", "")
+        _plan_color_and_sound(alias_plan, cab_alias)
+        alias_dests = [t.dest.relative_to(alias_plan.dest_dir).as_posix() for t in alias_plan.transfers]
+        assert "pinmame/nvram/afm_113bw.nv" in alias_dests, alias_dests
+        assert "serum/afm_113bw/afm_113bw.cRZ" in alias_dests, alias_dests
+        pac_plan = TablePlan(stem="GW", vpx=root / "GW.vpx", dest_dir=root / "out" / "GW")
+        pac_plan.rom = "gw_l5"
+        _plan_color_and_sound(pac_plan, cab_alias)
+        assert any(".pac" in w for w in pac_plan.warnings), pac_plan.warnings
+
+        # Pure-Python OLE compound file round-trip (mini-stream + regular-sector stream) & VPReg split
+        if olefile is None:
+            raise SystemExit("olefile is required for --self-test")
+        vpreg_data = build_compound_file(
+            {
+                "MyTable": {"HighScore1": b"123456", "BigBlob": b"X" * 5000},
+                "OtherTable": {"Credits": b"\x01\x00"},
+            }
+        )
+        shared = root / "User" / "VPReg.stg"
+        shared.parent.mkdir()
+        shared.write_bytes(vpreg_data)
+        parsed_storages = read_vpreg_storages(shared)
+        assert "mytable" in parsed_storages and "othertable" in parsed_storages
+        assert parsed_storages["mytable"][1]["HighScore1"] == b"123456"
+        assert parsed_storages["mytable"][1]["BigBlob"] == b"X" * 5000
+
+        split_plan = TablePlan(stem="T", vpx=root / "T.vpx", dest_dir=root / "out" / "TSplit")
+        _plan_vpreg(
+            split_plan,
+            make_cabinet(user_files={"vpreg.stg": shared}, vpreg_storages=parsed_storages),
+            ScriptInfo(uses_vpreg=True, vpreg_keys=["MyTable"]),
+        )
+        assert split_plan.transfers[0].action == "CREATE"
+        assert split_plan.transfers[0].payload is not None
+        assert split_plan.warnings == []
+        split_out = root / "split_out.stg"
+        split_out.write_bytes(split_plan.transfers[0].payload)
+        split_back = read_vpreg_storages(split_out)
+        assert set(split_back.keys()) == {"mytable"}, split_back.keys()
+        assert split_back["mytable"][1]["HighScore1"] == b"123456"
+        assert split_back["mytable"][1]["BigBlob"] == b"X" * 5000
+
+        saving = ScriptInfo(uses_vpreg=True)
+        copied = TablePlan(stem="T", vpx=root / "T.vpx", dest_dir=root / "out" / "T")
+        _plan_vpreg(copied, make_cabinet(user_files={"vpreg.stg": shared}), saving)
+        assert copied.transfers[0].source == shared and copied.transfers[0].action == "COPY"
+        assert "every table" in copied.warnings[0]
+        emptied = TablePlan(stem="T", vpx=root / "T.vpx", dest_dir=root / "out" / "T2")
+        _plan_vpreg(
+            emptied, make_cabinet(user_files={"vpreg.stg": shared}, empty_vpreg=True), saving
+        )
+        assert emptied.transfers[0].action == "CREATE" and emptied.transfers[0].source is None
+        assert "created empty" in emptied.warnings[0]
+        quiet = TablePlan(stem="T", vpx=root / "T.vpx", dest_dir=root / "out" / "T3")
+        _plan_vpreg(quiet, make_cabinet(user_files={"vpreg.stg": shared}), ScriptInfo())
+        assert quiet.transfers[0].action == "CREATE" and quiet.warnings == []
+        only = TablePlan(stem="Only", vpx=root / "Only.vpx", dest_dir=root / "out" / "Only")
+        only_vpx = root / "Only.vpx"
+        only_vpx.write_bytes(b"vpx")
+        _add(only, "COPY", only_vpx, only.dest_dir / only_vpx.name, "vpx")
+        _add(only, "COPY", shared, only.dest_dir / "user" / "VPReg.stg", "vpreg", "shared registry")
+        apply_share_policy([only], move=True)
+        kept = {item.kind: item.action for item in only.transfers}
+        assert kept["vpx"] == "MOVE" and kept["vpreg"] == "COPY", kept
+
+        # Hardlink mode links immutable assets and copies mutable state; scan error downgrades --move.
+        apply_share_policy([only], move=False, hardlink=True)
+        linked = {item.kind: item.action for item in only.transfers}
+        assert linked["vpx"] == "LINK" and linked["vpreg"] == "COPY", linked
+        failed_plan = TablePlan(stem="Bad", vpx=root / "Bad.vpx", dest_dir=root / "out" / "Bad", error="boom")
+        downgraded = apply_share_policy([only, failed_plan], move=True)
+        assert downgraded is True
+        assert all(t.action == "COPY" for t in only.transfers)
+
+        media_root = root / "POPMedia" / "Visual Pinball X"
+        (media_root / "Menu").mkdir(parents=True)
+        (media_root / "Menu" / "Attack.mp4").write_bytes(b"m")
+        (media_root / "System").mkdir()
+        (media_root / "Topper").mkdir()
+        (media_root / "Topper" / "Attack.mp4").write_bytes(b"t")
+        (media_root / "Backglass").mkdir()
+        (media_root / "Backglass" / "Attack.mp4").write_bytes(b"b")
+        (media_root / "Backglass" / "Attack(1).mp4").write_bytes(b"b2")
+        indexed, labels = index_media(media_root, DirCache(), skip_menu=False)
+        assert "system" not in indexed and "menu" in indexed
+        assert labels["topper"] == "Topper" and labels["backglass"] == "Backglass" and labels["menu"] == "Menu"
+        indexed_skip, _ = index_media(media_root, DirCache(), skip_menu=True)
+        assert "menu" not in indexed_skip
+        media_plan = TablePlan(stem="Attack v2", vpx=root / "Attack v2.vpx", dest_dir=root / "out" / "Attack v2")
+        _plan_media(
+            media_plan,
+            make_cabinet(media=indexed, media_labels=labels),
+            PopperRecord(game_name="Attack"),
+        )
+        copied_names = [item.dest.name for item in media_plan.transfers]
+        assert "(Topper) Attack v2.mp4" in copied_names, copied_names
+        assert "(Backglass) Attack v2.mp4" in copied_names, copied_names
+        assert "(Backglass) Attack v2(1).mp4" in copied_names, copied_names
+        assert "(Menu) Attack v2.mp4" in copied_names, copied_names
+        assert "Popper Playfield" in media_plan.missing and "Popper Wheel" in media_plan.missing
+
+        # Music subfolder preservation & dynamic music folder/prefix discovery
+        music_root = root / "Music"
+        (music_root / "Blood Machines OST").mkdir(parents=True)
+        (music_root / "Blood Machines OST" / "01 Intro.mp3").write_bytes(b"mp3")
+        (music_root / "TNA").mkdir()
+        (music_root / "TNA" / "TNA1.mp3").write_bytes(b"tna1")
+        (music_root / "gotham1.mp3").write_bytes(b"g1")
+        bm_plan = TablePlan(stem="BM", vpx=root / "BM.vpx", dest_dir=root / "out" / "BM")
+        bm_cab = make_cabinet(
+            music=music_root,
+            music_by_name={"01 intro.mp3": [music_root / "Blood Machines OST" / "01 Intro.mp3"]},
+        )
+        _plan_music(bm_plan, bm_cab, "01 Intro.mp3")
+        assert bm_plan.transfers[0].dest == bm_plan.dest_dir / "music" / "Blood Machines OST" / "01 Intro.mp3"
+        dyn_info = ScriptInfo(music_folders=["TNA"], music_prefixes=["gotham"])
+        dyn_plan = TablePlan(stem="Dyn", vpx=root / "Dyn.vpx", dest_dir=root / "out" / "Dyn")
+        assert _plan_dynamic_music(dyn_plan, bm_cab, dyn_info) == 2
+        dyn_dests = {t.dest.relative_to(dyn_plan.dest_dir).as_posix() for t in dyn_plan.transfers}
+        assert dyn_dests == {"music/TNA/TNA1.mp3", "music/gotham1.mp3"}, dyn_dests
+
+        document = root / "VPReg.stg"
+        document.write_bytes(empty_compound_file())
+        compound = olefile.OleFileIO(str(document))
+        try:
+            assert compound.listdir() == []
+        finally:
+            compound.close()
+    defaults = argparse.Namespace(
+        source_vpx=DEFAULT_SOURCE_VPX,
+        source_tables=None,
+        source_music=None,
+        source_user=None,
+        source_scripts=None,
+        source_pov=None,
+        source_vpinmame=DEFAULT_SOURCE_VPINMAME,
+        source_roms=None,
+        source_nvram=None,
+        source_cfg=None,
+        source_altsound=None,
+        source_altcolor=None,
+        source_vpmalias=None,
+        source_vpmalias_sharkus=None,
+        source_popper_media=DEFAULT_POPPER_MEDIA,
+        source_pupvideos=DEFAULT_PUPVIDEOS,
+        source_popper_db=DEFAULT_POPPER_DB,
+        dest_tables=DEFAULT_DEST_TABLES,
+        report=None,
+    )
+    cabinet_defaults = resolve_layout(defaults)
+    assert cabinet_defaults.tables == Path(DEFAULT_SOURCE_TABLES)
+    assert cabinet_defaults.roms == Path(DEFAULT_SOURCE_ROMS)
+    assert cabinet_defaults.alias_file == Path(DEFAULT_SOURCE_VPMALIAS)
+    assert cabinet_defaults.sharkus_file == Path(DEFAULT_SOURCE_VPMALIAS_SHARKUS)
+    assert cabinet_defaults.report == Path(DEFAULT_DEST_TABLES).parent / "migration_report.csv"
+    moved = Path(temp) / "Visual Pinball"
+    defaults.source_vpx = str(moved)
+    defaults.source_vpinmame = str(moved / "VPinMAME")
+    defaults._layout = None
+    followed = resolve_layout(defaults)
+    assert followed.tables == moved / "Tables"
+    assert followed.music == moved / "Music"
+    assert followed.pov_dir == moved / "POV"
+    assert followed.roms == moved / "VPinMAME" / "roms"
+    assert followed.alias_file == moved / "VPinMAME" / "VPMAlias.txt"
+    defaults.source_tables = str(moved / "CustomTables")
+    defaults.source_roms = str(moved / "CustomRoms")
+    explicit = resolve_layout(defaults)
+    assert explicit.tables == moved / "CustomTables"
+    assert explicit.music == moved / "Music"
+    assert explicit.roms == moved / "CustomRoms"
+
+    assert parked_suffix(None) == ".BG"
+    assert parked_suffix(" BG ") == ".BG"
+    assert parked_suffix(".directb2s") == ".directb2s"
+    skipped_names = ignore_keys(
+        "Nudge Test and Calibration.vpx\r\nJP's VPX7 Elasticity_Test.vpx\r\n"
+    )
+    assert ignored_table(Path("Nudge Test and Calibration.vpx"), skipped_names)
+    assert ignored_table(Path("JP's VPX7 Elasticity_Test.vpx"), skipped_names)
+    assert not ignored_table(Path("JP's VPX7 Rev2 Elasticity_Test.vpx"), skipped_names)
+    assert not ignored_table(Path("Screen Size Calibration.vpx"), skipped_names)
+
+    def blank_args(**overrides: object) -> argparse.Namespace:
+        values: dict[str, object] = {
+            name: None
+            for name in (
+                "source_vpx",
+                "source_tables",
+                "source_music",
+                "source_user",
+                "source_scripts",
+                "source_pov",
+                "source_vpinmame",
+                "source_roms",
+                "source_nvram",
+                "source_cfg",
+                "source_altsound",
+                "source_altcolor",
+                "source_vpmalias",
+                "source_vpmalias_sharkus",
+                "source_popper_media",
+                "source_pupvideos",
+                "source_popper_db",
+            )
+        }
+        values["dest_tables"] = DEFAULT_DEST_TABLES
+        values["report"] = None
+        values.update(overrides)
+        return argparse.Namespace(**values)
+
+    bare = resolve_layout(blank_args())
+    assert bare.vpx_root == Path(DEFAULT_SOURCE_VPX)
+    assert bare.tables == Path(DEFAULT_SOURCE_TABLES)
+    assert bare.vpinmame == Path(DEFAULT_SOURCE_VPINMAME)
+    assert bare.roms == Path(DEFAULT_SOURCE_ROMS)
+    assert bare.media_root == Path(DEFAULT_POPPER_MEDIA)
+    assert bare.pup_root == Path(DEFAULT_PUPVIDEOS)
+    assert bare.skip_stems == set()
+    if Path(DEFAULT_POPPER_DB).is_file():
+        assert bare.popper_db == Path(DEFAULT_POPPER_DB)
+    else:
+        assert bare.popper_db is None
+
+    with tempfile.TemporaryDirectory() as cabinet_root:
+        cabinet_path = Path(cabinet_root)
+        launch = cabinet_path / "Visual Pinball"
+        games = launch / "Tables"
+        rom_dir = launch / "VPinMAME" / "zipfiles"
+        media = cabinet_path / "PinUPSystem" / "POPMedia" / "Visual Pinball X"
+        pup = cabinet_path / "PinUPSystem" / "PUPVideos"
+        for path in (games, rom_dir, media, pup, launch / "Music"):
+            path.mkdir(parents=True)
+        other = cabinet_path / "other" / "Visual Pinball"
+        (other / "Tables").mkdir(parents=True)
+        database = cabinet_path / "PUPDatabase.db"
+        connection = sqlite3.connect(str(database))
+        connection.execute(
+            """
+            CREATE TABLE Emulators (
+                EMUID INTEGER PRIMARY KEY,
+                EmuName TEXT,
+                EmuLaunchDir TEXT,
+                DirGames TEXT,
+                DirRoms TEXT,
+                DirMedia TEXT,
+                IgnoreFileScan TEXT
+            )
+            """
+        )
+        connection.execute(
+            "INSERT INTO Emulators VALUES (1, ?, ?, ?, ?, ?, ?)",
+            (
+                "Visual Pinball X",
+                str(launch),
+                str(games),
+                str(rom_dir),
+                str(media),
+                "Nudge Test and Calibration.vpx\r\nJP's VPX7 Elasticity_Test.vpx\r\n",
+            ),
+        )
+        connection.execute(
+            "INSERT INTO Emulators VALUES (9, ?, ?, ?, ?, ?, ?)",
+            (
+                "Visual Pinball X 10.9",
+                str(other),
+                str(other / "Tables"),
+                "",
+                str(media),
+                "Screen Size Calibration.vpx",
+            ),
+        )
+        connection.commit()
+        connection.close()
+        found = resolve_layout(blank_args(source_popper_db=str(database)))
+        assert found.vpx_root == launch
+        assert found.tables == games
+        assert found.music == launch / "Music"
+        assert found.user_dir == launch / "User"
+        assert found.vpinmame == rom_dir.parent
+        assert found.roms == rom_dir
+        assert found.nvram == rom_dir.parent / "nvram"
+        assert found.media_root == media
+        assert found.pup_root == pup
+        assert ignored_table(Path("Nudge Test and Calibration.vpx"), found.skip_stems)
+        assert not ignored_table(Path("Screen Size Calibration.vpx"), found.skip_stems)
+        backup = cabinet_path / "backup" / "Visual Pinball"
+        (backup / "Tables").mkdir(parents=True)
+        forced = resolve_layout(
+            blank_args(source_popper_db=str(database), source_vpx=str(backup))
+        )
+        assert forced.tables == backup / "Tables"
+        assert forced.music == backup / "Music"
+        assert forced.vpinmame == backup / "VPinMAME"
+        assert forced.roms == backup / "VPinMAME" / "roms"
+        assert forced.media_root == media
+        assert forced.pup_root == pup
+    print("self-test passed")
+    return 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.self_test:
+        return run_self_test()
+    return run(args)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        eprint("interrupted")
+        sys.exit(130)
+    except BrokenPipeError:
+        sys.exit(0)
