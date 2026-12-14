@@ -154,6 +154,40 @@ python migrate_vpx109.py --execute --move      # Move single-table files; always
 
 ---
 
+## Migrating Offline from a Backup Drive
+
+Yes — you can stage the entire VPX 10.9 `Tables` folder offline from a full cabinet backup (even on a Mac or Linux laptop) and copy the finished folder onto your pinball cabinet later. Everything the script generates (`.info`, `pinmame/alias.txt`, split `user/VPReg.stg`, `medias/`, etc.) is completely self-contained and uses no hardcoded absolute paths.
+
+1. **Scan the backup root** (a copy of your cabinet's `C:\` containing `Visual Pinball` and `PinUPSystem`, or a Baller Installer `vPinball` folder). Windows paths inside `PUPDatabase.db` are automatically remapped under `--scan-root`:
+
+   ```bash
+   python3 migrate_vpx109.py --init \
+     --scan-root "/Volumes/Backup Plus/Pinball Backup" \
+     --dest-tables "/Volumes/Backup Plus/VisualPinball109/Tables"
+   ```
+
+   *(On Windows, use the backup drive path, e.g. `--scan-root "E:\Pinball Backup" --dest-tables "E:\VisualPinball109\Tables"`.)*
+
+2. **Preview and inspect the report** (leaves the backup untouched):
+
+   ```bash
+   python3 migrate_vpx109.py --dry-run
+   # Or test one table first:
+   python3 migrate_vpx109.py --dry-run --only "Attack from Mars (Bally 1995)"
+   ```
+
+   Open the generated `migration_report.html` next to your destination `Tables` folder to review any warnings or missing items.
+
+3. **Build the 10.9 folder on the backup/staging drive** using standard copy mode (`--execute`, not `--move` or `--hardlink`, so your backup stays intact and portable across drives):
+
+   ```bash
+   python3 migrate_vpx109.py --execute
+   ```
+
+4. **Copy to your pinball cabinet:** Copy the finished `VisualPinball109\Tables` folder onto your cabinet PC (e.g., `C:\VisualPinball109\Tables`), install VPX 10.9 x64, and point VPX 10.9 and PinUP Popper at that `Tables` folder. *(If staging on macOS, you can optionally remove Finder `.DS_Store` files before copying: `find /path/to/VisualPinball109/Tables -name .DS_Store -delete`.)*
+
+---
+
 ## Common Options
 
 | Flag | Description |
