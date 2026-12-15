@@ -277,6 +277,7 @@ class Transfer:
     shared: bool = False
     payload: bytes | None = None
     status: str = ""
+    size_bytes: int = 0
 
 
 @dataclass
@@ -300,6 +301,32 @@ class TablePlan:
     selected: bool = True
     error: str = ""
     used_popper: bool = False
+    size_bytes: int = 0
+    new_disk_bytes: int = 0
+
+
+@dataclass
+class SizeEstimate:
+    """Mode-aware migration disk space estimates across all selected tables."""
+
+    total_bytes: int = 0
+    copy_bytes: int = 0
+    move_bytes: int = 0
+    link_bytes: int = 0
+    create_bytes: int = 0
+    mode_label: str = "copy"
+
+    @property
+    def estimated_new_same_drive(self) -> int:
+        """Extra disk space required when destination is on the same drive as source."""
+
+        return self.copy_bytes + self.create_bytes
+
+    @property
+    def estimated_new_cross_drive(self) -> int:
+        """Destination disk space required when migrating to a different drive/volume."""
+
+        return self.total_bytes
 
 
 def eprint(message: str) -> None:
@@ -4126,6 +4153,65 @@ def transfer_mode(plan: TablePlan) -> str:
     return "COPY"
 
 
+def _transfer_create_size(transfer: Transfer) -> int:
+    if transfer.kind == "vpreg":
+        if transfer.payload is not None:
+            return len(transfer.payload)
+        return len(empty_compound_file())
+    if transfer.kind == "info":
+        return len(transfer.note.encode("utf-8"))
+    if transfer.kind == "alias":
+        return len(transfer.note.encode("ascii", errors="replace"))
+    return 0
+
+
+def compute_size_estimates(
+    plans: Sequence[TablePlan], move: bool = False, hardlink: bool = False
+) -> SizeEstimate:
+    """Populate per-transfer and per-table byte sizes and compute mode-aware totals.
+
+    Caches ``path_size`` per unique source path so shared directories (such as
+    large PuP-Packs) are only walked once. Must run before ``execute_transfer``
+    so moved files are measured accurately.
+    """
+
+    mode_label = "hardlink" if hardlink else ("move" if move else "copy")
+    estimate = SizeEstimate(mode_label=mode_label)
+    size_cache: dict[str, int] = {}
+
+    for plan in plans:
+        if not plan.selected:
+            continue
+        table_total = 0
+        table_new = 0
+        for transfer in plan.transfers:
+            if transfer.source is None:
+                size = _transfer_create_size(transfer)
+            else:
+                skey = source_key(transfer.source)
+                cached = size_cache.get(skey)
+                if cached is None:
+                    cached = path_size(transfer.source)
+                    size_cache[skey] = cached
+                size = cached
+            transfer.size_bytes = size
+            table_total += size
+            estimate.total_bytes += size
+            if transfer.action == "COPY":
+                estimate.copy_bytes += size
+                table_new += size
+            elif transfer.action == "MOVE":
+                estimate.move_bytes += size
+            elif transfer.action == "LINK":
+                estimate.link_bytes += size
+            elif transfer.action == "CREATE":
+                estimate.create_bytes += size
+                table_new += size
+        plan.size_bytes = table_total
+        plan.new_disk_bytes = table_new
+    return estimate
+
+
 def write_report(plans: Sequence[TablePlan], report: Path, dry_run: bool) -> None:
     report.parent.mkdir(parents=True, exist_ok=True)
     with report.open("w", newline="", encoding="utf-8-sig") as handle:
@@ -4135,6 +4221,9 @@ def write_report(plans: Sequence[TablePlan], report: Path, dry_run: bool) -> Non
                 "table",
                 "mode",
                 "transfer_mode",
+                "size",
+                "size_bytes",
+                "estimated_new_disk_bytes",
                 "detected_rom",
                 "rom_source",
                 "resolved_base_rom",
@@ -4164,6 +4253,9 @@ def write_report(plans: Sequence[TablePlan], report: Path, dry_run: bool) -> Non
                     "table": plan.stem,
                     "mode": "DRY-RUN" if dry_run or not plan.selected else "EXECUTE",
                     "transfer_mode": transfer_mode(plan),
+                    "size": format_bytes(plan.size_bytes),
+                    "size_bytes": plan.size_bytes,
+                    "estimated_new_disk_bytes": plan.new_disk_bytes,
                     "detected_rom": plan.rom or "",
                     "rom_source": plan.rom_source,
                     "resolved_base_rom": plan.base_rom or "",
@@ -4182,10 +4274,14 @@ def write_html_report(
     plans: Sequence[TablePlan],
     html_path: Path,
     dry_run: bool,
-    bytes_planned: int,
+    size_estimate: SizeEstimate | int,
 ) -> None:
-    """Write a self-contained, offline HTML report with search and category filters."""
+    """Write a self-contained, offline HTML report with search, sorting, and category filters."""
 
+    if isinstance(size_estimate, int):
+        size_estimate = SizeEstimate(
+            total_bytes=size_estimate, copy_bytes=size_estimate, mode_label="copy"
+        )
     html_path.parent.mkdir(parents=True, exist_ok=True)
     esc = html.escape
     total_tables = len(plans)
@@ -4201,6 +4297,18 @@ def write_html_report(
         1 for p in plans if p.error or any(t.status == "error" for t in p.transfers)
     )
     mode_label = "DRY-RUN" if dry_run else "EXECUTE"
+    xfer_mode_label = size_estimate.mode_label.upper()
+    same_drive_est = size_estimate.estimated_new_same_drive
+    cross_drive_est = size_estimate.estimated_new_cross_drive
+    if size_estimate.mode_label == "copy":
+        space_sub = f"Mode: {xfer_mode_label} &middot; Estimated disk space: {esc(format_bytes(same_drive_est))}"
+        est_card_lbl = f"Est. Disk Space ({xfer_mode_label})"
+    else:
+        space_sub = (
+            f"Mode: {xfer_mode_label} &middot; Total footprint: {esc(format_bytes(cross_drive_est))} "
+            f"&middot; Est. new space (same drive): {esc(format_bytes(same_drive_est))}"
+        )
+        est_card_lbl = f"Est. New Space ({xfer_mode_label}, same drive)"
 
     rows_html: list[str] = []
     for plan in plans:
@@ -4262,14 +4370,19 @@ def write_html_report(
             elif tr.note and tr.kind != "alias":
                 note = f" ({tr.note})"
             status_tag = f" [{tr.status}]" if tr.status else ""
+            size_tag = f" <span class='muted'>({esc(format_bytes(tr.size_bytes))})</span>" if tr.size_bytes else ""
             transfer_lines.append(
                 f"<li><span class='act act-{esc(tr.action.lower())}'>{esc(tr.action)}</span> "
-                f"<code>{esc(rel)}</code>{esc(note)}{esc(status_tag)}</li>"
+                f"<code>{esc(rel)}</code>{esc(note)}{size_tag}{esc(status_tag)}</li>"
             )
         details_html = (
             f"<details><summary>{len(plan.transfers)} items</summary>"
             f"<ul class='xfer-list'>{''.join(transfer_lines)}</ul></details>"
         )
+
+        size_cell = f"<strong>{esc(format_bytes(plan.size_bytes))}</strong>"
+        if size_estimate.mode_label != "copy":
+            size_cell += f"<div class='sub'>new: {esc(format_bytes(plan.new_disk_bytes))}</div>"
 
         search_blob = " ".join(
             [
@@ -4289,8 +4402,10 @@ def write_html_report(
         warn_cell = warn_html or '<span class="muted">-</span>'
         miss_cell = miss_html or '<span class="muted">-</span>'
         rows_html.append(
-            f"<tr data-tags='{esc(' '.join(tags))}' data-search='{esc(search_blob)}'>"
+            f"<tr data-tags='{esc(' '.join(tags))}' data-search='{esc(search_blob)}' "
+            f"data-name='{esc(plan.stem.casefold())}' data-size='{plan.size_bytes}'>"
             f"<td><strong>{esc(plan.stem)}</strong>{details_html}</td>"
+            f"<td class='size-col'>{size_cell}</td>"
             f"<td>{''.join(rom_bits)}</td>"
             f"<td>{pup_cell}</td>"
             f"<td><span class='badge b-{vpreg_badge}'>{vpreg_badge}</span></td>"
@@ -4322,6 +4437,9 @@ def write_html_report(
   table {{ width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--border); border-radius:8px; overflow:hidden; }}
   th, td {{ text-align:left; vertical-align:top; padding:9px 10px; border-bottom:1px solid var(--border); }}
   th {{ background:#121822; font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); position:sticky; top:0; }}
+  th.sortable {{ cursor:pointer; user-select:none; }}
+  th.sortable:hover {{ color:var(--text); }}
+  .size-col {{ white-space:nowrap; }}
   tr.hidden {{ display:none; }}
   code {{ background:#0c1016; padding:1px 5px; border-radius:4px; font-size:12px; }}
   .muted {{ color:var(--muted); }}
@@ -4346,9 +4464,11 @@ def write_html_report(
 </head>
 <body>
 <h1>VPX 10.9 Migration Report <span class="badge b-split">{esc(mode_label)}</span></h1>
-<div class="subtitle">Showing <span id="visible-count">{total_tables}</span> of {total_tables} tables &middot; Payload: {esc(format_bytes(bytes_planned))}</div>
+<div class="subtitle">Showing <span id="visible-count">{total_tables}</span> of {total_tables} tables (<span id="visible-size">{esc(format_bytes(cross_drive_est))}</span>) &middot; {space_sub}</div>
 <div class="cards">
   <div class="card"><div class="num">{total_tables}</div><div class="lbl">Tables</div></div>
+  <div class="card"><div class="num">{esc(format_bytes(cross_drive_est))}</div><div class="lbl">Total Footprint</div></div>
+  <div class="card"><div class="num">{esc(format_bytes(same_drive_est))}</div><div class="lbl">{esc(est_card_lbl)}</div></div>
   <div class="card"><div class="num">{split_vpreg_tables}</div><div class="lbl">VPReg.stg Split</div></div>
   <div class="card"><div class="num">{warn_tables}</div><div class="lbl">With Warnings</div></div>
   <div class="card"><div class="num">{missing_rom_tables}</div><div class="lbl">Missing ROM</div></div>
@@ -4370,7 +4490,15 @@ def write_html_report(
 </div>
 <table>
   <thead>
-    <tr><th>Table</th><th>ROMs</th><th>PuP-Pack</th><th>VPReg</th><th>Warnings</th><th>Missing</th></tr>
+    <tr>
+      <th class="sortable" data-sort="name">Table &#x21D5;</th>
+      <th class="sortable" data-sort="size">Size &#x21D5;</th>
+      <th>ROMs</th>
+      <th>PuP-Pack</th>
+      <th>VPReg</th>
+      <th>Warnings</th>
+      <th>Missing</th>
+    </tr>
   </thead>
   <tbody id="rows">
     {''.join(rows_html)}
@@ -4380,22 +4508,54 @@ def write_html_report(
 (() => {{
   const q = document.getElementById('q');
   const pills = Array.from(document.querySelectorAll('.pill'));
-  const rows = Array.from(document.querySelectorAll('#rows tr'));
+  const tbody = document.getElementById('rows');
+  let rows = Array.from(tbody.querySelectorAll('tr'));
   const vis = document.getElementById('visible-count');
+  const visSize = document.getElementById('visible-size');
   let active = 'all';
+  let sortKey = 'name';
+  let sortAsc = true;
+  function fmtBytes(n) {{
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let v = n;
+    for (const u of units) {{
+      if (v < 1024 || u === 'TB') return u === 'B' ? `${{Math.round(v)}} B` : `${{v.toFixed(1)}} ${{u}}`;
+      v /= 1024;
+    }}
+    return `${{n}} B`;
+  }}
   function apply() {{
     const needle = q.value.trim().toLowerCase();
     let shown = 0;
+    let totalBytes = 0;
     for (const row of rows) {{
       const tags = (row.dataset.tags || '').split(' ');
       const matchTag = active === 'all' || tags.includes(active);
       const matchText = !needle || (row.dataset.search || '').includes(needle);
       const ok = matchTag && matchText;
       row.classList.toggle('hidden', !ok);
-      if (ok) shown++;
+      if (ok) {{
+        shown++;
+        totalBytes += Number(row.dataset.size || 0);
+      }}
     }}
     vis.textContent = shown;
+    visSize.textContent = fmtBytes(totalBytes);
   }}
+  document.querySelectorAll('th.sortable').forEach(th => th.addEventListener('click', () => {{
+    const key = th.dataset.sort;
+    if (sortKey === key) sortAsc = !sortAsc;
+    else {{ sortKey = key; sortAsc = key === 'name'; }}
+    rows.sort((a, b) => {{
+      if (sortKey === 'size') {{
+        const diff = Number(a.dataset.size || 0) - Number(b.dataset.size || 0);
+        return sortAsc ? diff : -diff;
+      }}
+      const cmp = (a.dataset.name || '').localeCompare(b.dataset.name || '');
+      return sortAsc ? cmp : -cmp;
+    }});
+    rows.forEach(r => tbody.appendChild(r));
+  }}));
   q.addEventListener('input', apply);
   pills.forEach(p => p.addEventListener('click', () => {{
     pills.forEach(x => x.classList.remove('active'));
@@ -4413,7 +4573,13 @@ def write_html_report(
 
 def print_plan(plan: TablePlan, dry_run: bool) -> None:
     prefix = "DRY-RUN " if dry_run else ""
-    print(f"\n{plan.stem}")
+    if plan.size_bytes and plan.new_disk_bytes != plan.size_bytes:
+        size_note = f"  [{format_bytes(plan.size_bytes)} total, {format_bytes(plan.new_disk_bytes)} new on same drive]"
+    elif plan.size_bytes:
+        size_note = f"  [{format_bytes(plan.size_bytes)}]"
+    else:
+        size_note = ""
+    print(f"\n{plan.stem}{size_note}")
     rom = plan.rom or "(none)"
     base = plan.base_rom or "(none)"
     print(f"  ROM {rom} -> {base}  source={plan.rom_source or 'n/a'}")
@@ -4425,10 +4591,11 @@ def print_plan(plan: TablePlan, dry_run: bool) -> None:
         print(f"  PuP pack: {plan.pup_pack}")
     for transfer in plan.transfers:
         relative = transfer.dest.relative_to(plan.dest_dir).as_posix()
+        sz = f" ({format_bytes(transfer.size_bytes)})" if transfer.size_bytes else ""
         if transfer.source is None:
-            print(f"  {prefix}{transfer.action:6} {relative}")
+            print(f"  {prefix}{transfer.action:6} {relative}{sz}")
         else:
-            print(f"  {prefix}{transfer.action:6} {transfer.source} -> {relative}")
+            print(f"  {prefix}{transfer.action:6} {transfer.source} -> {relative}{sz}")
     for warning in plan.warnings:
         print(f"  warning: {warning}")
     for missing in plan.missing:
@@ -4438,31 +4605,24 @@ def print_plan(plan: TablePlan, dry_run: bool) -> None:
 
 
 def planned_payload_bytes(plans: Sequence[TablePlan]) -> int:
-    """Measure payload bytes before transfers execute (so moved files are counted)."""
+    """Measure total payload bytes across selected plans."""
 
-    total = 0
-    for plan in plans:
-        if not plan.selected:
-            continue
-        for transfer in plan.transfers:
-            if transfer.source is not None:
-                total += path_size(transfer.source)
-    return total
+    return compute_size_estimates(plans).total_bytes
 
 
 def print_summary(
     plans: Sequence[TablePlan],
     dry_run: bool,
     report: Path,
-    bytes_planned: int | None = None,
+    size_estimate: SizeEstimate | None = None,
     html_report: Path | None = None,
 ) -> None:
     selected = [plan for plan in plans if plan.selected]
     missing = sum(len(plan.missing) for plan in selected)
     warnings = sum(len(plan.warnings) for plan in selected)
     shared = sum(len(plan.shared_overrides) for plan in selected)
-    if bytes_planned is None:
-        bytes_planned = planned_payload_bytes(selected)
+    if size_estimate is None:
+        size_estimate = compute_size_estimates(selected)
     print("\nSummary")
     print(f"  tables selected: {len(selected)} of {len(plans)} scanned")
     if dry_run:
@@ -4489,7 +4649,31 @@ def print_summary(
             parts.append(f"hardlinked: {linked}")
         parts.extend([f"created: {created}", f"skipped: {skipped}", f"failed: {failed}"])
         print("  Completed " + "   ".join(parts))
-    print(f"  payload: {format_bytes(bytes_planned)} (shared files counted once per selected table)")
+    print(
+        f"  total table footprint: {format_bytes(size_estimate.total_bytes)} "
+        "(shared files counted once per selected table)"
+    )
+    if size_estimate.mode_label == "copy":
+        print(
+            f"  estimated new disk space (copy): {format_bytes(size_estimate.estimated_new_same_drive)}"
+        )
+    else:
+        breakdown: list[str] = []
+        if size_estimate.copy_bytes:
+            breakdown.append(f"COPY {format_bytes(size_estimate.copy_bytes)}")
+        if size_estimate.move_bytes:
+            breakdown.append(f"MOVE {format_bytes(size_estimate.move_bytes)}")
+        if size_estimate.link_bytes:
+            breakdown.append(f"LINK {format_bytes(size_estimate.link_bytes)}")
+        if size_estimate.create_bytes:
+            breakdown.append(f"CREATE {format_bytes(size_estimate.create_bytes)}")
+        print(
+            f"  estimated new disk space ({size_estimate.mode_label}): "
+            f"{format_bytes(size_estimate.estimated_new_same_drive)} on same drive / "
+            f"{format_bytes(size_estimate.estimated_new_cross_drive)} on different drive"
+        )
+        if breakdown:
+            print("  size breakdown: " + " | ".join(breakdown))
     print(f"  missing items: {missing}   warnings: {warnings}   shared-asset overrides: {shared}")
     print(f"  report (CSV):  {report}")
     if html_report is not None:
@@ -4852,7 +5036,9 @@ def run(args: argparse.Namespace) -> int:
     except SystemExit:
         raise
 
-    bytes_planned = planned_payload_bytes(plans)
+    size_estimate = compute_size_estimates(
+        plans, move=bool(args.move) and not downgraded, hardlink=bool(args.hardlink)
+    )
     failed_transfers = 0
     for plan in plans:
         if plan.selected:
@@ -4876,8 +5062,8 @@ def run(args: argparse.Namespace) -> int:
     html_report: Path | None = None
     if not getattr(args, "no_html", False):
         html_report = report.with_suffix(".html")
-        write_html_report(reported, html_report, dry_run or not args.execute, bytes_planned)
-    print_summary(plans, dry_run, report, bytes_planned=bytes_planned, html_report=html_report)
+        write_html_report(reported, html_report, dry_run or not args.execute, size_estimate)
+    print_summary(plans, dry_run, report, size_estimate=size_estimate, html_report=html_report)
     claimed = {
         source_key(transfer.source)
         for plan in plans
@@ -5245,6 +5431,17 @@ def run_self_test() -> int:
         apply_share_policy([only], move=False, hardlink=True)
         linked = {item.kind: item.action for item in only.transfers}
         assert linked["vpx"] == "LINK" and linked["vpreg"] == "COPY", linked
+        est_link = compute_size_estimates([only], hardlink=True)
+        assert est_link.link_bytes == 3 and est_link.copy_bytes == shared.stat().st_size
+        assert est_link.estimated_new_same_drive == shared.stat().st_size
+        assert est_link.estimated_new_cross_drive == 3 + shared.stat().st_size
+        assert only.size_bytes == 3 + shared.stat().st_size
+        assert only.new_disk_bytes == shared.stat().st_size
+
+        apply_share_policy([only], move=True, hardlink=False)
+        est_move = compute_size_estimates([only], move=True)
+        assert est_move.move_bytes == 3 and est_move.estimated_new_same_drive == shared.stat().st_size
+
         failed_plan = TablePlan(stem="Bad", vpx=root / "Bad.vpx", dest_dir=root / "out" / "Bad", error="boom")
         downgraded = apply_share_policy([only, failed_plan], move=True)
         assert downgraded is True
@@ -5576,10 +5773,21 @@ def run_self_test() -> int:
         sample_plan.transfers.append(
             Transfer("CREATE", None, sample_plan.dest_dir / "user" / "VPReg.stg", "vpreg", "split from VPReg.stg (che_cho)")
         )
-        write_html_report([sample_plan], html_out, dry_run=True, bytes_planned=4096)
+        sample_plan.size_bytes = 4096
+        sample_plan.new_disk_bytes = 1024
+        write_html_report(
+            [sample_plan],
+            html_out,
+            dry_run=True,
+            size_estimate=SizeEstimate(
+                total_bytes=4096, link_bytes=3072, create_bytes=1024, mode_label="hardlink"
+            ),
+        )
         rendered_html = html_out.read_text(encoding="utf-8")
         assert "Cheech &amp; Chong &lt;Test&gt;" in rendered_html
         assert 'data-tags=\'warnings missing-b2s pac split-vpreg\'' in rendered_html
+        assert 'data-size=\'4096\'' in rendered_html
+        assert "4.0 KB" in rendered_html and "1.0 KB" in rendered_html
     print("self-test passed")
     return 0
 
