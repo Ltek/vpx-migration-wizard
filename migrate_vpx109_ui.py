@@ -16,6 +16,7 @@ import importlib.util
 import json
 import os
 import secrets
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -28,10 +29,11 @@ import urllib.request
 import webbrowser
 from dataclasses import asdict
 from http import HTTPStatus
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import migrate_vpx109 as core
 
@@ -119,6 +121,183 @@ def _open_local_path(target: Path) -> bool:
         return True
     except Exception:
         return False
+
+
+def detect_lan_ips() -> list[str]:
+    """Return non-loopback IPv4 addresses for displaying LAN URLs in ``--lan`` mode."""
+
+    ips: list[str] = []
+    # Primary outbound interface via UDP routing-table lookup (sends zero packets)
+    for probe in (("10.255.255.255", 1), ("192.168.1.1", 80), ("8.8.8.8", 80)):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.settimeout(0.2)
+            sock.connect(probe)
+            ip = sock.getsockname()[0]
+            if ip and not ip.startswith("127.") and ip not in ips:
+                ips.append(ip)
+        except OSError:
+            pass
+        finally:
+            sock.close()
+    try:
+        for ip in socket.gethostbyname_ex(socket.gethostname())[2]:
+            if ip and not ip.startswith("127.") and ip not in ips:
+                ips.append(ip)
+    except OSError:
+        pass
+    return ips
+
+
+def _fs_quick_roots() -> list[dict[str, str]]:
+    """Quick-jump drive/root shortcuts for the built-in Cabinet Folder Browser."""
+
+    roots: list[dict[str, str]] = []
+    if sys.platform == "win32":
+        for letter in "CDEFGHIJKLMNOPQRSTUVWXYZ":
+            drive = f"{letter}:\\"
+            try:
+                if Path(drive).is_dir():
+                    roots.append({"label": drive, "path": drive})
+            except OSError:
+                continue
+    else:
+        roots.append({"label": "/", "path": "/"})
+        if sys.platform == "darwin" and Path("/Volumes").is_dir():
+            roots.append({"label": "/Volumes", "path": "/Volumes"})
+        home = Path.home()
+        if home.is_dir():
+            roots.append({"label": "Home", "path": str(home)})
+    return roots
+
+
+def list_cabinet_fs(raw_path: str = "", kind: str = "dir") -> dict[str, Any]:
+    """Browse drives, folders, and files on the cabinet host for the web folder modal."""
+
+    roots = _fs_quick_roots()
+    cleaned = (raw_path or "").strip()
+    note = ""
+
+    if not cleaned:
+        if sys.platform == "win32":
+            return {
+                "current": "",
+                "parent": "",
+                "roots": roots,
+                "entries": [
+                    {"name": r["label"], "path": r["path"], "is_dir": True, "size": ""}
+                    for r in roots
+                ],
+                "note": "Select a drive on the cabinet.",
+            }
+        target = Path("/Volumes") if (sys.platform == "darwin" and Path("/Volumes").is_dir()) else Path.home()
+    else:
+        target = Path(cleaned)
+        try:
+            if target.is_file():
+                target = target.parent
+            elif not target.exists():
+                orig = str(target)
+                probe = target
+                while probe != probe.parent and not probe.exists():
+                    probe = probe.parent
+                if probe.is_dir():
+                    target = probe
+                    note = f"Showing nearest existing folder for '{orig}'."
+                else:
+                    return {
+                        "current": "",
+                        "parent": "",
+                        "roots": roots,
+                        "entries": [
+                            {"name": r["label"], "path": r["path"], "is_dir": True, "size": ""}
+                            for r in roots
+                        ],
+                        "note": f"Path not found: {orig}",
+                    }
+        except OSError as exc:
+            return {
+                "current": "",
+                "parent": "",
+                "roots": roots,
+                "entries": [
+                    {"name": r["label"], "path": r["path"], "is_dir": True, "size": ""}
+                    for r in roots
+                ],
+                "note": str(exc),
+            }
+
+    try:
+        resolved = target.resolve()
+    except OSError:
+        resolved = target
+
+    parent_str = "" if resolved == resolved.parent else str(resolved.parent)
+    dirs: list[dict[str, Any]] = []
+    files: list[dict[str, Any]] = []
+    try:
+        for child in resolved.iterdir():
+            if child.name == ".DS_Store":
+                continue
+            try:
+                is_dir = child.is_dir()
+            except OSError:
+                continue
+            if is_dir:
+                dirs.append({"name": child.name, "path": str(child), "is_dir": True, "size": ""})
+            elif kind == "file":
+                try:
+                    sz = core.format_bytes(child.stat().st_size)
+                except OSError:
+                    sz = ""
+                files.append({"name": child.name, "path": str(child), "is_dir": False, "size": sz})
+    except OSError as exc:
+        note = f"Could not list folder: {exc}"
+
+    dirs.sort(key=lambda e: e["name"].casefold())
+    files.sort(key=lambda e: e["name"].casefold())
+    return {
+        "current": str(resolved),
+        "parent": parent_str,
+        "roots": roots,
+        "entries": dirs + files,
+        "note": note,
+    }
+
+
+def render_pin_login_html(error_msg: str = "") -> str:
+    """Dark-mode 6-digit PIN gate shown to remote LAN browsers before unlocking the UI."""
+
+    err_html = f'<div class="err">{html.escape(error_msg)}</div>' if error_msg else ""
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VPX 10.9 Migrator &mdash; Remote PIN</title>
+<style>
+  body {{ margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:20px; background:#0f131a; color:#e6edf3; font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }}
+  .box {{ background:#171d27; border:1px solid #283244; border-radius:12px; padding:24px; max-width:380px; width:100%; }}
+  h1 {{ margin:0 0 6px; font-size:19px; }}
+  .sub {{ color:#8b97a8; font-size:13px; margin-bottom:16px; }}
+  input {{ width:100%; box-sizing:border-box; background:#121720; color:#e6edf3; border:1px solid #283244; border-radius:8px; padding:11px 12px; font-size:20px; letter-spacing:.25em; text-align:center; margin-bottom:12px; }}
+  input:focus {{ outline:none; border-color:#58a6ff; }}
+  button {{ width:100%; background:#58a6ff; color:#0b1117; border:none; border-radius:8px; padding:10px 14px; font-size:14px; font-weight:600; cursor:pointer; }}
+  button:hover {{ background:#79b8ff; }}
+  .err {{ background:rgba(248,81,73,.14); border:1px solid rgba(248,81,73,.4); color:#ffa198; padding:8px 10px; border-radius:6px; font-size:13px; margin-bottom:12px; }}
+</style>
+</head>
+<body>
+<form class="box" method="post" action="/auth">
+  <h1>VPX 10.9 Cabinet Migrator</h1>
+  <div class="sub">Enter the 6-digit session PIN shown in the cabinet terminal to connect remotely.</div>
+  {err_html}
+  <input name="pin" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="000000" maxlength="16" autofocus required>
+  <button type="submit">Unlock Remote Session</button>
+</form>
+</body>
+</html>
+"""
 
 
 def _default_options() -> dict[str, Any]:
@@ -376,10 +555,23 @@ class MigratorAppState:
         config_path: Path | None = None,
         scan_root: Path | None = None,
         no_config: bool = False,
+        *,
+        lan_mode: bool = False,
+        access_pin: str | None = None,
+        require_pin_always: bool = False,
     ) -> None:
         self.lock = threading.Lock()
         self.csrf_token = secrets.token_urlsafe(24)
-        self.has_browse = _has_tkinter()
+        self.lan_mode = bool(lan_mode)
+        self.access_pin = (
+            access_pin.strip()
+            if (access_pin and access_pin.strip())
+            else (f"{secrets.randbelow(1_000_000):06d}" if self.lan_mode else "")
+        )
+        self.session_cookie_value = secrets.token_urlsafe(32)
+        self.require_pin_always = bool(require_pin_always)
+        self.lan_urls: list[str] = []
+        self.has_browse = True
         self.config_path = str(config_path or Path(core.DEFAULT_CONFIG_NAME))
         self.scan_root = str(scan_root) if scan_root else ""
         self.paths: dict[str, str] = {k: "" for k, _lbl, _kind in core.PATH_CONFIG_KEYS}
@@ -954,10 +1146,21 @@ class MigratorAppState:
         self.cancel_event.set()
 
 
-def render_spa_html(csrf_token: str) -> str:
+def render_spa_html(
+    csrf_token: str, *, lan_mode: bool = False, lan_urls: list[str] | None = None
+) -> str:
     """Return the self-contained dark-mode single-page web application HTML."""
 
     token_json = json.dumps(csrf_token)
+    mode_badge = (
+        '<span class="badge b-shared">LAN Remote Mode</span>'
+        if lan_mode
+        else '<span class="badge b-split">Local Web UI</span>'
+    )
+    lan_hint = ""
+    if lan_mode and lan_urls:
+        escaped_urls = ", ".join(f"<code>{html.escape(u)}</code>" for u in lan_urls)
+        lan_hint = f" &middot; Remote URL: {escaped_urls}"
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -1099,17 +1302,30 @@ def render_spa_html(csrf_token: str) -> str:
     background:var(--card); border:1px solid var(--border); border-radius:10px;
     max-width:520px; width:100%; padding:18px;
   }}
+  .modal-wide {{ max-width:680px; }}
   .modal h3 {{ margin:0 0 8px; font-size:16px; }}
   .modal-meta {{ background:var(--card2); border:1px solid var(--border); border-radius:8px; padding:10px 12px; font-size:13px; margin:12px 0; }}
   .modal-meta div {{ margin:4px 0; }}
   .modal-actions {{ display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }}
+  .fs-roots {{ display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }}
+  .fs-list {{
+    background:var(--card2); border:1px solid var(--border); border-radius:8px;
+    max-height:310px; overflow-y:auto; margin-top:8px;
+  }}
+  .fs-item {{
+    display:flex; justify-content:space-between; align-items:center; gap:10px;
+    padding:7px 10px; border-bottom:1px solid #1d2533; cursor:pointer; font-size:13px;
+  }}
+  .fs-item:last-child {{ border-bottom:none; }}
+  .fs-item:hover {{ background:#1b2331; }}
+  .fs-item.selected {{ background:rgba(88,166,255,.16); color:#9ecbff; }}
 </style>
 </head>
 <body>
 <div class="topbar">
   <div>
-    <h1>VPX 10.9 Cabinet Migrator <span class="badge b-split">Local Web UI</span></h1>
-    <div class="subtitle">Zero-dependency local interface &middot; Legacy VPX &lt;10.8 &rarr; VPX 10.9 per-table folders</div>
+    <h1>VPX 10.9 Cabinet Migrator {mode_badge}</h1>
+    <div class="subtitle">Zero-dependency web interface &middot; Legacy VPX &lt;10.8 &rarr; VPX 10.9 per-table folders{lan_hint}</div>
   </div>
   <div class="top-actions">
     <button id="btn-load-cfg" type="button">Load Config</button>
@@ -1250,6 +1466,7 @@ def render_spa_html(csrf_token: str) -> str:
   <div class="row">
     <button id="btn-export" type="button">Export HTML &amp; CSV Reports</button>
     <button id="btn-open-html" type="button" style="display:none;">Open HTML Report</button>
+    <button id="btn-dl-csv" type="button" style="display:none;">Download CSV</button>
     <button id="btn-execute" type="button" class="btn-ok">Migrate Selected Tables</button>
   </div>
 </div>
@@ -1262,6 +1479,24 @@ def render_spa_html(csrf_token: str) -> str:
     <div class="modal-actions">
       <button id="btn-confirm-cancel" type="button">Cancel</button>
       <button id="btn-confirm-go" type="button" class="btn-ok">Start Migration</button>
+    </div>
+  </div>
+</div>
+
+<div id="fs-modal" class="modal-backdrop">
+  <div class="modal modal-wide">
+    <h3 id="fs-title">Browse Cabinet Folders</h3>
+    <div id="fs-roots" class="fs-roots"></div>
+    <div class="input-row">
+      <button id="btn-fs-up" type="button" class="btn-sm">&uarr; Up</button>
+      <input id="fs-path-input" type="text" placeholder="Type or select a path on the cabinet...">
+      <button id="btn-fs-go" type="button" class="btn-sm">Go</button>
+    </div>
+    <div id="fs-note" class="sub"></div>
+    <div id="fs-list" class="fs-list"></div>
+    <div class="modal-actions">
+      <button id="btn-fs-cancel" type="button">Cancel</button>
+      <button id="btn-fs-select" type="button" class="btn-primary">Select This Folder</button>
     </div>
   </div>
 </div>
@@ -1332,19 +1567,40 @@ def render_spa_html(csrf_token: str) -> str:
         <div class="field">
           <label>
             <span>${{esc(m.label)}}</span>
-            <span class="status-dot"><span class="dot ${{dotCls}}"></span>${{esc(statusText)}}</span>
+            <span class="status-dot" id="status-${{esc(key)}}"><span class="dot ${{dotCls}}"></span>${{esc(statusText)}}</span>
           </label>
           <div class="input-row">
             <input id="path-${{esc(key)}}" type="text" value="${{esc(paths[key] || '')}}" data-path-key="${{esc(key)}}">
-            ${{browseBtn}}
+            <button type="button" class="btn-sm browse-btn" data-browse="${{esc(key)}}" data-kind="${{esc(m.kind)}}">Browse&hellip;</button>
           </div>
         </div>`;
       (m.primary ? primaryEl : advEl).insertAdjacentHTML('beforeend', htmlField);
     }}
     document.querySelectorAll('.browse-btn').forEach(btn => {{
-      if (!hasBrowse) {{ btn.style.display = 'none'; return; }}
-      btn.onclick = () => handleBrowse(btn.dataset.browse || 'scan_root', btn.dataset.kind || 'dir');
+      btn.style.display = 'inline-block';
+      btn.onclick = () => openFsBrowser(btn.dataset.browse || 'scan_root', btn.dataset.kind || 'dir');
     }});
+    document.querySelectorAll('input[data-path-key]').forEach(inp => {{
+      inp.onchange = () => refreshPathStatuses();
+    }});
+  }}
+
+  async function refreshPathStatuses() {{
+    try {{
+      const paths = collectPaths();
+      const checked = await api('/api/check-paths', {{
+        method: 'POST',
+        body: JSON.stringify({{ paths }}),
+      }});
+      for (const key of Object.keys(checked.path_meta || {{}})) {{
+        const m = checked.path_meta[key];
+        const el = document.getElementById('status-' + key);
+        if (!el) continue;
+        const dotCls = m.exists ? 'dot-ok' : (paths[key] ? 'dot-miss' : '');
+        const statusText = m.exists ? (m.summary || 'found') : (paths[key] ? 'not found' : 'not set');
+        el.innerHTML = `<span class="dot ${{dotCls}}"></span>${{esc(statusText)}}`;
+      }}
+    }} catch (_e) {{}}
   }}
 
   function collectPaths() {{
@@ -1400,30 +1656,91 @@ def render_spa_html(csrf_token: str) -> str:
     }}
   }}
 
-  async function handleBrowse(targetKey, kind) {{
-    let inputEl = null;
-    if (targetKey === 'scan_root') inputEl = document.getElementById('scan-root');
-    else if (targetKey === 'config_path') inputEl = document.getElementById('config-path');
-    else inputEl = document.getElementById('path-' + targetKey);
-    const initial = inputEl ? inputEl.value.trim() : '';
+  let fsCtx = {{ targetKey: '', kind: 'dir', current: '', parent: '', selectedPath: '' }};
+
+  function getTargetInput(targetKey) {{
+    if (targetKey === 'scan_root') return document.getElementById('scan-root');
+    if (targetKey === 'config_path') return document.getElementById('config-path');
+    return document.getElementById('path-' + targetKey);
+  }}
+
+  async function loadFsDir(pathStr) {{
     try {{
-      const res = await api('/api/browse', {{
+      const data = await api('/api/fs-list', {{
         method: 'POST',
-        body: JSON.stringify({{ kind, initial, title: 'Select ' + targetKey }}),
+        body: JSON.stringify({{ path: pathStr, kind: fsCtx.kind }}),
       }});
-      if (res.path && inputEl) {{
-        inputEl.value = res.path;
-        if (targetKey !== 'scan_root' && targetKey !== 'config_path' && targetKey !== 'dest_tables') {{
-          const checked = await api('/api/check-paths', {{
-            method: 'POST',
-            body: JSON.stringify({{ paths: collectPaths() }}),
-          }});
-          renderPathFields(checked.path_meta, collectPaths(), appState.has_browse);
-        }}
+      fsCtx.current = data.current || '';
+      fsCtx.parent = data.parent || '';
+      if (fsCtx.kind === 'dir') fsCtx.selectedPath = fsCtx.current;
+      document.getElementById('fs-path-input').value = fsCtx.current;
+      document.getElementById('fs-note').textContent = data.note || '';
+      document.getElementById('btn-fs-up').disabled = !fsCtx.parent && !fsCtx.current;
+
+      const rootsEl = document.getElementById('fs-roots');
+      rootsEl.innerHTML = (data.roots || []).map(r =>
+        `<button type="button" class="btn-sm" data-root="${{esc(r.path)}}">${{esc(r.label)}}</button>`
+      ).join('');
+      rootsEl.querySelectorAll('button').forEach(b => b.onclick = () => loadFsDir(b.dataset.root));
+
+      const listEl = document.getElementById('fs-list');
+      const entries = data.entries || [];
+      if (!entries.length) {{
+        listEl.innerHTML = '<div class="fs-item muted">(empty folder)</div>';
+      }} else {{
+        listEl.innerHTML = entries.map(e => {{
+          const icon = e.is_dir ? '&#x1F4C1;' : '&#x1F4C4;';
+          const sz = e.size ? `<span class="muted" style="font-size:11px;">${{esc(e.size)}}</span>` : '';
+          return `<div class="fs-item" data-path="${{esc(e.path)}}" data-dir="${{e.is_dir ? '1' : '0'}}"><span>${{icon}} ${{esc(e.name)}}</span>${{sz}}</div>`;
+        }}).join('');
+        listEl.querySelectorAll('.fs-item').forEach(row => {{
+          row.onclick = () => {{
+            const isDir = row.dataset.dir === '1';
+            if (isDir) {{
+              loadFsDir(row.dataset.path);
+            }} else {{
+              listEl.querySelectorAll('.fs-item').forEach(x => x.classList.remove('selected'));
+              row.classList.add('selected');
+              fsCtx.selectedPath = row.dataset.path;
+              document.getElementById('fs-path-input').value = row.dataset.path;
+            }}
+          }};
+          row.ondblclick = () => {{
+            if (row.dataset.dir !== '1') {{
+              fsCtx.selectedPath = row.dataset.path;
+              commitFsSelection();
+            }}
+          }};
+        }});
       }}
     }} catch (err) {{
-      showBanner(err.message, 'err');
+      document.getElementById('fs-note').textContent = err.message;
     }}
+  }}
+
+  function openFsBrowser(targetKey, kind) {{
+    const inputEl = getTargetInput(targetKey);
+    const initial = inputEl ? inputEl.value.trim() : '';
+    fsCtx = {{ targetKey, kind, current: initial, parent: '', selectedPath: initial }};
+    document.getElementById('fs-title').textContent =
+      kind === 'file' ? 'Select File on Cabinet' : 'Select Folder on Cabinet';
+    document.getElementById('btn-fs-select').textContent =
+      kind === 'file' ? 'Select File' : 'Select This Folder';
+    document.getElementById('fs-modal').classList.add('open');
+    loadFsDir(initial);
+  }}
+
+  function commitFsSelection() {{
+    const typed = document.getElementById('fs-path-input').value.trim();
+    const chosen = typed || fsCtx.selectedPath || fsCtx.current;
+    const inputEl = getTargetInput(fsCtx.targetKey);
+    if (chosen && inputEl) {{
+      inputEl.value = chosen;
+      if (fsCtx.targetKey !== 'scan_root' && fsCtx.targetKey !== 'config_path' && fsCtx.targetKey !== 'dest_tables') {{
+        refreshPathStatuses();
+      }}
+    }}
+    document.getElementById('fs-modal').classList.remove('open');
   }}
 
   function setBusy(busy) {{
@@ -1513,6 +1830,9 @@ def render_spa_html(csrf_token: str) -> str:
     if (summary && summary.report_paths && summary.report_paths.html_path) {{
       lastHtmlPath = summary.report_paths.html_path;
       document.getElementById('btn-open-html').style.display = 'inline-block';
+    }}
+    if (summary && summary.report_paths && summary.report_paths.csv_path) {{
+      document.getElementById('btn-dl-csv').style.display = 'inline-block';
     }}
 
     renderChecklist(checklist || []);
@@ -1901,18 +2221,29 @@ def render_spa_html(csrf_token: str) -> str:
         lastHtmlPath = res.html_path;
         document.getElementById('btn-open-html').style.display = 'inline-block';
       }}
+      if (res.csv_path) {{
+        document.getElementById('btn-dl-csv').style.display = 'inline-block';
+      }}
       showBanner(`Exported CSV (${{res.csv_path}}) and HTML (${{res.html_path || 'disabled'}}).`, 'ok');
     }} catch (err) {{
       showBanner(err.message, 'err');
     }}
   }});
-  document.getElementById('btn-open-html').addEventListener('click', async () => {{
-    if (!lastHtmlPath) return;
-    await api('/api/open-file', {{
-      method: 'POST',
-      body: JSON.stringify({{ path: lastHtmlPath }}),
-    }}).catch(err => showBanner(err.message, 'err'));
+  document.getElementById('btn-open-html').addEventListener('click', () => {{
+    window.open('/api/report/html', '_blank', 'noopener');
   }});
+  document.getElementById('btn-dl-csv').addEventListener('click', () => {{
+    window.location.href = '/api/report/csv';
+  }});
+  document.getElementById('btn-fs-up').addEventListener('click', () => loadFsDir(fsCtx.parent || ''));
+  document.getElementById('btn-fs-go').addEventListener('click', () => loadFsDir(document.getElementById('fs-path-input').value.trim()));
+  document.getElementById('fs-path-input').addEventListener('keydown', (ev) => {{
+    if (ev.key === 'Enter') {{ ev.preventDefault(); loadFsDir(ev.target.value.trim()); }}
+  }});
+  document.getElementById('btn-fs-cancel').addEventListener('click', () => {{
+    document.getElementById('fs-modal').classList.remove('open');
+  }});
+  document.getElementById('btn-fs-select').addEventListener('click', commitFsSelection);
   document.getElementById('btn-execute').addEventListener('click', openConfirmModal);
   document.getElementById('btn-confirm-cancel').addEventListener('click', () => {{
     document.getElementById('confirm-modal').classList.remove('open');
@@ -1964,14 +2295,63 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
             self.end_headers()
             self.wfile.write(raw)
 
-        def _send_html(self, body: str) -> None:
+        def _send_html(
+            self, body: str, status: int = HTTPStatus.OK, extra_headers: list[tuple[str, str]] | None = None
+        ) -> None:
             raw = body.encode("utf-8")
-            self.send_response(HTTPStatus.OK)
+            self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
             self.send_header("Cache-Control", "no-store")
+            for k, v in extra_headers or []:
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(raw)
+
+        def _send_redirect(self, location: str, extra_headers: list[tuple[str, str]] | None = None) -> None:
+            self.send_response(HTTPStatus.SEE_OTHER)
+            self.send_header("Location", location)
+            self.send_header("Cache-Control", "no-store")
+            for k, v in extra_headers or []:
+                self.send_header(k, v)
+            self.end_headers()
+
+        def _send_bytes(
+            self, raw: bytes, content_type: str, filename: str | None = None
+        ) -> None:
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            if filename:
+                self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _is_loopback_client(self) -> bool:
+            ip = (self.client_address[0] if self.client_address else "") or ""
+            return ip in {"127.0.0.1", "::1"} or ip.startswith("::ffff:127.0.0.1")
+
+        def _is_authorized(self) -> bool:
+            if not state.lan_mode or not state.access_pin:
+                return True
+            if self._is_loopback_client() and not state.require_pin_always:
+                return True
+            cookie_hdr = self.headers.get("Cookie", "")
+            if not cookie_hdr:
+                return False
+            jar = SimpleCookie()
+            try:
+                jar.load(cookie_hdr)
+            except Exception:
+                return False
+            morsel = jar.get("vpx109_auth")
+            if morsel is None:
+                return False
+            return secrets.compare_digest(morsel.value, state.session_cookie_value)
+
+        def _auth_cookie_header(self) -> tuple[str, str]:
+            return ("Set-Cookie", f"vpx109_auth={state.session_cookie_value}; HttpOnly; SameSite=Strict; Path=/")
 
         def _read_json_body(self) -> dict[str, Any]:
             length = int(self.headers.get("Content-Length") or 0)
@@ -1993,10 +2373,30 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
             return bool(token) and secrets.compare_digest(token, state.csrf_token)
 
         def do_GET(self) -> None:
-            path = urlparse(self.path).path
+            parsed = urlparse(self.path)
+            path = parsed.path
             if path in {"/", "/index.html"}:
-                self._send_html(render_spa_html(state.csrf_token))
+                if not self._is_authorized():
+                    qs = parse_qs(parsed.query)
+                    pin_q = (qs.get("pin", [""])[0] or "").strip()
+                    if pin_q and secrets.compare_digest(pin_q, state.access_pin):
+                        self._send_redirect("/", [self._auth_cookie_header()])
+                        return
+                    self._send_html(render_pin_login_html())
+                    return
+                self._send_html(
+                    render_spa_html(
+                        state.csrf_token,
+                        lan_mode=state.lan_mode,
+                        lan_urls=state.lan_urls if self._is_loopback_client() else None,
+                    )
+                )
                 return
+
+            if not self._is_authorized():
+                self._send_json({"error": "PIN authentication required."}, HTTPStatus.UNAUTHORIZED)
+                return
+
             if path == "/api/state":
                 self._send_json(state.get_state_payload(include_tables=True))
                 return
@@ -2016,15 +2416,77 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         }
                     )
                 return
+            if path == "/api/report/html":
+                with state.lock:
+                    hp = state.last_report_paths.get("html_path", "")
+                if not hp or not Path(hp).is_file():
+                    self._send_json({"error": "No HTML report exported yet."}, HTTPStatus.NOT_FOUND)
+                    return
+                self._send_bytes(Path(hp).read_bytes(), "text/html; charset=utf-8")
+                return
+            if path == "/api/report/csv":
+                with state.lock:
+                    cp = state.last_report_paths.get("csv_path", "")
+                if not cp or not Path(cp).is_file():
+                    self._send_json({"error": "No CSV report exported yet."}, HTTPStatus.NOT_FOUND)
+                    return
+                self._send_bytes(
+                    Path(cp).read_bytes(), "text/csv; charset=utf-8", filename=Path(cp).name
+                )
+                return
             self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
         def do_POST(self) -> None:
+            path = urlparse(self.path).path
+            if path == "/auth":
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(min(length, 4096)) if length > 0 else b""
+                ctype = (self.headers.get("Content-Type") or "").casefold()
+                pin_val = ""
+                is_json = "application/json" in ctype
+                if is_json:
+                    try:
+                        pin_val = str(json.loads(raw.decode("utf-8")).get("pin") or "").strip()
+                    except Exception:
+                        pin_val = ""
+                else:
+                    form = parse_qs(raw.decode("utf-8", errors="ignore"))
+                    pin_val = (form.get("pin", [""])[0] or "").strip()
+                if state.access_pin and secrets.compare_digest(pin_val, state.access_pin):
+                    if is_json:
+                        raw_ok = json.dumps({"ok": True}).encode("utf-8")
+                        self.send_response(HTTPStatus.OK)
+                        self.send_header("Content-Type", "application/json; charset=utf-8")
+                        self.send_header("Content-Length", str(len(raw_ok)))
+                        k, v = self._auth_cookie_header()
+                        self.send_header(k, v)
+                        self.end_headers()
+                        self.wfile.write(raw_ok)
+                    else:
+                        self._send_redirect("/", [self._auth_cookie_header()])
+                    return
+                time.sleep(0.35)
+                if is_json:
+                    self._send_json({"error": "Incorrect PIN."}, HTTPStatus.UNAUTHORIZED)
+                else:
+                    self._send_html(render_pin_login_html("Incorrect PIN. Check the cabinet console and try again."), HTTPStatus.UNAUTHORIZED)
+                return
+
+            if not self._is_authorized():
+                self._send_json({"error": "PIN authentication required."}, HTTPStatus.UNAUTHORIZED)
+                return
             if not self._check_csrf():
                 self._send_json({"error": "Invalid or missing CSRF token."}, HTTPStatus.FORBIDDEN)
                 return
-            path = urlparse(self.path).path
             try:
                 body = self._read_json_body()
+                if path == "/api/fs-list":
+                    res = list_cabinet_fs(
+                        raw_path=str(body.get("path") or ""),
+                        kind=str(body.get("kind") or "dir"),
+                    )
+                    self._send_json(res)
+                    return
                 if path == "/api/discover":
                     sr = (body.get("scan_root") or "").strip()
                     db = (body.get("source_popper_db") or "").strip()
@@ -2122,11 +2584,22 @@ def serve_web_ui(
     scan_root: Path | None = None,
     no_config: bool = False,
     port: int = 0,
+    host: str | None = None,
+    lan: bool = False,
+    pin: str | None = None,
     open_browser: bool = True,
 ) -> int:
-    """Start the local Web UI HTTP server and block until stopped."""
+    """Start the local (or LAN remote) Web UI HTTP server and block until stopped."""
 
-    state = MigratorAppState(config_path=config_path, scan_root=scan_root, no_config=no_config)
+    bind_host = host or ("0.0.0.0" if lan else "127.0.0.1")
+    lan_mode = bool(lan or bind_host not in {"127.0.0.1", "localhost", "::1"})
+    state = MigratorAppState(
+        config_path=config_path,
+        scan_root=scan_root,
+        no_config=no_config,
+        lan_mode=lan_mode,
+        access_pin=pin,
+    )
     server_holder: list[ThreadingHTTPServer] = []
 
     def stop_server() -> None:
@@ -2134,14 +2607,37 @@ def serve_web_ui(
             server_holder[0].shutdown()
 
     handler_cls = make_handler(state, stop_server)
-    httpd = ThreadingHTTPServer(("127.0.0.1", port), handler_cls)
+    bind_port = port
+    if lan_mode and bind_port == 0:
+        # Prefer a memorable port (8090) in LAN mode; fall back to an ephemeral port if busy.
+        try:
+            httpd = ThreadingHTTPServer((bind_host, 8090), handler_cls)
+        except OSError:
+            httpd = ThreadingHTTPServer((bind_host, 0), handler_cls)
+    else:
+        httpd = ThreadingHTTPServer((bind_host, bind_port), handler_cls)
+
     server_holder.append(httpd)
     actual_port = httpd.server_address[1]
-    url = f"http://127.0.0.1:{actual_port}/"
-    print(f"VPX 10.9 Migrator Web UI running at {url}")
+    local_url = f"http://127.0.0.1:{actual_port}/"
+
+    if lan_mode:
+        ips = detect_lan_ips()
+        state.lan_urls = [f"http://{ip}:{actual_port}/" for ip in ips]
+        print("VPX 10.9 Migrator Web UI (LAN Remote Mode)")
+        print(f"  Local:  {local_url}")
+        if state.lan_urls:
+            for u in state.lan_urls:
+                print(f"  LAN:    {u}")
+        else:
+            print(f"  LAN:    http://<this-pc-ip>:{actual_port}/")
+        print(f"  PIN:    {state.access_pin}   (required on remote devices; localhost needs no PIN)")
+        print("  Note:   If Windows Firewall prompts, allow access on Private networks.")
+    else:
+        print(f"VPX 10.9 Migrator Web UI running at {local_url}")
     print("Press Ctrl+C (or click 'Stop Server' in the browser) to exit.")
     if open_browser:
-        threading.Timer(0.25, lambda: webbrowser.open(url)).start()
+        threading.Timer(0.25, lambda: webbrowser.open(local_url)).start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
@@ -2242,12 +2738,21 @@ def run_ui_self_test() -> int:
             assert len(job_data["tables"]) == 1
             assert job_data["tables"][0]["rom"] == "afm_113b"
 
-            # 6. Export reports
+            # 6. Built-in Cabinet Folder Browser API
+            fs_res = post_json("/api/fs-list", {"path": str(tables_dir), "kind": "file"})
+            assert Path(fs_res["current"]) == tables_dir.resolve()
+            assert any(e["name"] == "Attack from Mars (Bally 1995).vpx" for e in fs_res["entries"])
+
+            # 7. Export reports & download over HTTP (remote-friendly)
             exp = post_json("/api/export", {"stems": ["Attack from Mars (Bally 1995)"]})
             assert Path(exp["csv_path"]).is_file()
             assert Path(exp["html_path"]).is_file()
+            with urllib.request.urlopen(base + "/api/report/html") as r:
+                assert "VPX 10.9 Migration Report" in r.read().decode("utf-8")
+            with urllib.request.urlopen(base + "/api/report/csv") as r:
+                assert "Attack from Mars (Bally 1995)" in r.read().decode("utf-8")
 
-            # 7. Execute migration for selected table
+            # 8. Execute migration for selected table
             post_json("/api/execute", {"stems": ["Attack from Mars (Bally 1995)"]})
             for _ in range(50):
                 with urllib.request.urlopen(base + "/api/job") as r:
@@ -2262,16 +2767,63 @@ def run_ui_self_test() -> int:
             httpd.shutdown()
             httpd.server_close()
             t.join(timeout=2)
+
+        # 9. Verify LAN PIN gate & cookie unlock
+        lan_state = MigratorAppState(
+            scan_root=root, no_config=True, lan_mode=True, access_pin="246810", require_pin_always=True
+        )
+        lan_holder: list[ThreadingHTTPServer] = []
+        lan_httpd = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            make_handler(lan_state, lambda: lan_holder[0].shutdown()),
+        )
+        lan_holder.append(lan_httpd)
+        lan_base = f"http://127.0.0.1:{lan_httpd.server_address[1]}"
+        lt = threading.Thread(target=lan_httpd.serve_forever, daemon=True)
+        lt.start()
+        try:
+            with urllib.request.urlopen(lan_base + "/") as resp:
+                assert "Unlock Remote Session" in resp.read().decode("utf-8")
+            try:
+                urllib.request.urlopen(lan_base + "/api/state")
+                raise AssertionError("Expected 401 when unauthenticated in LAN mode")
+            except urllib.error.HTTPError as err:
+                assert err.code == 401, err.code
+
+            auth_req = urllib.request.Request(
+                lan_base + "/auth",
+                data=json.dumps({"pin": "246810"}).encode("utf-8"),
+                method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(auth_req) as resp:
+                set_cookie = resp.headers.get("Set-Cookie", "")
+                assert "vpx109_auth=" in set_cookie, set_cookie
+                cookie_pair = set_cookie.split(";", 1)[0]
+
+            authed_req = urllib.request.Request(
+                lan_base + "/api/state", headers={"Cookie": cookie_pair}
+            )
+            with urllib.request.urlopen(authed_req) as resp:
+                st = json.loads(resp.read().decode("utf-8"))
+                assert st["has_browse"] is True
+        finally:
+            lan_httpd.shutdown()
+            lan_httpd.server_close()
+            lt.join(timeout=2)
     print("web-ui self-test passed")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Local Web UI for VPX 10.8 -> 10.9 Migrator.")
+    parser = argparse.ArgumentParser(description="Local / LAN Web UI for VPX 10.8 -> 10.9 Migrator.")
     parser.add_argument("--config", default=None, help=f"INI config file (default: ./{core.DEFAULT_CONFIG_NAME})")
     parser.add_argument("--no-config", action="store_true", help="Ignore ./migrate_vpx109.ini")
     parser.add_argument("--scan-root", default=None, help="Optional backup drive/folder root to auto-discover")
-    parser.add_argument("--port", type=int, default=0, help="Localhost port (default: auto-pick free port)")
+    parser.add_argument("--port", type=int, default=0, help="Server port (default: auto-pick, or 8090 in --lan mode)")
+    parser.add_argument("--lan", action="store_true", help="Allow remote control over your local network (protected by a 6-digit PIN)")
+    parser.add_argument("--host", default=None, help="Bind address (default: 127.0.0.1, or 0.0.0.0 with --lan)")
+    parser.add_argument("--pin", default=None, help="Custom session PIN for --lan mode (default: random 6-digit PIN)")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open the web browser")
     parser.add_argument("--self-test", action="store_true", help="Run Web UI API self-test and exit")
     args = parser.parse_args(argv)
@@ -2282,6 +2834,9 @@ def main(argv: list[str] | None = None) -> int:
         scan_root=Path(args.scan_root) if args.scan_root else None,
         no_config=bool(args.no_config),
         port=int(args.port),
+        host=args.host,
+        lan=bool(args.lan),
+        pin=args.pin,
         open_browser=not bool(args.no_browser),
     )
 

@@ -5245,7 +5245,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-config", action="store_true", help=f"Ignore any ./{DEFAULT_CONFIG_NAME} file in the current directory")
     parser.add_argument("--interactive", action="store_true", help="Launch the guided interactive setup & migration wizard")
     parser.add_argument("--web", action="store_true", help="Launch the zero-dependency Local Web UI in your browser")
-    parser.add_argument("--port", type=int, default=0, help="Localhost port for --web (default: auto-pick free port)")
+    parser.add_argument("--lan", action="store_true", help="Allow remote Web UI control from another device on your LAN (implies --web; protected by a 6-digit PIN)")
+    parser.add_argument("--host", default=None, help="Bind address for --web (default: 127.0.0.1, or 0.0.0.0 with --lan)")
+    parser.add_argument("--pin", default=None, help="Custom session PIN for --lan mode (default: random 6-digit PIN)")
+    parser.add_argument("--port", type=int, default=0, help="Port for --web (default: auto-pick, or 8090 with --lan)")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open the browser when running --web")
     parser.add_argument("--force", action="store_true", help="Overwrite an existing config file when running --init")
     parser.add_argument("--source-vpx", default=None, help=f"Legacy Visual Pinball root (default: Popper EmuLaunchDir, else {DEFAULT_SOURCE_VPX})")
@@ -6414,7 +6417,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(raw_argv)
     if args.self_test:
         return run_self_test()
-    if args.web:
+    if args.web or args.lan:
         import migrate_vpx109_ui
 
         return migrate_vpx109_ui.serve_web_ui(
@@ -6422,6 +6425,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             scan_root=Path(args.scan_root) if args.scan_root else None,
             no_config=bool(args.no_config),
             port=int(args.port),
+            host=args.host,
+            lan=bool(args.lan),
+            pin=args.pin,
             open_browser=not bool(args.no_browser),
         )
     if args.init is not None:

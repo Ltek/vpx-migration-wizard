@@ -15,7 +15,7 @@ VPX 10.9 moves to a clean **folder-per-table** layout where each table and all o
 ## High-Level Features
 
 - **Zero dependencies (Python 3.9+ stdlib only):** Built-in pure-Python MS-CFB v3/v4 reader and writer reads `.vpx` scripts directly and splits `VPReg.stg` with no `pip install` or virtual environment required.
-- **Local Web UI (`--web` / `run_migrator_ui.bat`):** Launch a dark-mode browser interface on `127.0.0.1` with **Auto-Discover**, native **Browse…** folder pickers, Copy / Hardlink / Move and media toggles, live-progress cabinet scanning, real-time disk space estimates, per-table checkboxes to migrate any subset, and an interactive Post-Migration Checklist.
+- **Local & Remote LAN Web UI (`--web` / `--lan` / `run_migrator_ui.bat`):** Launch a dark-mode browser interface on `127.0.0.1` (or pass `--lan` to control your cabinet remotely from a laptop or tablet on your home Wi-Fi, protected by a 6-digit session PIN) with **Auto-Discover**, a built-in **Cabinet Folder Browser**, Copy / Hardlink / Move and media toggles, live-progress scanning, real-time disk space estimates, per-table checkboxes to migrate any subset, remote HTML/CSV report viewing, and an interactive Post-Migration Checklist.
 - **Auto-discovery & editable config (`--init`):** Automatically finds your legacy cabinet from `PUPDatabase.db` (classic `C:\PinUPSystem` or Baller Installer `C:\vPinball\PinUPSystem`), Windows drives `C:\`–`Z:\`, Windows Registry (for PinballY / PinballX / standalone installs), or a backup drive (`--scan-root`), then writes a commented `migrate_vpx109.ini` you can review and override.
 - **Guided interactive terminal wizard:** Run `python migrate_vpx109.py` (or double-click `run_migrator.bat`) with no arguments to inspect detected folders, tweak any path, choose Copy / Hardlink / Move, and preview or test-migrate a single table before running the full cabinet.
 - **Complete ROM migration (active + all alternates + split-set parents):**
@@ -129,17 +129,23 @@ C:\VisualPinball109\
 
 ## Quick Start
 
-### Option 1: Local Web UI (Recommended — Easiest)
+### Option 1: Local / Remote LAN Web UI (Recommended — Easiest)
 
 On Windows, double-click **`run_migrator_ui.bat`**, or launch from a terminal on Windows/macOS/Linux:
 
 ```bash
+# Local-only (default: binds to 127.0.0.1)
 python migrate_vpx109.py --web
-# Optional: pre-load a config file or backup root
+
+# Control your cabinet remotely from a laptop or tablet on your home network
+# (prints your cabinet's LAN URL + a 6-digit session PIN)
+python migrate_vpx109.py --lan
+
+# Optional: pre-load a backup root
 python migrate_vpx109.py --web --scan-root "E:\Pinball Backup"
 ```
 
-This starts a localhost-only web server (`127.0.0.1`) and opens a dark-mode UI in your browser where you can click **Auto-Discover**, browse/edit folders, toggle Copy / Hardlink / Move and media options, **Scan Cabinet**, inspect Action Needed vs Info Notes, check the exact tables you want, export reports, and click **Migrate Selected Tables**.
+This opens a dark-mode UI in your browser where you can click **Auto-Discover**, browse folders directly on the cabinet, toggle Copy / Hardlink / Move and media options, **Scan Cabinet**, inspect Action Needed vs Info Notes, check the exact tables you want, open/download reports in your browser, and click **Migrate Selected Tables**. When running `--lan` on your cabinet, localhost needs no PIN while remote devices unlock with the 6-digit PIN shown in the cabinet console.
 
 ### Option 2: Interactive Terminal Wizard
 
