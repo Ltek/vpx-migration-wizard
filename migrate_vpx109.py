@@ -2517,6 +2517,7 @@ def render_config_ini(
     mode: str = "copy",
     recursive: bool = False,
     include_tests: bool = False,
+    copy_media: bool = True,
     skip_menu_media: bool = False,
     empty_vpreg: bool = False,
     split_parents: bool = True,
@@ -2559,6 +2560,7 @@ def render_config_ini(
             f"mode = {mode}",
             f"recursive = {'true' if recursive else 'false'}",
             f"include_tests = {'true' if include_tests else 'false'}",
+            f"copy_media = {'true' if copy_media else 'false'}",
             f"skip_menu_media = {'true' if skip_menu_media else 'false'}",
             f"empty_vpreg = {'true' if empty_vpreg else 'false'}",
             f"split_parents = {'true' if split_parents else 'false'}",
@@ -2614,6 +2616,7 @@ def load_config_ini(path: Path) -> ConfigOverrides:
             elif k in {
                 "recursive",
                 "include_tests",
+                "copy_media",
                 "skip_menu_media",
                 "empty_vpreg",
                 "split_parents",
@@ -2658,6 +2661,8 @@ def apply_config_to_args(
             setattr(args, opt_key, bool(cfg.options[opt_key]))
     if "split_parents" in cfg.options and "no_split_parents" not in explicit_dests:
         args.no_split_parents = not bool(cfg.options["split_parents"])
+    if "copy_media" in cfg.options and "no_media" not in explicit_dests:
+        args.no_media = not bool(cfg.options["copy_media"])
     if "html_report" in cfg.options and "no_html" not in explicit_dests:
         args.no_html = not bool(cfg.options["html_report"])
     if "parked_b2s" in cfg.options and "parked_b2s" not in explicit_dests:
@@ -3015,7 +3020,8 @@ def _table_file_transfers(
 
     _plan_dmd(plan, cabinet, info, script_text)
     _plan_user_files(plan, cabinet, info)
-    _plan_media(plan, cabinet, popper)
+    if cabinet.copy_media:
+        _plan_media(plan, cabinet, popper)
     _plan_info(plan, popper)
     _plan_vpreg(plan, cabinet, info, popper)
     return plan.transfers
@@ -3907,6 +3913,7 @@ class Cabinet:
     pup_audio_cache: dict[str, set[str]] = field(default_factory=dict)
     rom_overrides: dict[str, str] = field(default_factory=dict)
     pup_overrides: dict[str, str] = field(default_factory=dict)
+    copy_media: bool = True
     prefer_vpxtool: bool = False
 
     @classmethod
@@ -3960,6 +3967,7 @@ class Cabinet:
                 if isinstance(getattr(args, "_config_overrides", None), ConfigOverrides)
                 else {}
             ),
+            copy_media=not bool(getattr(args, "no_media", False)),
             prefer_vpxtool=bool(args.vpxtool),
         )
         if layout.altsound.is_dir():
@@ -4003,7 +4011,7 @@ class Cabinet:
                     cabinet.music_by_name.setdefault(filename.casefold(), []).append(
                         Path(directory) / filename
                     )
-        if layout.media_root.is_dir():
+        if cabinet.copy_media and layout.media_root.is_dir():
             cabinet.media, cabinet.media_labels = index_media(
                 layout.media_root, cache, skip_menu=skip_menu
             )
@@ -4802,6 +4810,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--only", action="append", default=[], help="Exact table name to apply. Repeatable. The share scan still covers every table")
     parser.add_argument("--recursive", action="store_true", help="Also scan subfolders under --source-tables for .vpx files")
     parser.add_argument("--include-tests", action="store_true", help="Also migrate tables named in the Popper IgnoreFileScan list")
+    parser.add_argument("--no-media", action="store_true", help="Skip copying Popper media into each table's medias/ folder (useful when Popper keeps reading POPMedia)")
     parser.add_argument("--skip-menu-media", action="store_true", help="Skip Popper's Menu media folder instead of copying per-table Menu videos")
     parser.add_argument("--empty-vpreg", action="store_true", help="Write an empty user/VPReg.stg in every table instead of splitting/copying the shared registry")
     parser.add_argument("--no-split-parents", action="store_true", help="Do not copy split-set parent ROM zips")
@@ -4847,6 +4856,7 @@ def run_init(args: argparse.Namespace) -> int:
         mode=mode,
         recursive=bool(args.recursive),
         include_tests=bool(args.include_tests),
+        copy_media=not bool(args.no_media),
         skip_menu_media=bool(args.skip_menu_media),
         empty_vpreg=bool(args.empty_vpreg),
         split_parents=not args.no_split_parents,
@@ -4897,6 +4907,7 @@ def run_interactive(args: argparse.Namespace) -> int:
             )
         dest_tables = cfg.paths.get("dest_tables", args.dest_tables)
         mode = str(cfg.options.get("mode", "copy"))
+        copy_media = bool(cfg.options.get("copy_media", True))
     else:
         scan_root_str = args.scan_root or _prompt(
             "Scan a specific backup/drive root? (leave blank to auto-detect this PC)", ""
@@ -4906,6 +4917,7 @@ def run_interactive(args: argparse.Namespace) -> int:
         discovered = discover_cabinet(scan_root=scan_root, explicit_popper_db=explicit_db)
         dest_tables = args.dest_tables
         mode = "hardlink" if args.hardlink else ("move" if args.move else "copy")
+        copy_media = not bool(args.no_media)
 
     while True:
         print_discovery_summary(discovered)
@@ -4937,9 +4949,23 @@ def run_interactive(args: argparse.Namespace) -> int:
     mode_pick = _prompt("Choose transfer mode (1/2/3)", mode_default)
     mode = {"1": "copy", "2": "hardlink", "3": "move"}.get(mode_pick, "copy")
 
+    media_default = "y" if copy_media else "n"
+    media_hint = (
+        "hardlink uses no extra disk space"
+        if mode == "hardlink"
+        else "skip if PinUP Popper will keep reading POPMedia"
+    )
+    media_ans = _prompt(
+        f"Copy Popper media into each table's medias/ folder ({media_hint})? (y/n)",
+        media_default,
+    ).casefold()
+    copy_media = media_ans in {"y", "yes"}
+
     save_ans = _prompt(f"Save settings to {config_path}? (y/n)", "y").casefold()
     if save_ans in {"y", "yes"}:
-        content = render_config_ini(discovered, dest_tables=dest_tables, mode=mode)
+        content = render_config_ini(
+            discovered, dest_tables=dest_tables, mode=mode, copy_media=copy_media
+        )
         _atomic_write_bytes(config_path, content.encode("utf-8"))
         print(f"Saved {config_path}")
 
@@ -4950,6 +4976,7 @@ def run_interactive(args: argparse.Namespace) -> int:
     args.dest_tables = dest_tables
     args.move = mode == "move"
     args.hardlink = mode == "hardlink"
+    args.no_media = not copy_media
     args._layout = None
 
     print("\nWhat would you like to do now?")
@@ -5783,7 +5810,10 @@ def run_self_test() -> int:
         assert discovered["source_popper_media"].path == media
         assert discovered["source_pupvideos"].path == pup
         ini_text = render_config_ini(
-            discovered, dest_tables=str(cabinet_path / "109" / "Tables"), mode="hardlink"
+            discovered,
+            dest_tables=str(cabinet_path / "109" / "Tables"),
+            mode="hardlink",
+            copy_media=False,
         )
         ini_text = (
             ini_text.replace("# Example Test Table = true", "Skip Me 100% = true")
@@ -5794,6 +5824,7 @@ def run_self_test() -> int:
         ini_path.write_text(ini_text, encoding="utf-8")
         loaded_cfg = load_config_ini(ini_path)
         assert loaded_cfg.options["mode"] == "hardlink"
+        assert loaded_cfg.options["copy_media"] is False
         assert "skip me 100%" in loaded_cfg.exclude
         assert loaded_cfg.rom_overrides["sample & test"] == "afm_113b"
         assert loaded_cfg.pup_overrides["sample & test"] == "custom_pup"
@@ -5802,6 +5833,7 @@ def run_self_test() -> int:
         apply_config_to_args(cli_args, loaded_cfg, _explicit_cli_dests(parser, ["--dest-tables", "x"]))
         assert cli_args.dest_tables == str(cabinet_path / "cli_out")
         assert cli_args.hardlink is True
+        assert cli_args.no_media is True
         assert cli_args.source_tables == str(games)
 
         html_out = cabinet_path / "report.html"
