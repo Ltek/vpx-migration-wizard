@@ -97,7 +97,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.4"
+__version__ = "1.0.5"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -2260,6 +2260,63 @@ def load_dmddevice_settings(vpinmame_dir: Path) -> dict[str, str]:
     return overrides
 
 
+def load_dmddevice_global_geometry(vpinmame_dir: Path) -> str | None:
+    """Read global ``[virtualdmd]`` (or ``[global]``) position/size from ``DmdDevice.ini``."""
+
+    ini_path = vpinmame_dir / "DmdDevice.ini"
+    if not ini_path.is_file():
+        return None
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read_string(read_text(ini_path))
+    except (OSError, configparser.Error):
+        return None
+    sec_map = {s.strip().casefold(): s for s in parser.sections()}
+    items: dict[str, str] = {}
+    if "virtualdmd" in sec_map:
+        items = {k.strip().casefold(): v.strip() for k, v in parser.items(sec_map["virtualdmd"]) if v.strip()}
+        left, top = items.get("left"), items.get("top")
+        width, height = items.get("width"), items.get("height")
+    elif "global" in sec_map:
+        items = {k.strip().casefold(): v.strip() for k, v in parser.items(sec_map["global"]) if v.strip()}
+        left, top = items.get("virtualdmd left"), items.get("virtualdmd top")
+        width, height = items.get("virtualdmd width"), items.get("virtualdmd height")
+    else:
+        return None
+    parts: list[str] = []
+    if left is not None or top is not None:
+        parts.append(f"X={left or '?'}, Y={top or '?'}")
+    if width is not None or height is not None:
+        parts.append(f"Size={width or '?'}x{height or '?'}")
+    return ", ".join(parts) if parts else None
+
+
+def load_screenres_summary(tables_dir: Path) -> str | None:
+    """Summarize playfield & backglass dimensions from legacy B2S ``ScreenRes.txt``."""
+
+    for candidate in (tables_dir / "ScreenRes.txt", tables_dir.parent / "ScreenRes.txt"):
+        if not candidate.is_file():
+            continue
+        vals: list[str] = []
+        try:
+            for raw in read_text(candidate).splitlines():
+                stripped = raw.strip()
+                if not stripped or stripped.startswith("#"):
+                    continue
+                vals.append(stripped)
+                if len(vals) >= 7:
+                    break
+        except OSError:
+            continue
+        if len(vals) >= 4 and all(v.lstrip("-").isdigit() for v in vals[:4]):
+            pf = f"Playfield {vals[0]}x{vals[1]}"
+            bg = f"Backglass {vals[2]}x{vals[3]}"
+            if len(vals) >= 7 and vals[5].lstrip("-").isdigit() and vals[6].lstrip("-").isdigit():
+                bg += f" at X={vals[5]}, Y={vals[6]}"
+            return f"{pf}, {bg}"
+    return None
+
+
 def load_vpinmame_rom_registry() -> dict[str, str]:
     """On Windows, inspect ``HKCU\\Software\\Freeware\\Visual PinMame\\<rom>`` for notable overrides."""
 
@@ -4163,6 +4220,8 @@ class Cabinet:
     zip_member_counts: dict[str, int] = field(default_factory=dict)
     b2s_settings: set[str] = field(default_factory=set)
     dmddevice_settings: dict[str, str] = field(default_factory=dict)
+    dmddevice_global: str | None = None
+    screenres_summary: str | None = None
     vpm_rom_registry: dict[str, str] = field(default_factory=dict)
     vpreg_storages: dict[str, tuple[str, dict[str, bytes]]] = field(default_factory=dict)
     pup_audio_cache: dict[str, set[str]] = field(default_factory=dict)
@@ -4219,6 +4278,8 @@ class Cabinet:
             gamelist_families={} if media_only else load_gamelist_families(layout.vpinmame),
             b2s_settings=set() if media_only else load_b2s_settings(layout.tables),
             dmddevice_settings={} if media_only else load_dmddevice_settings(layout.vpinmame),
+            dmddevice_global=None if media_only else load_dmddevice_global_geometry(layout.vpinmame),
+            screenres_summary=None if media_only else load_screenres_summary(layout.tables),
             vpm_rom_registry={} if media_only else load_vpinmame_rom_registry(),
             rom_overrides=(
                 dict(args._config_overrides.rom_overrides)
@@ -4781,6 +4842,9 @@ def write_html_report(
     dry_run: bool,
     size_estimate: SizeEstimate | int,
     dest_tables: Path | None = None,
+    *,
+    dmd_global: str | None = None,
+    screenres: str | None = None,
 ) -> None:
     """Write a self-contained, offline HTML report with Action vs Info separation and checklist."""
 
@@ -4967,6 +5031,16 @@ def write_html_report(
 
     dest_label = str(dest_tables) if dest_tables else r"C:\VisualPinball109\Tables"
     root_label = str(dest_tables.parent) if dest_tables else r"C:\VisualPinball109"
+    screenres_note = (
+        f" <em>(Legacy <code>ScreenRes.txt</code>: <code>{esc(screenres)}</code>)</em>"
+        if screenres
+        else ""
+    )
+    dmd_note = (
+        f" <em>(Legacy <code>DmdDevice.ini [virtualdmd]</code>: <code>{esc(dmd_global)}</code>)</em>"
+        if dmd_global
+        else ""
+    )
     checklist_items: list[tuple[str, str, str | None]] = [
         (
             "install-109",
@@ -4975,7 +5049,12 @@ def write_html_report(
         ),
         (
             "configure-109",
-            f"Launch <code>VPinballX_BGFX64.exe</code> once, point Tables to <code>{esc(dest_label)}</code>, and configure <strong>Displays (F12)</strong>, <strong>SDL Input</strong>, <strong>Audio/SSF</strong>, and built-in <strong>Plugins</strong> (PinMAME, B2S, ScoreView, Serum, VNI, AltSound, FlexDMD, PUP, DOF).",
+            f"Launch <code>VPinballX_BGFX64.exe</code> once, point Tables to <code>{esc(dest_label)}</code>, and configure <strong>Displays (F12)</strong>, <strong>SDL Input</strong>, <strong>Audio/SSF</strong>, and built-in <strong>Plugins</strong> (PinMAME, B2S, ScoreView, Serum, VNI, AltSound, FlexDMD, PUP, DOF).{screenres_note}",
+            None,
+        ),
+        (
+            "configure-scoreview",
+            f"<strong>Set ScoreView (DMD) once globally:</strong> VPX 10.9 renders both PinMAME and FlexDMD through its built-in <strong>ScoreView</strong> window (not Freezy's <code>DmdDevice.ini</code>). Press <strong>F12</strong> on any table, set ScoreView's display, position, 4:1 size (removes top/bottom black bars), and DMD brightness/style, and <strong>save globally</strong> to <code>VPinballX.ini</code> &mdash; this fixes every table at once so you do not need to reconfigure tables individually.{dmd_note}",
             None,
         ),
         (
@@ -5022,7 +5101,7 @@ def write_html_report(
         checklist_items.append(
             (
                 "review-overrides",
-                f"Review <strong>{config_override_tables}</strong> table(s) with legacy config overrides (<code>DmdDevice.ini</code>, <code>B2STableSettings.xml</code>, Popper <code>AltRunMode</code>/<code>ALTEXE</code>, or <code>.res</code>) and adjust ScoreView/B2S via F12 where needed.",
+                f"Review <strong>{config_override_tables}</strong> table(s) with legacy config overrides (<code>DmdDevice.ini</code>, <code>B2STableSettings.xml</code>, Popper <code>AltRunMode</code>/<code>ALTEXE</code>, or <code>.res</code>). Setting ScoreView globally above covers most <code>DmdDevice.ini</code> entries &mdash; only add per-table F12 overrides for special layouts (e.g., hiding the DMD for a PuP-Pack).",
                 "config-override",
             )
         )
@@ -5382,15 +5461,25 @@ def print_summary(
         print(f"  report (HTML): {html_report}")
 
 
-def print_checklist(dest: Path, source_vpx: Path) -> None:
+def print_checklist(
+    dest: Path,
+    source_vpx: Path,
+    *,
+    dmd_global: str | None = None,
+    screenres: str | None = None,
+) -> None:
     root = dest.parent
+    dmd_line = f"\n     Legacy DmdDevice.ini [virtualdmd]: {dmd_global}" if dmd_global else ""
+    sr_line = f"\n     Legacy ScreenRes.txt: {screenres}" if screenres else ""
     print(
         f"""
 PinUP Popper checklist (this script does not edit PUPDatabase.db)
   1. Install the VPX 10.9 x64 build as {root} and leave {source_vpx} in place.
   2. Run VPinballX_BGFX64.exe once. Set the Tables folder to {dest} and lay out
-     the playfield, backglass, and DMD in the 10.9 display settings. ScreenRes.txt
-     is not copied; 10.9 does not use the old B2S screen-res file.
+     the playfield, backglass, and ScoreView (DMD) once globally via F12 /
+     Display Settings (VPX 10.9 renders both PinMAME & FlexDMD via ScoreView
+     instead of DmdDevice.ini; one global setup fixes position, 4:1 aspect
+     ratio, and brightness for all tables). ScreenRes.txt is not copied.{sr_line}{dmd_line}
   3. In Popper, add a new emulator. Point it at {root}. Do not reuse
      Scripts\\vpx_launch.bat. Launch VPinballX_BGFX64.exe with -play "[GAMEFULLNAME]".
      Turn on subfolder scanning when you import tables.
@@ -5944,6 +6033,8 @@ def run(args: argparse.Namespace) -> int:
             dry_run or not args.execute,
             size_estimate,
             dest_tables=cabinet.dest,
+            dmd_global=cabinet.dmddevice_global,
+            screenres=cabinet.screenres_summary,
         )
     claimed = {
         source_key(transfer.source)
@@ -5954,7 +6045,12 @@ def run(args: argparse.Namespace) -> int:
     orphans = [path.name for path in cabinet.dmd_dirs.values() if source_key(path) not in claimed]
     if orphans:
         print("DMD folders no table script referenced: " + ", ".join(sorted(orphans)))
-    print_checklist(cabinet.dest, cabinet.vpx_root)
+    print_checklist(
+        cabinet.dest,
+        cabinet.vpx_root,
+        dmd_global=cabinet.dmddevice_global,
+        screenres=cabinet.screenres_summary,
+    )
     print_summary(plans, dry_run, report, size_estimate=size_estimate, html_report=html_report)
     if dry_run:
         print("\nDry-run only. Pass --execute to apply these changes.")
@@ -6734,6 +6830,10 @@ def run_self_test() -> int:
             assert hardlink_execution_issue(games, mo_dest) is not None
         archived_prev = archive_existing_report(html_out)
         assert archived_prev is not None and archived_prev.is_file() and not html_out.exists()
+        (rom_dir.parent / "DmdDevice.ini").write_text("[virtualdmd]\nleft = 1920\ntop = 1080\nwidth = 1280\nheight = 320\n", encoding="utf-8")
+        assert load_dmddevice_global_geometry(rom_dir.parent) == "X=1920, Y=1080, Size=1280x320"
+        (games / "ScreenRes.txt").write_text("3840\n2160\n1920\n1080\n2\n0\n0\n", encoding="utf-8")
+        assert load_screenres_summary(games) == "Playfield 3840x2160, Backglass 1920x1080 at X=0, Y=0"
     print("self-test passed")
     return 0
 

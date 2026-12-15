@@ -429,7 +429,13 @@ def _serialize_plan(plan: core.TablePlan, mode_label: str, *, migrated: bool = F
     }
 
 
-def _build_checklist(plans: list[core.TablePlan], dest_tables: Path | None) -> list[dict[str, Any]]:
+def _build_checklist(
+    plans: list[core.TablePlan],
+    dest_tables: Path | None,
+    *,
+    dmd_global: str | None = None,
+    screenres: str | None = None,
+) -> list[dict[str, Any]]:
     dest_label = str(dest_tables) if dest_tables else core.DEFAULT_DEST_TABLES
     root_label = str(dest_tables.parent) if dest_tables else r"C:\VisualPinball109"
 
@@ -442,6 +448,16 @@ def _build_checklist(plans: list[core.TablePlan], dest_tables: Path | None) -> l
     dyn_music_tables = sum(1 for p in plans if any("PlayMusic" in w for w in p.warnings))
 
     esc = html.escape
+    screenres_note = (
+        f" <em>(Legacy <code>ScreenRes.txt</code>: <code>{esc(screenres)}</code>)</em>"
+        if screenres
+        else ""
+    )
+    dmd_note = (
+        f" <em>(Legacy <code>DmdDevice.ini [virtualdmd]</code>: <code>{esc(dmd_global)}</code>)</em>"
+        if dmd_global
+        else ""
+    )
     items: list[dict[str, Any]] = [
         {
             "id": "install-109",
@@ -458,7 +474,19 @@ def _build_checklist(plans: list[core.TablePlan], dest_tables: Path | None) -> l
                 f"Launch <code>VPinballX_BGFX64.exe</code> once, point Tables to <code>{esc(dest_label)}</code>, "
                 "and configure <strong>Displays (F12)</strong>, <strong>SDL Input</strong>, "
                 "<strong>Audio/SSF</strong>, and built-in <strong>Plugins</strong> "
-                "(PinMAME, B2S, ScoreView, Serum, VNI, AltSound, FlexDMD, PUP, DOF)."
+                f"(PinMAME, B2S, ScoreView, Serum, VNI, AltSound, FlexDMD, PUP, DOF).{screenres_note}"
+            ),
+            "jump": None,
+        },
+        {
+            "id": "configure-scoreview",
+            "html": (
+                "<strong>Set ScoreView (DMD) once globally:</strong> VPX 10.9 renders both PinMAME and "
+                "FlexDMD through its built-in <strong>ScoreView</strong> window (not Freezy's "
+                "<code>DmdDevice.ini</code>). Press <strong>F12</strong> on any table, set ScoreView's "
+                "display, position, 4:1 size (removes top/bottom black bars), and DMD brightness/style, "
+                "and <strong>save globally</strong> to <code>VPinballX.ini</code> &mdash; this fixes every "
+                f"table at once so you do not need to reconfigure tables individually.{dmd_note}"
             ),
             "jump": None,
         },
@@ -530,8 +558,9 @@ def _build_checklist(plans: list[core.TablePlan], dest_tables: Path | None) -> l
                 "html": (
                     f"Review <strong>{config_override_tables}</strong> table(s) with legacy config overrides "
                     "(<code>DmdDevice.ini</code>, <code>B2STableSettings.xml</code>, Popper "
-                    "<code>AltRunMode</code>/<code>ALTEXE</code>, or <code>.res</code>) and adjust "
-                    "ScoreView/B2S via F12 where needed."
+                    "<code>AltRunMode</code>/<code>ALTEXE</code>, or <code>.res</code>). Setting ScoreView "
+                    "globally above covers most <code>DmdDevice.ini</code> entries &mdash; only add per-table "
+                    "F12 overrides for special layouts (e.g., hiding the DMD for a PuP-Pack)."
                 ),
                 "jump": "config-override",
             }
@@ -590,6 +619,8 @@ class MigratorAppState:
         self.last_plans: list[core.TablePlan] = []
         self.last_size_estimate: core.SizeEstimate | None = None
         self.last_dest: Path | None = None
+        self.last_dmd_global: str | None = None
+        self.last_screenres: str | None = None
         self.last_media_only: bool = False
         self.last_downgraded: bool = False
         self.last_skipped_ignore: int = 0
@@ -835,7 +866,12 @@ class MigratorAppState:
                     _serialize_plan(p, mode_label, migrated=(p.stem in self.migrated_stems))
                     for p in self.last_plans
                 ]
-                payload["checklist"] = _build_checklist(self.last_plans, self.last_dest)
+                payload["checklist"] = _build_checklist(
+                    self.last_plans,
+                    self.last_dest,
+                    dmd_global=self.last_dmd_global,
+                    screenres=self.last_screenres,
+                )
             return payload
 
     def _archive_once_per_session(self, path: Path) -> Path | None:
@@ -1028,6 +1064,8 @@ class MigratorAppState:
                 self.last_plans = plans
                 self.last_size_estimate = size_est
                 self.last_dest = cabinet.dest
+                self.last_dmd_global = cabinet.dmddevice_global
+                self.last_screenres = cabinet.screenres_summary
                 self.last_media_only = media_only
                 self.last_downgraded = downgraded
                 self.last_skipped_ignore = skipped_ignore
@@ -1092,6 +1130,8 @@ class MigratorAppState:
                     is_dry,
                     est,
                     dest_tables=self.last_dest,
+                    dmd_global=self.last_dmd_global,
+                    screenres=self.last_screenres,
                 )
                 out["html_path"] = str(report_html.resolve())
                 self.allowed_open_paths.add(str(report_html.resolve()))
@@ -1293,6 +1333,8 @@ class MigratorAppState:
                     dry_run=False,
                     size_estimate=est,
                     dest_tables=self.last_dest,
+                    dmd_global=self.last_dmd_global,
+                    screenres=self.last_screenres,
                 )
                 report_paths["html_path"] = str(report_html.resolve())
 
