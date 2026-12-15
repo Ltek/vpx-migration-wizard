@@ -2677,12 +2677,17 @@ def print_discovery_summary(discovered: dict[str, DiscoveredPath]) -> None:
 
 
 def resolve_rom(
-    script_rom: str, aliases: dict[str, str], zips: dict[str, Path]
+    script_rom: str,
+    aliases: dict[str, str],
+    zips: dict[str, Path],
+    nvram: dict[str, Path] | None = None,
+    gamelist_families: dict[str, tuple[str, bool]] | None = None,
 ) -> tuple[Path | None, list[str]]:
-    """Find the zip for a script ROM, following VPMAlias when that zip is absent.
+    """Find the zip for a script ROM, following VPMAlias and PinMAME ``<rom>_*`` prefix lookup.
 
     The returned chain is the alias steps from the script name to the zip name.
-    It is empty when the script name has its own zip.
+    It is empty when the script name has its own zip or resolves via PinMAME's
+    native ``<short_name>_*`` revision lookup (e.g. ``poto`` -> ``poto_a32``).
     """
 
     seen: set[str] = set()
@@ -2698,6 +2703,28 @@ def resolve_rom(
             break
         chain.append(target)
         current = target
+
+    # PinMAME native underscore-prefix fallback (e.g. `poto` -> `poto_a32`, `simp` -> `simp_a27`).
+    prefix = current.casefold()
+    if len(prefix) >= 3:
+        under = prefix + "_"
+        candidates = [path for key, path in zips.items() if key.startswith(under)]
+        if candidates:
+            nv_map = nvram or {}
+            gl_map = gamelist_families or {}
+
+            def score(path: Path) -> tuple[int, int, int, str]:
+                key = path.stem.casefold()
+                has_nv = 1 if key in nv_map else 0
+                is_non_proto = 0 if (key in gl_map and gl_map[key][1]) else 1
+                try:
+                    size = path.stat().st_size
+                except OSError:
+                    size = 0
+                return (has_nv, is_non_proto, size, key)
+
+            candidates.sort(key=score, reverse=True)
+            return candidates[0], chain
     return None, chain
 
 
@@ -3196,7 +3223,13 @@ def _attach_rom(
     note on the copy. Returns ``alias.txt`` lines when the name is aliased.
     """
 
-    rom_zip, chain = resolve_rom(rom_name, cabinet.aliases, cabinet.zips)
+    rom_zip, chain = resolve_rom(
+        rom_name,
+        cabinet.aliases,
+        cabinet.zips,
+        nvram=cabinet.nvram,
+        gamelist_families=cabinet.gamelist_families,
+    )
     names_for_state = [rom_name]
     known_vpm_rom = (
         rom_name.casefold() in cabinet.gamelist_families
@@ -3216,7 +3249,11 @@ def _attach_rom(
         if not note:
             plan.base_rom = rom_zip.stem
         names_for_state.append(rom_zip.stem)
-        _add(plan, "COPY", rom_zip, plan.dest_dir / "pinmame" / "roms" / rom_zip.name, "rom", note)
+        zip_note = note
+        if not chain and rom_zip.stem.casefold() != rom_name.casefold():
+            prefix_note = f"PinMAME prefix match for {rom_name}"
+            zip_note = f"{note}; {prefix_note}" if note else prefix_note
+        _add(plan, "COPY", rom_zip, plan.dest_dir / "pinmame" / "roms" / rom_zip.name, "rom", zip_note)
         parents = (
             split_set_parents(
                 rom_zip,
@@ -5552,6 +5589,13 @@ def run_self_test() -> int:
         vpm_plan.rom = "poto"
         _plan_rom(vpm_plan, make_cabinet(zips={}), [], uses_vpinmame=vpm_info.uses_vpinmame)
         assert vpm_plan.missing == ["ROM zip poto"], vpm_plan.missing
+
+        # PinMAME underscore-prefix resolution (e.g. `poto` -> `poto_a32`, `simp` -> `simp_a27`).
+        (roms / "poto_a29.zip").write_bytes(b"a" * 300)
+        (roms / "poto_a32.zip").write_bytes(b"b" * 1500)
+        zips_poto = zip_index(roms, DirCache())
+        poto_zip, poto_chain = resolve_rom("poto", {}, zips_poto)
+        assert poto_zip is not None and poto_zip.name == "poto_a32.zip" and poto_chain == []
 
         document = root / "VPReg.stg"
         document.write_bytes(empty_compound_file())
