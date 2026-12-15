@@ -3920,9 +3920,15 @@ class Cabinet:
     def open(cls, args: argparse.Namespace) -> "Cabinet":
         cache = DirCache()
         layout = layout_for(args)
-        if not layout.tables.is_dir():
+        media_only = bool(getattr(args, "media_only", False))
+        if not media_only and not layout.tables.is_dir():
             raise SystemExit(f"Tables folder not found: {layout.tables}")
+        if media_only and not layout.dest.is_dir():
+            raise SystemExit(f"Destination Tables folder not found: {layout.dest}")
+        if media_only and not layout.media_root.is_dir():
+            raise SystemExit(f"Popper media folder not found: {layout.media_root}")
         skip_menu = bool(getattr(args, "skip_menu_media", False))
+        copy_media = True if media_only else (not bool(getattr(args, "no_media", False)))
         cabinet = cls(
             vpx_root=layout.vpx_root,
             vpinmame=layout.vpinmame,
@@ -3934,16 +3940,16 @@ class Cabinet:
             media_root=layout.media_root,
             pup_root=layout.pup_root,
             dest=layout.dest,
-            vpxtool=find_vpxtool(args.vpxtool),
+            vpxtool=None if media_only else find_vpxtool(args.vpxtool),
             cache=cache,
-            aliases=load_aliases(layout.alias_file, layout.extra_alias_files),
-            zips=zip_index(layout.roms, cache) if layout.roms.is_dir() else {},
-            nvram=stem_index(layout.nvram, ".nv", cache) if layout.nvram.is_dir() else {},
-            cfg=stem_index(layout.cfg, ".cfg", cache) if layout.cfg.is_dir() else {},
+            aliases={} if media_only else load_aliases(layout.alias_file, layout.extra_alias_files),
+            zips={} if (media_only or not layout.roms.is_dir()) else zip_index(layout.roms, cache),
+            nvram={} if (media_only or not layout.nvram.is_dir()) else stem_index(layout.nvram, ".nv", cache),
+            cfg={} if (media_only or not layout.cfg.is_dir()) else stem_index(layout.cfg, ".cfg", cache),
             altsound={},
             altcolor={},
             pupvideos={},
-            povs=stem_index(layout.pov_dir, ".pov", cache) if layout.pov_dir.is_dir() else {},
+            povs={} if (media_only or not layout.pov_dir.is_dir()) else stem_index(layout.pov_dir, ".pov", cache),
             scripts={},
             user_files={},
             dmd_dirs={},
@@ -3953,10 +3959,10 @@ class Cabinet:
             empty_vpreg=bool(args.empty_vpreg),
             parked_b2s=parse_parked_b2s(args.parked_b2s),
             split_parents=not args.no_split_parents,
-            samples=zip_index(layout.samples, cache) if layout.samples.is_dir() else {},
-            clone_parents=load_pinmame_clones(layout.vpinmame),
-            gamelist_families=load_gamelist_families(layout.vpinmame),
-            b2s_settings=load_b2s_settings(layout.tables),
+            samples={} if (media_only or not layout.samples.is_dir()) else zip_index(layout.samples, cache),
+            clone_parents={} if media_only else load_pinmame_clones(layout.vpinmame),
+            gamelist_families={} if media_only else load_gamelist_families(layout.vpinmame),
+            b2s_settings=set() if media_only else load_b2s_settings(layout.tables),
             rom_overrides=(
                 dict(args._config_overrides.rom_overrides)
                 if isinstance(getattr(args, "_config_overrides", None), ConfigOverrides)
@@ -3967,50 +3973,51 @@ class Cabinet:
                 if isinstance(getattr(args, "_config_overrides", None), ConfigOverrides)
                 else {}
             ),
-            copy_media=not bool(getattr(args, "no_media", False)),
+            copy_media=copy_media,
             prefer_vpxtool=bool(args.vpxtool),
         )
-        if layout.altsound.is_dir():
-            cabinet.altsound = {
-                name: path
-                for name, path in cache.list(layout.altsound).items()
-                if path.is_dir()
-            }
-        if layout.altcolor.is_dir():
-            cabinet.altcolor = {
-                name: path
-                for name, path in cache.list(layout.altcolor).items()
-                if path.is_dir()
-            }
-        if layout.pup_root.is_dir():
-            cabinet.pupvideos = {
-                name: path for name, path in cache.list(layout.pup_root).items() if path.is_dir()
-            }
-        if cabinet.scripts_dir.is_dir():
-            cabinet.scripts = {
-                name: path
-                for name, path in cache.list(cabinet.scripts_dir).items()
-                if path.is_file() and name.endswith(".vbs")
-            }
-        if cabinet.user_dir.is_dir():
-            cabinet.user_files = {
-                name: path
-                for name, path in cache.list(cabinet.user_dir).items()
-                if path.is_file()
-            }
-            vpreg_path = cabinet.user_files.get("vpreg.stg")
-            if vpreg_path is not None and not cabinet.empty_vpreg:
-                try:
-                    cabinet.vpreg_storages = read_vpreg_storages(vpreg_path)
-                except Exception:
-                    cabinet.vpreg_storages = {}
-        cabinet.dmd_dirs = dmd_directories(layout.tables, cache)
-        if cabinet.music.is_dir():
-            for directory, _dirs, files in os.walk(cabinet.music):
-                for filename in files:
-                    cabinet.music_by_name.setdefault(filename.casefold(), []).append(
-                        Path(directory) / filename
-                    )
+        if not media_only:
+            if layout.altsound.is_dir():
+                cabinet.altsound = {
+                    name: path
+                    for name, path in cache.list(layout.altsound).items()
+                    if path.is_dir()
+                }
+            if layout.altcolor.is_dir():
+                cabinet.altcolor = {
+                    name: path
+                    for name, path in cache.list(layout.altcolor).items()
+                    if path.is_dir()
+                }
+            if layout.pup_root.is_dir():
+                cabinet.pupvideos = {
+                    name: path for name, path in cache.list(layout.pup_root).items() if path.is_dir()
+                }
+            if cabinet.scripts_dir.is_dir():
+                cabinet.scripts = {
+                    name: path
+                    for name, path in cache.list(cabinet.scripts_dir).items()
+                    if path.is_file() and name.endswith(".vbs")
+                }
+            if cabinet.user_dir.is_dir():
+                cabinet.user_files = {
+                    name: path
+                    for name, path in cache.list(cabinet.user_dir).items()
+                    if path.is_file()
+                }
+                vpreg_path = cabinet.user_files.get("vpreg.stg")
+                if vpreg_path is not None and not cabinet.empty_vpreg:
+                    try:
+                        cabinet.vpreg_storages = read_vpreg_storages(vpreg_path)
+                    except Exception:
+                        cabinet.vpreg_storages = {}
+            cabinet.dmd_dirs = dmd_directories(layout.tables, cache)
+            if cabinet.music.is_dir():
+                for directory, _dirs, files in os.walk(cabinet.music):
+                    for filename in files:
+                        cabinet.music_by_name.setdefault(filename.casefold(), []).append(
+                            Path(directory) / filename
+                        )
         if cabinet.copy_media and layout.media_root.is_dir():
             cabinet.media, cabinet.media_labels = index_media(
                 layout.media_root, cache, skip_menu=skip_menu
@@ -4048,6 +4055,46 @@ def index_media(
         media[folder_name] = by_stem
         labels[folder_name] = label
     return media, labels
+
+
+def discover_dest_tables(dest_tables: Path) -> list[tuple[Path, Path]]:
+    """Find already-migrated per-table folders under ``dest_tables`` for ``--media-only``.
+
+    Returns ``[(table_dir, vpx_path), ...]`` sorted by folder name.
+    """
+
+    found: list[tuple[Path, Path]] = []
+    if not dest_tables.is_dir():
+        return found
+    for child in sorted(dest_tables.iterdir(), key=lambda p: p.name.casefold()):
+        if not child.is_dir():
+            continue
+        vpx_files = sorted(
+            (p for p in child.iterdir() if p.is_file() and p.suffix.casefold() == ".vpx"),
+            key=lambda p: p.name.casefold(),
+        )
+        if not vpx_files:
+            continue
+        exact = next((p for p in vpx_files if p.stem.casefold() == child.name.casefold()), None)
+        found.append((child, exact or vpx_files[0]))
+    return found
+
+
+def plan_media_only(
+    dest_dir: Path,
+    vpx: Path,
+    cabinet: Cabinet,
+    popper_games: dict[str, PopperRecord],
+) -> TablePlan:
+    """Plan only Popper media transfers for an already-migrated table folder."""
+
+    plan = TablePlan(stem=vpx.stem, vpx=vpx, dest_dir=dest_dir, rom_source="media-only")
+    popper = popper_games.get(vpx.name.casefold()) or popper_games.get(
+        f"{dest_dir.name}.vpx".casefold()
+    )
+    plan.used_popper = popper is not None
+    _plan_media(plan, cabinet, popper)
+    return plan
 
 
 def discover_tables(
@@ -4811,6 +4858,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--recursive", action="store_true", help="Also scan subfolders under --source-tables for .vpx files")
     parser.add_argument("--include-tests", action="store_true", help="Also migrate tables named in the Popper IgnoreFileScan list")
     parser.add_argument("--no-media", action="store_true", help="Skip copying Popper media into each table's medias/ folder (useful when Popper keeps reading POPMedia)")
+    parser.add_argument("--media-only", action="store_true", help="Sync only Popper media into already-migrated folders under --dest-tables (fast; works even after --move)")
     parser.add_argument("--skip-menu-media", action="store_true", help="Skip Popper's Menu media folder instead of copying per-table Menu videos")
     parser.add_argument("--empty-vpreg", action="store_true", help="Write an empty user/VPReg.stg in every table instead of splitting/copying the shared registry")
     parser.add_argument("--no-split-parents", action="store_true", help="Do not copy split-set parent ROM zips")
@@ -4983,10 +5031,18 @@ def run_interactive(args: argparse.Namespace) -> int:
     print("  1. Preview full cabinet (dry-run -> CSV + HTML report) [Recommended]")
     print("  2. Test-migrate 1 single table first (--only)")
     print("  3. Run full migration now (--execute)")
-    print("  4. Exit (config saved)")
-    action = _prompt("Choose an action (1/2/3/4)", "1")
-    if action == "4":
+    print("  4. Sync Popper media only into existing 10.9 folders (--media-only)")
+    print("  5. Exit (config saved)")
+    action = _prompt("Choose an action (1/2/3/4/5)", "1")
+    if action == "5":
         return 0
+    if action == "4":
+        args.media_only = True
+        args.no_media = False
+        exec_ans = _prompt("Execute media sync now (y) or dry-run preview only (n)?", "n").casefold()
+        args.execute = exec_ans in {"y", "yes"}
+        args.dry_run = not args.execute
+        return run(args)
     if action == "2":
         tables_item = discovered.get("source_tables")
         if tables_item is None or tables_item.path is None or not tables_item.path.is_dir():
@@ -5047,6 +5103,9 @@ def run(args: argparse.Namespace) -> int:
     if args.move and args.hardlink:
         eprint("Both --move and --hardlink were given; using --hardlink (non-destructive).")
         args.move = False
+    media_only = bool(getattr(args, "media_only", False))
+    if media_only and getattr(args, "no_media", False):
+        args.no_media = False
     dry_run = not args.execute
     if dry_run and not args.dry_run:
         eprint("No --execute flag. Previewing only. Pass --execute to apply the plan.")
@@ -5057,12 +5116,15 @@ def run(args: argparse.Namespace) -> int:
         raise
     except OSError as exc:
         raise SystemExit(f"Could not read the cabinet folders: {exc}") from exc
-    if not cabinet.vpinmame.is_dir():
-        eprint(f"warning: VPinMAME folder not found: {cabinet.vpinmame}")
-    if cabinet.prefer_vpxtool and cabinet.vpxtool:
-        eprint(f"script extractor: vpxtool ({cabinet.vpxtool})")
+    if media_only:
+        eprint(f"mode: media-only (syncing from {cabinet.media_root} into {cabinet.dest})")
     else:
-        eprint("script extractor: built-in CFB reader (zero-dependency)")
+        if not cabinet.vpinmame.is_dir():
+            eprint(f"warning: VPinMAME folder not found: {cabinet.vpinmame}")
+        if cabinet.prefer_vpxtool and cabinet.vpxtool:
+            eprint(f"script extractor: vpxtool ({cabinet.vpxtool})")
+        else:
+            eprint("script extractor: built-in CFB reader (zero-dependency)")
 
     layout = layout_for(args)
     database = layout.popper_db
@@ -5074,21 +5136,27 @@ def run(args: argparse.Namespace) -> int:
     if popper_games:
         eprint(f"Popper game records: {len(popper_games)}")
 
-    tables, skipped = discover_tables(
-        cabinet, args.include_tests, layout.skip_stems, recursive=bool(args.recursive)
-    )
-    eprint(f"scanning {len(tables)} tables ({skipped} skipped from IgnoreFileScan)")
     plans: list[TablePlan] = []
-    for index, vpx in enumerate(tables, start=1):
-        eprint(f"scan {index}/{len(tables)} {vpx.stem}")
-        try:
-            plans.append(analyze_table(vpx, cabinet, popper_games))
-        except Exception as exc:  # keep scanning the rest of the cabinet
-            plan = TablePlan(stem=vpx.stem, vpx=vpx, dest_dir=cabinet.dest / vpx.stem)
-            plan.error = str(exc)
-            plan.warnings.append(f"scan failed: {exc}")
-            plans.append(plan)
-            traceback.print_exc()
+    if media_only:
+        dest_tables = discover_dest_tables(cabinet.dest)
+        eprint(f"scanning {len(dest_tables)} migrated table folders under {cabinet.dest}")
+        for dest_dir, vpx in dest_tables:
+            plans.append(plan_media_only(dest_dir, vpx, cabinet, popper_games))
+    else:
+        tables, skipped = discover_tables(
+            cabinet, args.include_tests, layout.skip_stems, recursive=bool(args.recursive)
+        )
+        eprint(f"scanning {len(tables)} tables ({skipped} skipped from IgnoreFileScan)")
+        for index, vpx in enumerate(tables, start=1):
+            eprint(f"scan {index}/{len(tables)} {vpx.stem}")
+            try:
+                plans.append(analyze_table(vpx, cabinet, popper_games))
+            except Exception as exc:  # keep scanning the rest of the cabinet
+                plan = TablePlan(stem=vpx.stem, vpx=vpx, dest_dir=cabinet.dest / vpx.stem)
+                plan.error = str(exc)
+                plan.warnings.append(f"scan failed: {exc}")
+                plans.append(plan)
+                traceback.print_exc()
     downgraded = apply_share_policy(plans, args.move, hardlink=bool(args.hardlink))
     if downgraded:
         eprint(
@@ -5837,6 +5905,35 @@ def run_self_test() -> int:
         assert cli_args.source_tables == str(games)
 
         html_out = cabinet_path / "report.html"
+        # --media-only syncs Popper media into existing destination table folders even when source Tables is empty.
+        mo_dest = cabinet_path / "migrated_109" / "Tables"
+        (mo_dest / "Attack").mkdir(parents=True)
+        (mo_dest / "Attack" / "Attack.vpx").write_bytes(b"vpx")
+        (media / "BackGlass").mkdir(parents=True, exist_ok=True)
+        (media / "BackGlass" / "Attack.mp4").write_bytes(b"bg-video")
+        (media / "PlayField").mkdir(parents=True, exist_ok=True)
+        (media / "PlayField" / "Attack.mp4").write_bytes(b"pf-video")
+        (media / "Wheel").mkdir(parents=True, exist_ok=True)
+        (media / "Wheel" / "Attack.png").write_bytes(b"wheel-img")
+        mo_args = build_parser().parse_args(
+            [
+                "--media-only",
+                "--execute",
+                "--no-config",
+                "--no-html",
+                "--source-tables",
+                str(cabinet_path / "nonexistent_source_tables"),
+                "--source-popper-media",
+                str(media),
+                "--dest-tables",
+                str(mo_dest),
+            ]
+        )
+        assert run(mo_args) == 0
+        assert (mo_dest / "Attack" / "medias" / "(Backglass) Attack.mp4").read_bytes() == b"bg-video"
+        assert (mo_dest / "Attack" / "medias" / "(Playfield) Attack.mp4").read_bytes() == b"pf-video"
+        assert (mo_dest / "Attack" / "medias" / "(Wheel) Attack.png").read_bytes() == b"wheel-img"
+
         sample_plan = TablePlan(
             stem="Cheech & Chong <Test>",
             vpx=games / "Sample & Test.vpx",

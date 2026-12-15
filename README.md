@@ -237,6 +237,7 @@ Yes — you can stage the entire VPX 10.9 `Tables` folder offline from a full ca
 | `--parked-b2s MODE` | Restore parked backglasses as `.directb2s`: `auto` (default, XML-sniffs any parked backglass like `.directb2s.bak`, `.directb2s.disabled`, `.BG`), `none` to disable, or comma-separated extensions. |
 | `--include-tests` | Also migrate tables listed in Popper's `IgnoreFileScan`. |
 | `--no-media` | Skip copying Popper media into each table's `medias/` folder (useful if Popper will keep reading your existing `POPMedia` folder). |
+| `--media-only` | Sync only Popper media into already-migrated folders under `--dest-tables` (fast; works even if you originally used `--move` or `--no-media`). |
 | `--skip-menu-media` | Skip Popper's `Menu` folder instead of copying per-table `(Menu)` media. |
 | `--no-html` | Skip generating `migration_report.html` (write CSV only). |
 | `--self-test` | Run built-in parser, CFB reader/writer, config, and planning checks. |
@@ -248,5 +249,5 @@ Any `--source-*` flag overrides both the INI file and Popper DB. Setting `--sour
 This tool intentionally leaves `PUPDatabase.db` untouched so your 10.8 cabinet stays playable during the transition:
 
 1. Install VPX 10.9 x64 alongside your 10.8 install and run `VPinballX_BGFX64.exe` once to set your Tables folder and display layout (`ScreenRes.txt` is not used by 10.9).
-2. Add a new **VPX 10.9** emulator in PinUP Popper launching `VPinballX_BGFX64.exe -play "[GAMEFULLNAME]"` with **subfolder scanning** enabled. You can point its media directory (`DirMedia`) straight at your existing `POPMedia\Visual Pinball X` folder to avoid duplicate media (and pass `--no-media`, or use `--hardlink` on the same drive if you also want self-contained `medias/` folders for VPX 10.9's built-in browser).
+2. Add a new **VPX 10.9** emulator in PinUP Popper launching `VPinballX_BGFX64.exe -play "[GAMEFULLNAME]"` with **subfolder scanning** enabled. You can point its media directory (`DirMedia`) straight at your existing `POPMedia\Visual Pinball X` folder to avoid duplicate media (and pass `--no-media`, or use `--hardlink` on the same drive if you also want self-contained `medias/` folders for VPX 10.9's built-in browser). If you migrate with `--no-media` today and want `medias/` later, run `python migrate_vpx109.py --media-only --execute` (works even after `--move`).
 3. Test individual tables directly in VPX 10.9 first, review any warnings in `migration_report.html` (such as `.pac` colorizations or `B2STableSettings.xml` overrides), and widen your Popper playlist SQL to include both emulators while transitioning.
