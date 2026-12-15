@@ -33,6 +33,14 @@ VPX 10.9 moves to a clean **folder-per-table** layout where each table and all o
 
 ---
 
+## Video Demo
+
+Watch a quick walkthrough of the Local Web UI, cabinet scanning, and migration workflow on YouTube:
+
+[![VPX 10.8 to 10.9 Cabinet Migrator Demo Video](docs/video-thumbnail.jpg)](https://www.youtube.com/watch?v=UATYtVv6d40)
+
+---
+
 ## Screenshots (Offline HTML Report)
 
 Every dry-run and migration generates a self-contained `migration_report.html` with summary cards, instant search, category filter pills, and expandable per-table file lists:
