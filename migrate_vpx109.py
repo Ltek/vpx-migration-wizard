@@ -190,6 +190,7 @@ SERUM_EXT = {".crz", ".crom", ".cromc"}
 VNI_EXT = {".vni", ".pal", ".pac"}
 SKIP_COLOR_EXT = {".bak", ".ds_store"}
 USER_DENY = {"log.txt", "user.txt", "vpreg.stg", "vpsaveedit.exe"}
+VPM_HW_VBS = CORE_VBS - {"core.vbs", "controller.vbs", "vpmkeys.vbs", "b2s.vbs"}
 PATH_IDENTS = {
     "curdir",
     "userdirectory",
@@ -230,6 +231,7 @@ QUOTE_RE = re.compile(r'"([^"]*)"')
 SAVEVALUE_CALL_RE = re.compile(r"(?i)(?<![\w])(?:SaveValue|LoadValue)\s*(?:\(\s*|\s+)([^,\r\n]+)")
 SAVEVALUE_RE = re.compile(r"(?i)(?<![\w])(?:SaveValue|LoadValue)\b")
 VPINSPA_RE = re.compile(r'(?i)CreateObject\s*\(\s*"VPinSPA\.Controller"\s*\)')
+LOADVPM_CALL_RE = re.compile(r"(?i)^(?:Call\s+)?LoadVPM\b")
 SELECT_CASE_RE = re.compile(r"(?i)^Select\s+Case\s+([A-Za-z_][\w]*)\b")
 CASE_RE = re.compile(r"(?i)^Case\s+(.+)$")
 IF_EQ_RE = re.compile(r"(?i)^(?:If|ElseIf)\s+([A-Za-z_][\w]*)\s*=\s*([^\s]+)\s+Then(?:\s+(.*))?$")
@@ -261,6 +263,7 @@ class ScriptInfo:
     quoted: list[str] = field(default_factory=list)
     vpreg_keys: list[str] = field(default_factory=list)
     uses_vpreg: bool = False
+    uses_vpinmame: bool = False
     uses_vpinspa: bool = False
 
 
@@ -1223,6 +1226,8 @@ def parse_script(text: str) -> ScriptInfo:
     for statement in statements:
         if VPINSPA_RE.search(statement):
             info.uses_vpinspa = True
+        if LOADVPM_CALL_RE.match(statement):
+            info.uses_vpinmame = True
 
         # Track Select Case / Case / End Select
         sel = SELECT_CASE_RE.match(statement)
@@ -1365,6 +1370,8 @@ def parse_script(text: str) -> ScriptInfo:
                 filename += ".vbs"
             if filename:
                 info.includes.append(filename)
+                if filename.casefold() in VPM_HW_VBS:
+                    info.uses_vpinmame = True
 
         project = PROJECT_RE.search(statement)
         if project:
@@ -2731,6 +2738,7 @@ def analyze_table(
         info.alternate_roms.extend(extra.alternate_roms)
         info.vpreg_keys.extend(extra.vpreg_keys)
         info.uses_vpreg = info.uses_vpreg or extra.uses_vpreg
+        info.uses_vpinmame = info.uses_vpinmame or extra.uses_vpinmame
         info.uses_vpinspa = info.uses_vpinspa or extra.uses_vpinspa
         if not info.roms:
             info.roms.extend(extra.roms)
@@ -2903,7 +2911,13 @@ def _table_file_transfers(
         _add(plan, "COPY", pov, dest / f"{plan.stem}.pov", "pov")
 
     if plan.rom:
-        _plan_rom(plan, cabinet, info.alternate_roms, info.uses_vpinspa)
+        _plan_rom(
+            plan,
+            cabinet,
+            info.alternate_roms,
+            uses_vpinmame=info.uses_vpinmame,
+            uses_vpinspa=info.uses_vpinspa,
+        )
         _plan_color_and_sound(plan, cabinet)
         _plan_pup(plan, cabinet)
     elif plan.pup_explicit and plan.pup_pack:
@@ -3092,11 +3106,21 @@ def _plan_rom(
     plan: TablePlan,
     cabinet: "Cabinet",
     alternate_names: Sequence[str],
+    uses_vpinmame: bool = True,
     uses_vpinspa: bool = False,
 ) -> None:
     assert plan.rom is not None
     alias_lines: list[str] = []
-    alias_lines.extend(_attach_rom(plan, cabinet, plan.rom, "", uses_vpinspa=uses_vpinspa))
+    alias_lines.extend(
+        _attach_rom(
+            plan,
+            cabinet,
+            plan.rom,
+            "",
+            uses_vpinmame=uses_vpinmame,
+            uses_vpinspa=uses_vpinspa,
+        )
+    )
     seen = {plan.rom.casefold()}
     if plan.base_rom:
         seen.add(plan.base_rom.casefold())
@@ -3106,7 +3130,16 @@ def _plan_rom(
             continue
         seen.add(key)
         plan.alternate_roms.append(name)
-        alias_lines.extend(_attach_rom(plan, cabinet, name, f"alternate ROM {name}"))
+        alias_lines.extend(
+            _attach_rom(
+                plan,
+                cabinet,
+                name,
+                f"alternate ROM {name}",
+                uses_vpinmame=uses_vpinmame,
+                uses_vpinspa=uses_vpinspa,
+            )
+        )
     if alias_lines:
         # One alias file per table. Later lines override earlier ones in PinMAME.
         unique_lines = list(dict.fromkeys(alias_lines))
@@ -3127,6 +3160,7 @@ def _attach_rom(
     cabinet: "Cabinet",
     rom_name: str,
     note: str,
+    uses_vpinmame: bool = True,
     uses_vpinspa: bool = False,
 ) -> list[str]:
     """Copy one ROM zip, its split-set parent, samples, and its nvram and cfg.
@@ -3137,10 +3171,18 @@ def _attach_rom(
 
     rom_zip, chain = resolve_rom(rom_name, cabinet.aliases, cabinet.zips)
     names_for_state = [rom_name]
+    known_vpm_rom = (
+        rom_name.casefold() in cabinet.gamelist_families
+        or (bool(chain) and chain[-1].casefold() in cabinet.gamelist_families)
+        or bool(chain)
+    )
+    expect_rom = uses_vpinmame or known_vpm_rom
     if rom_zip is None:
-        if not uses_vpinspa or note:
+        if expect_rom and (not uses_vpinspa or note):
             label = f"alternate ROM zip {rom_name}" if note else f"ROM zip {rom_name}"
             plan.missing.append(label)
+        elif not expect_rom and not note and not uses_vpinspa:
+            plan.rom_source = "non-ROM (Original/EM)"
         if not note:
             plan.base_rom = chain[-1] if chain else rom_name
     else:
@@ -4187,7 +4229,9 @@ def write_html_report(
         rom_bits: list[str] = []
         if plan.rom:
             rom_bits.append(f"<code>{esc(plan.rom)}</code>")
-            if plan.base_rom and plan.base_rom.casefold() != plan.rom.casefold():
+            if plan.rom_source == "non-ROM (Original/EM)":
+                rom_bits.append("<div class='sub'>non-ROM (Original/EM)</div>")
+            elif plan.base_rom and plan.base_rom.casefold() != plan.rom.casefold():
                 rom_bits.append(f"&rarr; <code>{esc(plan.base_rom)}</code>")
         else:
             rom_bits.append("<span class='muted'>(none)</span>")
@@ -5283,6 +5327,34 @@ def run_self_test() -> int:
         assert merged_aliases["foo_mod"] == "foo_base"
         assert merged_aliases["bar_mod"] == "bar_new"
         assert merged_aliases["baz_mod"] == "baz_base"
+
+        # Original/EM tables with cGameName but no LoadVPM or hardware VBS should not flag missing ROM.
+        orig_script = """
+        Const cGameName = "woz_original"
+        ExecuteGlobal GetTextFile("core.vbs")
+        ExecuteGlobal GetTextFile("controller.vbs")
+        Sub LoadVPM(a, b, c)
+            Set Controller = CreateObject("VPinMAME.Controller")
+        End Sub
+        """
+        orig_info = parse_script(orig_script)
+        assert orig_info.uses_vpinmame is False
+        orig_plan = TablePlan(stem="WoZ", vpx=root / "WoZ.vpx", dest_dir=root / "out" / "WoZ")
+        orig_plan.rom = "woz_original"
+        _plan_rom(orig_plan, make_cabinet(zips={}), [], uses_vpinmame=orig_info.uses_vpinmame)
+        assert orig_plan.missing == [], orig_plan.missing
+        assert orig_plan.rom_source == "non-ROM (Original/EM)"
+
+        vpm_script = """
+        Const cGameName = "poto"
+        LoadVPM "01120100", "de.vbs", 3.12
+        """
+        vpm_info = parse_script(vpm_script)
+        assert vpm_info.uses_vpinmame is True
+        vpm_plan = TablePlan(stem="POTO", vpx=root / "POTO.vpx", dest_dir=root / "out" / "POTO")
+        vpm_plan.rom = "poto"
+        _plan_rom(vpm_plan, make_cabinet(zips={}), [], uses_vpinmame=vpm_info.uses_vpinmame)
+        assert vpm_plan.missing == ["ROM zip poto"], vpm_plan.missing
 
         document = root / "VPReg.stg"
         document.write_bytes(empty_compound_file())
