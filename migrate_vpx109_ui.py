@@ -561,7 +561,7 @@ class MigratorAppState:
         access_pin: str | None = None,
         require_pin_always: bool = False,
     ) -> None:
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.csrf_token = secrets.token_urlsafe(24)
         self.lan_mode = bool(lan_mode)
         self.access_pin = (
@@ -703,7 +703,7 @@ class MigratorAppState:
             self.exclude = set(loaded.exclude)
             self.rom_overrides = dict(loaded.rom_overrides)
             self.pup_overrides = dict(loaded.pup_overrides)
-            return self.get_state_payload(include_tables=False)
+        return self.get_state_payload(include_tables=False)
 
     def save_config(
         self,
@@ -2984,6 +2984,11 @@ def run_ui_self_test() -> int:
                 {"config_path": str(cfg_file), "paths": paths, "options": opts},
             )
             assert Path(saved["saved"]).is_file()
+            # Reload saved config via API and via fresh MigratorAppState startup (regression check for lock deadlock)
+            reloaded = post_json("/api/load-config", {"config_path": str(cfg_file)})
+            assert Path(reloaded["paths"]["dest_tables"]) == dest_dir
+            fresh_state = MigratorAppState(config_path=cfg_file, no_config=False)
+            assert Path(fresh_state.paths["dest_tables"]) == dest_dir
 
             # 5. Scan cabinet and poll until complete
             post_json("/api/scan", {"paths": paths, "options": opts, "media_only": False})
