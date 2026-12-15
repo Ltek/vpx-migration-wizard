@@ -880,7 +880,7 @@ class MigratorAppState:
                 dest_tables = core.discover_dest_tables(cabinet.dest)
                 with self.lock:
                     self.job["total"] = len(dest_tables)
-                    self.job["message"] = f"Scanning {len(dest_tables)} migrated table folder(s) for media..."
+                    self.job["message"] = f"Step 1/2: Scanning {len(dest_tables)} migrated table folder(s) for media..."
                 for idx, (dest_dir, vpx) in enumerate(dest_tables, start=1):
                     if self.cancel_event.is_set():
                         with self.lock:
@@ -900,7 +900,7 @@ class MigratorAppState:
                 )
                 with self.lock:
                     self.job["total"] = len(tables)
-                    self.job["message"] = f"Scanning {len(tables)} table(s)..."
+                    self.job["message"] = f"Step 1/2: Scanning {len(tables)} table(s)..."
                 for idx, vpx in enumerate(tables, start=1):
                     if self.cancel_event.is_set():
                         with self.lock:
@@ -919,16 +919,36 @@ class MigratorAppState:
                         plans.append(plan)
 
             with self.lock:
-                self.job["current_item"] = "Computing shared-asset policy & disk space estimates..."
+                self.job["current"] = 0
+                self.job["total"] = len(plans)
+                self.job["message"] = f"Step 2/2: Calculating disk sizes for {len(plans)} table(s)..."
+                self.job["current_item"] = "Applying shared-asset policy..."
 
             downgraded = core.apply_share_policy(
                 plans, bool(args.move), hardlink=bool(args.hardlink)
             )
+
+            def on_size_progress(idx: int, total: int, stem: str, running_bytes: int) -> None:
+                with self.lock:
+                    self.job["current"] = idx
+                    self.job["total"] = total
+                    self.job["message"] = (
+                        f"Step 2/2: Calculating disk sizes ({core.format_bytes(running_bytes)} so far)..."
+                    )
+                    self.job["current_item"] = stem
+
             size_est = core.compute_size_estimates(
                 plans,
                 move=bool(args.move) and not downgraded,
                 hardlink=bool(args.hardlink),
+                progress_cb=on_size_progress,
+                cancel_check=self.cancel_event.is_set,
             )
+            if self.cancel_event.is_set():
+                with self.lock:
+                    self.job["status"] = "cancelled"
+                    self.job["message"] = "Scan cancelled."
+                return
             claimed = {
                 core.source_key(tr.source)
                 for p in plans
@@ -989,6 +1009,7 @@ class MigratorAppState:
                 selected,
                 move=bool(args.move) and not self.last_downgraded,
                 hardlink=bool(args.hardlink),
+                reuse_existing=True,
             )
             core.write_report(selected, report_csv, dry_run)
             out: dict[str, str] = {"csv_path": str(report_csv.resolve())}
@@ -1006,6 +1027,66 @@ class MigratorAppState:
                 self.allowed_open_paths.add(str(report_html.resolve()))
             self.last_report_paths = dict(out)
             return out
+
+    def set_transfer_mode(self, mode: str) -> dict[str, Any]:
+        """Re-apply copy/hardlink/move policy on already-scanned plans instantaneously (no disk I/O)."""
+
+        cleaned = mode.strip().casefold()
+        if cleaned not in {"copy", "hardlink", "move"}:
+            raise ValueError(f"Unsupported transfer mode: {mode}")
+        with self.lock:
+            if self.job["status"] == "running":
+                raise ValueError("Cannot change transfer mode while a job is running.")
+            self.options["mode"] = cleaned
+            if not self.last_plans:
+                return {"mode": cleaned, "scan_summary": None, "tables": []}
+            # Temporarily ensure all plans are included in global share/size recomputation, then restore selection.
+            prev_selected = {p.stem: p.selected for p in self.last_plans}
+            for p in self.last_plans:
+                p.selected = True
+            downgraded = core.apply_share_policy(
+                self.last_plans,
+                move=(cleaned == "move"),
+                hardlink=(cleaned == "hardlink"),
+            )
+            size_est = core.compute_size_estimates(
+                self.last_plans,
+                move=(cleaned == "move") and not downgraded,
+                hardlink=(cleaned == "hardlink"),
+                reuse_existing=True,
+            )
+            for p in self.last_plans:
+                p.selected = prev_selected.get(p.stem, True)
+            self.last_downgraded = downgraded
+            self.last_size_estimate = size_est
+            return {
+                "mode": cleaned,
+                "downgraded": downgraded,
+                "scan_summary": self._summary_payload(),
+                "tables": [_serialize_plan(p, size_est.mode_label) for p in self.last_plans],
+            }
+
+    def clear_scan(self) -> dict[str, Any]:
+        """Clear cached scan results so the user can edit cabinet paths & scan options safely."""
+
+        with self.lock:
+            if self.job["status"] == "running":
+                raise ValueError("Cannot unlock options while a job is running.")
+            self.last_plans = []
+            self.last_size_estimate = None
+            self.last_report_paths = {}
+            self.job = {
+                "id": self._job_counter,
+                "kind": "idle",
+                "status": "idle",
+                "current": 0,
+                "total": 0,
+                "current_item": "",
+                "message": "Ready. Review cabinet paths and scan options, then click Scan Cabinet.",
+                "error": "",
+                "result": None,
+            }
+            return {"ok": True}
 
     def start_execute(self, stems: list[str]) -> dict[str, Any]:
         with self.lock:
@@ -1097,6 +1178,7 @@ class MigratorAppState:
                 selected_plans,
                 move=bool(args.move) and not self.last_downgraded,
                 hardlink=bool(args.hardlink),
+                reuse_existing=True,
             )
             core.write_report(selected_plans, report_csv, dry_run=False)
             report_paths: dict[str, str] = {"csv_path": str(report_csv.resolve())}
@@ -1181,7 +1263,10 @@ def render_spa_html(
   .subtitle {{ color:var(--muted); margin-top:4px; font-size:13px; }}
   .top-actions {{ display:flex; gap:8px; flex-wrap:wrap; }}
   .panel {{ background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:16px; }}
+  .panel.is-locked {{ border-color:#202938; }}
+  .panel.is-locked .lockable {{ opacity:.62; }}
   .panel-header {{ display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px; }}
+  .toggle.disabled {{ opacity:.5; cursor:not-allowed; }}
   .row {{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; }}
   .grid-2 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:12px; }}
   .field {{ display:flex; flex-direction:column; gap:4px; }}
@@ -1336,88 +1421,93 @@ def render_spa_html(
 
 <div id="banner" class="banner"></div>
 
-<section class="panel">
+<section class="panel" id="paths-panel">
   <div class="panel-header">
-    <h2>1. Cabinet Paths &amp; Auto-Discovery</h2>
     <div class="row">
-      <input id="scan-root" type="text" placeholder="Optional backup drive / root folder (e.g. D:\Backup)" style="width:290px">
-      <button id="btn-browse-scan-root" type="button" class="btn-sm browse-btn">Browse&hellip;</button>
-      <button id="btn-discover" type="button" class="btn-primary btn-sm">Auto-Discover</button>
+      <h2 style="margin:0;">1. Cabinet Paths &amp; Auto-Discovery</h2>
+      <span id="paths-locked-badge" class="badge b-empty" style="display:none;">Locked to current scan</span>
+    </div>
+    <div class="row">
+      <div class="row lockable">
+        <input id="scan-root" type="text" placeholder="Optional backup drive / root folder (e.g. D:\Backup)" style="width:290px">
+        <button id="btn-browse-scan-root" type="button" class="btn-sm browse-btn">Browse&hellip;</button>
+        <button id="btn-discover" type="button" class="btn-primary btn-sm">Auto-Discover</button>
+      </div>
+      <button id="btn-unlock-paths" type="button" class="btn-sm" style="display:none;">Edit Paths / Rescan</button>
     </div>
   </div>
 
-  <div class="grid-2" style="margin-bottom:12px;">
-    <div class="field">
-      <label><span>Destination VPX 10.9 Tables Folder</span><span class="status-dot">target directory</span></label>
-      <div class="input-row">
-        <input id="path-dest_tables" type="text" placeholder="C:\VisualPinball109\Tables">
-        <button type="button" class="btn-sm browse-btn" data-browse="dest_tables" data-kind="dir">Browse&hellip;</button>
+  <div class="lockable">
+    <div class="grid-2" style="margin-bottom:12px;">
+      <div class="field">
+        <label><span>Destination VPX 10.9 Tables Folder</span><span class="status-dot">target directory</span></label>
+        <div class="input-row">
+          <input id="path-dest_tables" type="text" placeholder="C:\VisualPinball109\Tables">
+          <button type="button" class="btn-sm browse-btn" data-browse="dest_tables" data-kind="dir">Browse&hellip;</button>
+        </div>
+      </div>
+      <div class="field">
+        <label><span>Config File (migrate_vpx109.ini)</span><span class="status-dot">optional</span></label>
+        <div class="input-row">
+          <input id="config-path" type="text" placeholder="migrate_vpx109.ini">
+          <button type="button" class="btn-sm browse-btn" data-browse="config_path" data-kind="file">Browse&hellip;</button>
+        </div>
       </div>
     </div>
-    <div class="field">
-      <label><span>Config File (migrate_vpx109.ini)</span><span class="status-dot">optional</span></label>
-      <div class="input-row">
-        <input id="config-path" type="text" placeholder="migrate_vpx109.ini">
-        <button type="button" class="btn-sm browse-btn" data-browse="config_path" data-kind="file">Browse&hellip;</button>
-      </div>
-    </div>
+
+    <div id="primary-paths" class="grid-2"></div>
+
+    <details class="adv">
+      <summary>Advanced Source Paths (Music, User, Scripts, POV, ROMs, NVRAM, AltSound, AltColor, VPMAlias&hellip;)</summary>
+      <div id="advanced-paths" class="grid-2" style="margin-top:10px;"></div>
+    </details>
   </div>
-
-  <div id="primary-paths" class="grid-2"></div>
-
-  <details class="adv">
-    <summary>Advanced Source Paths (Music, User, Scripts, POV, ROMs, NVRAM, AltSound, AltColor, VPMAlias&hellip;)</summary>
-    <div id="advanced-paths" class="grid-2" style="margin-top:10px;"></div>
-  </details>
 </section>
 
-<section class="panel">
-  <h2>2. Migration Options &amp; Scan</h2>
-  <div class="mode-grid" id="mode-grid">
-    <label class="mode-card" data-mode="copy">
-      <input type="radio" name="mode" value="copy" checked>
-      <div><div class="mode-title">Copy (Safest)</div><div class="mode-desc">Leaves your 10.8 install completely untouched.</div></div>
-    </label>
-    <label class="mode-card" data-mode="hardlink">
-      <input type="radio" name="mode" value="hardlink">
-      <div><div class="mode-title">Hardlink (Save Space)</div><div class="mode-desc">Near-zero extra space on same drive; mutable saves still copied.</div></div>
-    </label>
-    <label class="mode-card" data-mode="move">
-      <input type="radio" name="mode" value="move">
-      <div><div class="mode-title">Move Single-Table Files</div><div class="mode-desc">Moves unshared files; always copies shared assets.</div></div>
-    </label>
-  </div>
-
-  <div class="toggle-grid">
-    <label class="toggle"><input id="opt-copy_media" type="checkbox" checked><span>Copy Popper media into <code>medias/</code></span></label>
-    <label class="toggle"><input id="opt-skip_menu_media" type="checkbox"><span>Skip Popper <code>Menu</code> media folder</span></label>
-    <label class="toggle"><input id="opt-recursive" type="checkbox"><span>Scan subfolders (<code>--recursive</code>)</span></label>
-    <label class="toggle"><input id="opt-include_tests" type="checkbox"><span>Include IgnoreFileScan tables</span></label>
-    <label class="toggle"><input id="opt-split_parents" type="checkbox" checked><span>Copy split-set parent ROM zips</span></label>
-    <label class="toggle"><input id="opt-empty_vpreg" type="checkbox"><span>Create empty <code>VPReg.stg</code> (skip split)</span></label>
-  </div>
-
-  <div class="row" style="justify-content:space-between;">
+<section class="panel" id="scan-panel">
+  <div class="panel-header">
     <div class="row">
-      <label for="opt-parked_b2s" class="muted" style="font-size:12px;">Parked backglasses:</label>
-      <select id="opt-parked_b2s" style="width:auto; min-width:190px;">
-        <option value="auto">Auto-detect XML (default)</option>
-        <option value="none">Disabled (none)</option>
-        <option value=".BG,.directb2s.bak">Custom suffixes...</option>
-      </select>
-      <input id="opt-parked_b2s_custom" type="text" placeholder=".BG,.directb2s.bak" style="width:170px; display:none;">
+      <h2 style="margin:0;">2. Scan Options</h2>
+      <span id="scan-locked-badge" class="badge b-empty" style="display:none;">Locked to current scan</span>
     </div>
-    <div class="row">
-      <button id="btn-scan" type="button" class="btn-primary">Scan Cabinet (Dry-Run)</button>
-      <button id="btn-scan-media" type="button">Scan Media Only</button>
-      <button id="btn-cancel" type="button" class="btn-danger" style="display:none;">Cancel</button>
+    <button id="btn-unlock-scan" type="button" class="btn-sm" style="display:none;">Change Scan Options / Rescan</button>
+  </div>
+
+  <div class="lockable">
+    <div class="toggle-grid">
+      <label class="toggle"><input id="opt-copy_media" type="checkbox" checked><span>Include Popper media (<code>medias/</code>)</span></label>
+      <label class="toggle" id="lbl-skip_menu_media"><input id="opt-skip_menu_media" type="checkbox"><span>Skip Popper <code>Menu</code> media folder</span></label>
+      <label class="toggle"><input id="opt-recursive" type="checkbox"><span>Scan subfolders (<code>--recursive</code>)</span></label>
+      <label class="toggle"><input id="opt-include_tests" type="checkbox"><span>Include IgnoreFileScan tables</span></label>
+      <label class="toggle"><input id="opt-split_parents" type="checkbox" checked><span>Include split-set parent ROM zips</span></label>
+      <label class="toggle"><input id="opt-empty_vpreg" type="checkbox"><span>Create empty <code>VPReg.stg</code> (skip split)</span></label>
+    </div>
+
+    <div class="row" style="justify-content:space-between;">
+      <div class="row">
+        <label for="opt-parked_b2s" class="muted" style="font-size:12px;">Parked backglasses:</label>
+        <select id="opt-parked_b2s" style="width:auto; min-width:190px;">
+          <option value="auto">Auto-detect XML (default)</option>
+          <option value="none">Disabled (none)</option>
+          <option value=".BG,.directb2s.bak">Custom suffixes...</option>
+        </select>
+        <input id="opt-parked_b2s_custom" type="text" placeholder=".BG,.directb2s.bak" style="width:170px; display:none;">
+      </div>
+      <div class="row">
+        <span class="muted" style="font-size:12px;">Read-only &mdash; no files are modified until Step 3</span>
+        <button id="btn-scan" type="button" class="btn-primary">Scan Cabinet</button>
+        <button id="btn-scan-media" type="button">Scan Media Only</button>
+      </div>
     </div>
   </div>
 
   <div id="progress-wrap" class="progress-wrap">
     <div class="progress-meta">
       <span id="progress-msg">Scanning...</span>
-      <span id="progress-count">0 / 0</span>
+      <span class="row" style="gap:8px;">
+        <span id="progress-count">0 / 0</span>
+        <button id="btn-cancel" type="button" class="btn-danger btn-sm" style="display:none;">Cancel</button>
+      </span>
     </div>
     <div class="progress-bar-bg"><div id="progress-fill" class="progress-bar-fill"></div></div>
     <div id="progress-item" class="sub"></div>
@@ -1425,6 +1515,27 @@ def render_spa_html(
 </section>
 
 <section id="results-section" style="display:none;">
+  <div class="panel" id="migration-opts-panel">
+    <div class="panel-header" style="margin-bottom:8px;">
+      <h2 style="margin:0;">3. Migration Options &amp; Table Selection</h2>
+      <span class="muted" style="font-size:12px;">Switching transfer mode updates actions and disk space instantly without rescanning</span>
+    </div>
+    <div class="mode-grid" id="mode-grid" style="margin-bottom:0;">
+      <label class="mode-card" data-mode="copy">
+        <input type="radio" name="mode" value="copy" checked>
+        <div><div class="mode-title">Copy (Safest)</div><div class="mode-desc">Leaves your 10.8 install completely untouched.</div></div>
+      </label>
+      <label class="mode-card" data-mode="hardlink">
+        <input type="radio" name="mode" value="hardlink">
+        <div><div class="mode-title">Hardlink (Save Space)</div><div class="mode-desc">Near-zero extra space on same drive; mutable saves still copied.</div></div>
+      </label>
+      <label class="mode-card" data-mode="move">
+        <input type="radio" name="mode" value="move">
+        <div><div class="mode-title">Move Single-Table Files</div><div class="mode-desc">Moves unshared files; always copies shared assets.</div></div>
+      </label>
+    </div>
+  </div>
+
   <div id="summary-cards" class="cards"></div>
 
   <details id="checklist-box" class="checklist-box">
@@ -1654,6 +1765,7 @@ def render_spa_html(
       custom.value = parked;
       custom.style.display = 'inline-block';
     }}
+    syncDependentScanOptions();
   }}
 
   let fsCtx = {{ targetKey: '', kind: 'dir', current: '', parent: '', selectedPath: '' }};
@@ -1743,10 +1855,55 @@ def render_spa_html(
     document.getElementById('fs-modal').classList.remove('open');
   }}
 
+  let scanLocked = false;
+
+  function syncDependentScanOptions() {{
+    const copyMedia = document.getElementById('opt-copy_media').checked;
+    const skipMenu = document.getElementById('opt-skip_menu_media');
+    const lblSkip = document.getElementById('lbl-skip_menu_media');
+    skipMenu.disabled = scanLocked || !copyMedia;
+    if (lblSkip) lblSkip.classList.toggle('disabled', scanLocked || !copyMedia);
+  }}
+
+  function setScanLocked(locked) {{
+    scanLocked = Boolean(locked);
+    const pathsPanel = document.getElementById('paths-panel');
+    const scanPanel = document.getElementById('scan-panel');
+    pathsPanel.classList.toggle('is-locked', scanLocked);
+    scanPanel.classList.toggle('is-locked', scanLocked);
+    document.getElementById('paths-locked-badge').style.display = scanLocked ? 'inline-block' : 'none';
+    document.getElementById('scan-locked-badge').style.display = scanLocked ? 'inline-block' : 'none';
+    document.getElementById('btn-unlock-paths').style.display = scanLocked ? 'inline-block' : 'none';
+    document.getElementById('btn-unlock-scan').style.display = scanLocked ? 'inline-block' : 'none';
+
+    for (const panel of [pathsPanel, scanPanel]) {{
+      panel.querySelectorAll('.lockable input, .lockable select, .lockable button').forEach(el => {{
+        el.disabled = scanLocked;
+      }});
+    }}
+    const loadBtn = document.getElementById('btn-load-cfg');
+    if (loadBtn) loadBtn.disabled = scanLocked;
+    syncDependentScanOptions();
+  }}
+
   function setBusy(busy) {{
-    for (const id of ['btn-scan', 'btn-scan-media', 'btn-discover', 'btn-execute', 'btn-export']) {{
-      const el = document.getElementById(id);
-      if (el) el.disabled = busy;
+    if (busy) {{
+      document.querySelectorAll('#paths-panel input, #paths-panel select, #paths-panel button, #scan-panel input, #scan-panel select, #scan-panel button').forEach(el => {{
+        if (el.id !== 'btn-cancel') el.disabled = true;
+      }});
+      for (const id of ['btn-load-cfg', 'btn-execute', 'btn-export']) {{
+        const el = document.getElementById(id);
+        if (el) el.disabled = true;
+      }}
+      document.querySelectorAll('input[name="mode"]').forEach(r => r.disabled = true);
+    }} else {{
+      document.querySelectorAll('#paths-panel button, #scan-panel button').forEach(el => el.disabled = false);
+      setScanLocked(tables.length > 0);
+      for (const id of ['btn-execute', 'btn-export']) {{
+        const el = document.getElementById(id);
+        if (el) el.disabled = (id === 'btn-execute' && selectedSet.size === 0);
+      }}
+      document.querySelectorAll('input[name="mode"]').forEach(r => r.disabled = false);
     }}
     document.getElementById('btn-cancel').style.display = busy ? 'inline-block' : 'none';
   }}
@@ -1809,22 +1966,32 @@ def render_spa_html(
     }}));
   }}
 
-  function renderResults(summary, tbls, checklist) {{
+  function renderResults(summary, tbls, checklist, preserveSelection = false) {{
     tables = tbls || [];
     const sec = document.getElementById('results-section');
     const bar = document.getElementById('exec-bar');
     if (!tables.length && !summary) {{
       sec.style.display = 'none';
       bar.style.display = 'none';
+      setScanLocked(false);
       return;
     }}
     sec.style.display = 'block';
     bar.style.display = 'flex';
+    setScanLocked(true);
 
-    // Initialize selection from plan.selected (or all on fresh scan)
-    selectedSet = new Set(tables.filter(t => t.selected).map(t => t.stem));
-    if (selectedSet.size === 0 && tables.length > 0) {{
-      tables.forEach(t => selectedSet.add(t.stem));
+    if (!preserveSelection) {{
+      selectedSet = new Set(tables.filter(t => t.selected).map(t => t.stem));
+      if (selectedSet.size === 0 && tables.length > 0) {{
+        tables.forEach(t => selectedSet.add(t.stem));
+      }}
+    }}
+
+    if (summary && summary.mode_label) {{
+      document.querySelectorAll('input[name="mode"]').forEach(r => {{
+        r.checked = r.value === summary.mode_label;
+        r.closest('.mode-card').classList.toggle('active', r.checked);
+      }});
     }}
 
     if (summary && summary.report_paths && summary.report_paths.html_path) {{
@@ -1835,7 +2002,7 @@ def render_spa_html(
       document.getElementById('btn-dl-csv').style.display = 'inline-block';
     }}
 
-    renderChecklist(checklist || []);
+    if (checklist !== null) renderChecklist(checklist || []);
     renderSummaryAndPills(summary);
     renderTableRows();
     updateSelectionSummary();
@@ -2107,9 +2274,48 @@ def render_spa_html(
     }}
   }}
 
+  async function unlockForRescan() {{
+    hideBanner();
+    try {{
+      await api('/api/reset-scan', {{ method: 'POST', body: '{{}}' }});
+      tables = [];
+      selectedSet.clear();
+      appState.scan_summary = null;
+      document.getElementById('results-section').style.display = 'none';
+      document.getElementById('exec-bar').style.display = 'none';
+      document.getElementById('progress-wrap').classList.remove('visible');
+      document.getElementById('btn-open-html').style.display = 'none';
+      document.getElementById('btn-dl-csv').style.display = 'none';
+      setScanLocked(false);
+      showBanner('Scan options unlocked. Adjust paths or scan options, then click Scan Cabinet.', 'info');
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+    }}
+  }}
+
   // Wire UI events
-  document.querySelectorAll('input[name="mode"]').forEach(r => r.addEventListener('change', () => {{
+  document.getElementById('opt-copy_media').addEventListener('change', syncDependentScanOptions);
+  document.getElementById('btn-unlock-paths').addEventListener('click', unlockForRescan);
+  document.getElementById('btn-unlock-scan').addEventListener('click', unlockForRescan);
+  document.querySelectorAll('input[name="mode"]').forEach(r => r.addEventListener('change', async () => {{
     document.querySelectorAll('.mode-card').forEach(c => c.classList.toggle('active', c.querySelector('input').checked));
+    if (!tables.length) return;
+    try {{
+      const res = await api('/api/set-mode', {{
+        method: 'POST',
+        body: JSON.stringify({{ mode: r.value }}),
+      }});
+      appState.scan_summary = res.scan_summary;
+      appState.options.mode = res.mode;
+      renderResults(res.scan_summary, res.tables, null, true);
+      if (res.downgraded) {{
+        showBanner('One or more tables failed to scan, so Move was downgraded to Copy for safety.', 'info');
+      }} else {{
+        hideBanner();
+      }}
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+    }}
   }}));
   document.getElementById('opt-parked_b2s').addEventListener('change', (ev) => {{
     const custom = document.getElementById('opt-parked_b2s_custom');
@@ -2536,6 +2742,14 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     )
                     self._send_json(res)
                     return
+                if path == "/api/set-mode":
+                    res = state.set_transfer_mode(str(body.get("mode") or "copy"))
+                    self._send_json(res)
+                    return
+                if path == "/api/reset-scan":
+                    res = state.clear_scan()
+                    self._send_json(res)
+                    return
                 if path == "/api/cancel":
                     state.cancel_job()
                     self._send_json({"ok": True})
@@ -2737,6 +2951,14 @@ def run_ui_self_test() -> int:
             assert job_data["job"]["status"] == "done", job_data
             assert len(job_data["tables"]) == 1
             assert job_data["tables"][0]["rom"] == "afm_113b"
+
+            # 5b. Instant post-scan mode switching (hardlink -> copy) without rescanning
+            hl = post_json("/api/set-mode", {"mode": "hardlink"})
+            assert hl["scan_summary"]["mode_label"] == "hardlink"
+            assert hl["tables"][0]["new_disk_bytes"] < hl["tables"][0]["size_bytes"]
+            cp = post_json("/api/set-mode", {"mode": "copy"})
+            assert cp["scan_summary"]["mode_label"] == "copy"
+            assert cp["tables"][0]["new_disk_bytes"] == cp["tables"][0]["size_bytes"]
 
             # 6. Built-in Cabinet Folder Browser API
             fs_res = post_json("/api/fs-list", {"path": str(tables_dir), "kind": "file"})

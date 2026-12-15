@@ -86,7 +86,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import BinaryIO, Iterable, Iterator, Sequence
+from typing import Any, BinaryIO, Iterable, Iterator, Sequence
 
 try:
     import olefile
@@ -3819,6 +3819,7 @@ def apply_share_policy(
         for key in plan.source_keys:
             counts[key] = counts.get(key, 0) + 1
     for plan in plans:
+        plan.shared_overrides.clear()
         for transfer in plan.transfers:
             if transfer.source is None:
                 continue
@@ -4388,19 +4389,33 @@ def _transfer_tree(source: Path, dest: Path, action: str) -> str:
     return result
 
 
-def path_size(path: Path) -> int:
-    if path.is_file():
-        try:
-            return path.stat().st_size
-        except OSError:
-            return 0
+def path_size(path: Path, cancel_check: Any = None) -> int:
+    """Measure file or recursive directory size using fast ``os.scandir`` traversal."""
+
+    try:
+        st = path.stat()
+    except OSError:
+        return 0
+    if not os.path.isdir(path):
+        return st.st_size
     total = 0
-    for directory, _dirs, files in os.walk(path):
-        for filename in files:
-            try:
-                total += (Path(directory) / filename).stat().st_size
-            except OSError:
-                continue
+    stack: list[str] = [str(path)]
+    while stack:
+        if cancel_check is not None and cancel_check():
+            return total
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        else:
+                            total += entry.stat(follow_symlinks=False).st_size
+                    except OSError:
+                        continue
+        except OSError:
+            continue
     return total
 
 
@@ -4435,32 +4450,47 @@ def _transfer_create_size(transfer: Transfer) -> int:
 
 
 def compute_size_estimates(
-    plans: Sequence[TablePlan], move: bool = False, hardlink: bool = False
+    plans: Sequence[TablePlan],
+    move: bool = False,
+    hardlink: bool = False,
+    *,
+    reuse_existing: bool = False,
+    progress_cb: Any = None,
+    cancel_check: Any = None,
 ) -> SizeEstimate:
     """Populate per-transfer and per-table byte sizes and compute mode-aware totals.
 
     Caches ``path_size`` per unique source path so shared directories (such as
-    large PuP-Packs) are only walked once. Must run before ``execute_transfer``
-    so moved files are measured accurately.
+    large PuP-Packs) are only walked once. When ``reuse_existing`` is True,
+    reuses already-measured ``transfer.size_bytes`` values so switching between
+    copy/hardlink/move is instantaneous with zero disk I/O.
     """
 
     mode_label = "hardlink" if hardlink else ("move" if move else "copy")
     estimate = SizeEstimate(mode_label=mode_label)
     size_cache: dict[str, int] = {}
+    selected_plans = [plan for plan in plans if plan.selected]
+    total_selected = len(selected_plans)
 
-    for plan in plans:
-        if not plan.selected:
-            continue
+    for idx, plan in enumerate(selected_plans, start=1):
+        if cancel_check is not None and cancel_check():
+            return estimate
+        if progress_cb is not None:
+            progress_cb(idx, total_selected, plan.stem, estimate.total_bytes)
         table_total = 0
         table_new = 0
         for transfer in plan.transfers:
-            if transfer.source is None:
+            if reuse_existing and transfer.size_bytes:
+                size = transfer.size_bytes
+            elif transfer.source is None:
                 size = _transfer_create_size(transfer)
             else:
                 skey = source_key(transfer.source)
                 cached = size_cache.get(skey)
                 if cached is None:
-                    cached = path_size(transfer.source)
+                    cached = path_size(transfer.source, cancel_check=cancel_check)
+                    if cancel_check is not None and cancel_check():
+                        return estimate
                     size_cache[skey] = cached
                 size = cached
             transfer.size_bytes = size
