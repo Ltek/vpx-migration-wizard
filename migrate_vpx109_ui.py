@@ -1569,7 +1569,7 @@ def render_spa_html(
       </label>
       <label class="mode-card" data-mode="move">
         <input type="radio" name="mode" value="move">
-        <div><div class="mode-title">Move Single-Table Files</div><div class="mode-desc">Moves unshared files; always copies shared assets.</div></div>
+        <div><div class="mode-title">Move Tables</div><div class="mode-desc">Moves each table's files out of 10.8; files shared by 2+ tables (ROMs, PuP-Packs, scripts) are copied instead.</div></div>
       </label>
     </div>
   </div>
