@@ -342,7 +342,13 @@ def _describe_paths(paths: dict[str, str], provenance: dict[str, str] | None = N
     return meta
 
 
-def _serialize_plan(plan: core.TablePlan, mode_label: str, *, migrated: bool = False) -> dict[str, Any]:
+def _serialize_plan(
+    plan: core.TablePlan,
+    mode_label: str,
+    *,
+    migrated: bool = False,
+    partial_new: int = 0,
+) -> dict[str, Any]:
     actions, infos = core.split_warnings(plan.warnings)
     tags: list[str] = []
     tags.append("migrated" if migrated else "pending")
@@ -406,6 +412,7 @@ def _serialize_plan(plan: core.TablePlan, mode_label: str, *, migrated: bool = F
         "stem": plan.stem,
         "selected": False if migrated else plan.selected,
         "migrated": bool(migrated),
+        "partial_new": int(partial_new),
         "size_bytes": plan.size_bytes,
         "size": core.format_bytes(plan.size_bytes),
         "new_disk_bytes": plan.new_disk_bytes,
@@ -629,6 +636,7 @@ class MigratorAppState:
         self.allowed_open_paths: set[str] = set()
         self.size_cache: dict[tuple[str, int], int] = {}
         self.migrated_stems: set[str] = set()
+        self.partial_new_counts: dict[str, int] = {}
         self.executed_stems: set[str] = set()
         self.archived_report_paths: set[str] = set()
 
@@ -863,7 +871,12 @@ class MigratorAppState:
             }
             if include_tables:
                 payload["tables"] = [
-                    _serialize_plan(p, mode_label, migrated=(p.stem in self.migrated_stems))
+                    _serialize_plan(
+                        p,
+                        mode_label,
+                        migrated=(p.stem in self.migrated_stems),
+                        partial_new=self.partial_new_counts.get(p.stem, 0),
+                    )
                     for p in self.last_plans
                 ]
                 payload["checklist"] = _build_checklist(
@@ -910,6 +923,7 @@ class MigratorAppState:
 
             self.cancel_event.clear()
             self.migrated_stems.clear()
+            self.partial_new_counts.clear()
             self.executed_stems.clear()
             self.archived_report_paths.clear()
             self._job_counter += 1
@@ -1060,6 +1074,20 @@ class MigratorAppState:
                 path.name for path in cabinet.dmd_dirs.values() if core.source_key(path) not in claimed
             )
 
+            # Detect tables already present in the destination VPX 10.9 Tables folder
+            existing_migrated, partial_new_counts = core.detect_existing_migrations(
+                plans, media_only=media_only
+            )
+            for p in plans:
+                if p.stem in existing_migrated:
+                    p.selected = False
+
+            already_note = (
+                f" ({len(existing_migrated)} already migrated, {len(plans) - len(existing_migrated)} pending)"
+                if existing_migrated
+                else ""
+            )
+
             with self.lock:
                 self.last_plans = plans
                 self.last_size_estimate = size_est
@@ -1070,12 +1098,15 @@ class MigratorAppState:
                 self.last_downgraded = downgraded
                 self.last_skipped_ignore = skipped_ignore
                 self.last_orphans = orphans
+                self.migrated_stems = existing_migrated
+                self.partial_new_counts = partial_new_counts
                 self.allowed_open_paths.add(str(cabinet.dest.resolve()))
                 self.job["status"] = "done"
                 self.job["current"] = self.job["total"]
                 self.job["current_item"] = ""
                 self.job["message"] = (
-                    f"Scan complete: {len(plans)} table(s), {core.format_bytes(size_est.total_bytes)} total footprint."
+                    f"Scan complete: {len(plans)} table(s){already_note}, "
+                    f"{core.format_bytes(size_est.total_bytes)} total footprint."
                 )
         except SystemExit as exc:
             with self.lock:
@@ -1132,6 +1163,8 @@ class MigratorAppState:
                     dest_tables=self.last_dest,
                     dmd_global=self.last_dmd_global,
                     screenres=self.last_screenres,
+                    migrated_stems=self.migrated_stems,
+                    partial_new_counts=self.partial_new_counts,
                 )
                 out["html_path"] = str(report_html.resolve())
                 self.allowed_open_paths.add(str(report_html.resolve()))
@@ -1174,7 +1207,12 @@ class MigratorAppState:
                 "downgraded": downgraded,
                 "scan_summary": self._summary_payload(),
                 "tables": [
-                    _serialize_plan(p, size_est.mode_label, migrated=(p.stem in self.migrated_stems))
+                    _serialize_plan(
+                        p,
+                        size_est.mode_label,
+                        migrated=(p.stem in self.migrated_stems),
+                        partial_new=self.partial_new_counts.get(p.stem, 0),
+                    )
                     for p in self.last_plans
                 ],
             }
@@ -1189,6 +1227,7 @@ class MigratorAppState:
             self.last_size_estimate = None
             self.last_report_paths = {}
             self.migrated_stems.clear()
+            self.partial_new_counts.clear()
             self.executed_stems.clear()
             self.archived_report_paths.clear()
             self.job = {
@@ -1302,6 +1341,7 @@ class MigratorAppState:
                     self.executed_stems.add(plan.stem)
                     if table_failed == 0:
                         self.migrated_stems.add(plan.stem)
+                        self.partial_new_counts.pop(plan.stem, None)
                         plan.selected = False
 
             # Write cumulative execution CSV + HTML reports (preserving any pre-session report on disk)
@@ -1335,6 +1375,8 @@ class MigratorAppState:
                     dest_tables=self.last_dest,
                     dmd_global=self.last_dmd_global,
                     screenres=self.last_screenres,
+                    migrated_stems=self.migrated_stems,
+                    partial_new_counts=self.partial_new_counts,
                 )
                 report_paths["html_path"] = str(report_html.resolve())
 
@@ -1939,7 +1981,18 @@ def render_spa_html(
       document.getElementById('btn-fs-up').disabled = !fsCtx.parent && !fsCtx.current;
 
       const rootsEl = document.getElementById('fs-roots');
-      rootsEl.innerHTML = (data.roots || []).map(r =>
+      const extraRoots = [];
+      const addQuick = (lbl, val) => {{
+        const v = (val || '').trim();
+        if (v && !extraRoots.some(x => x.path === v) && !(data.roots || []).some(x => x.path === v)) {{
+          extraRoots.push({{ label: lbl, path: v }});
+        }}
+      }};
+      addQuick('Scan Root', (document.getElementById('scan-root') || {{}}).value);
+      addQuick('VPX Root', (document.getElementById('path-source_vpx') || {{}}).value);
+      addQuick('VPinMAME', (document.getElementById('path-source_vpinmame') || {{}}).value);
+      const allRoots = [...extraRoots, ...(data.roots || [])];
+      rootsEl.innerHTML = allRoots.map(r =>
         `<button type="button" class="btn-sm" data-root="${{esc(r.path)}}">${{esc(r.label)}}</button>`
       ).join('');
       rootsEl.querySelectorAll('button').forEach(b => b.onclick = () => loadFsDir(b.dataset.root));
@@ -1979,9 +2032,33 @@ def render_spa_html(
     }}
   }}
 
+  function resolveInitialBrowsePath(targetKey) {{
+    const readVal = (k) => {{
+      const el = getTargetInput(k);
+      return el ? el.value.trim() : '';
+    }};
+    const direct = readVal(targetKey);
+    if (direct) return direct;
+    const vpmKeys = ['source_roms', 'source_nvram', 'source_cfg', 'source_altsound', 'source_altcolor', 'source_samples', 'source_vpmalias'];
+    const vpxKeys = ['source_tables', 'source_music', 'source_user', 'source_scripts', 'source_pov', 'source_vpinmame'];
+    const popperKeys = ['source_popper_db', 'source_popper_media', 'source_pupvideos'];
+    let fallbacks = ['scan_root', 'source_vpx'];
+    if (vpmKeys.includes(targetKey)) {{
+      fallbacks = ['source_vpinmame', 'source_vpx', 'scan_root'];
+    }} else if (vpxKeys.includes(targetKey)) {{
+      fallbacks = ['source_vpx', 'scan_root'];
+    }} else if (popperKeys.includes(targetKey)) {{
+      fallbacks = ['source_popper_db', 'source_pupvideos', 'source_popper_media', 'scan_root', 'source_vpx'];
+    }}
+    for (const k of fallbacks) {{
+      const v = readVal(k);
+      if (v) return v;
+    }}
+    return '';
+  }}
+
   function openFsBrowser(targetKey, kind) {{
-    const inputEl = getTargetInput(targetKey);
-    const initial = inputEl ? inputEl.value.trim() : '';
+    const initial = resolveInitialBrowsePath(targetKey);
     fsCtx = {{ targetKey, kind, current: initial, parent: '', selectedPath: initial }};
     document.getElementById('fs-title').textContent =
       kind === 'file' ? 'Select File on Cabinet' : 'Select Folder on Cabinet';
@@ -2278,6 +2355,7 @@ def render_spa_html(
       if (ec.failed) execBadge = ` <span class="badge b-shared" style="color:#ff8078;">failed ${{ec.failed}}</span>`;
       else if (doneTotal > 0) execBadge = ` <span class="badge b-split">migrated (${{doneTotal}})</span>`;
       else if (t.migrated) execBadge = ` <span class="badge b-split">migrated</span>`;
+      else if (t.partial_new > 0) execBadge = ` <span class="badge b-shared">in 10.9 (+${{t.partial_new}} new)</span>`;
 
       const xferItems = t.transfers.map(tr => {{
         const note = tr.note ? ` (${{esc(tr.note)}})` : '';
@@ -3235,6 +3313,17 @@ def run_ui_self_test() -> int:
                 cum_html = r.read().decode("utf-8")
                 assert "Attack from Mars (Bally 1995)" in cum_html
                 assert "Medieval Madness (Williams 1997)" in cum_html
+
+            # 8c. Fresh rescan after migration detects BOTH tables on disk as already migrated
+            post_json("/api/scan", {"paths": paths, "options": opts, "media_only": False})
+            for _ in range(50):
+                with urllib.request.urlopen(base + "/api/job") as r:
+                    job_data = json.loads(r.read().decode("utf-8"))
+                if job_data["job"]["status"] != "running":
+                    break
+                time.sleep(0.05)
+            assert job_data["job"]["status"] == "done", job_data
+            assert all(t["migrated"] is True and t["selected"] is False for t in job_data["tables"]), job_data["tables"]
         finally:
             httpd.shutdown()
             httpd.server_close()

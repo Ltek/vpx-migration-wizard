@@ -4754,6 +4754,32 @@ def split_warnings(warnings: Sequence[str]) -> tuple[list[str], list[str]]:
     return actions, infos
 
 
+def detect_existing_migrations(
+    plans: Sequence[TablePlan], *, media_only: bool = False
+) -> tuple[set[str], dict[str, int]]:
+    """Inspect destination table folders to detect already-migrated and partial tables.
+
+    Returns ``(already_migrated_stems, partial_new_counts)`` where
+    ``already_migrated_stems`` have every planned destination file present on
+    disk, and ``partial_new_counts`` maps tables already in destination to the
+    number of new transfers not yet copied there.
+    """
+
+    already_migrated: set[str] = set()
+    partial_new: dict[str, int] = {}
+    for plan in plans:
+        if not plan.transfers or not plan.dest_dir.is_dir():
+            continue
+        if not media_only and not (plan.dest_dir / plan.vpx.name).is_file():
+            continue
+        missing_dest = sum(1 for tr in plan.transfers if not tr.dest.exists())
+        if missing_dest == 0:
+            already_migrated.add(plan.stem)
+        else:
+            partial_new[plan.stem] = missing_dest
+    return already_migrated, partial_new
+
+
 def archive_existing_report(path: Path) -> Path | None:
     """If ``path`` already exists, rename it with a timestamp so prior reports are never lost."""
 
@@ -4845,6 +4871,8 @@ def write_html_report(
     *,
     dmd_global: str | None = None,
     screenres: str | None = None,
+    migrated_stems: set[str] | None = None,
+    partial_new_counts: dict[str, int] | None = None,
 ) -> None:
     """Write a self-contained, offline HTML report with Action vs Info separation and checklist."""
 
@@ -4874,6 +4902,10 @@ def write_html_report(
     config_override_tables = 0
     split_vpreg_tables = 0
     error_tables = 0
+    migrated_set = migrated_stems or set()
+    partial_map = partial_new_counts or {}
+    migrated_tables = 0
+    pending_tables = 0
 
     mode_label = "DRY-RUN" if dry_run else "EXECUTE"
     xfer_mode_label = size_estimate.mode_label.upper()
@@ -4893,6 +4925,14 @@ def write_html_report(
     for plan in plans:
         actions, infos = split_warnings(plan.warnings)
         tags: list[str] = []
+        is_migrated = plan.stem in migrated_set
+        partial_cnt = partial_map.get(plan.stem, 0)
+        if is_migrated:
+            tags.append("migrated")
+            migrated_tables += 1
+        else:
+            tags.append("pending")
+            pending_tables += 1
         if actions or plan.error:
             tags.append("action-needed")
             action_tables += 1
@@ -5015,10 +5055,15 @@ def write_html_report(
         action_cell = "".join(action_cards) or '<span class="muted">-</span>'
         info_cell = "".join(info_cards) or '<span class="muted">-</span>'
         miss_cell = "".join(miss_cards) or '<span class="muted">-</span>'
+        status_badge = ""
+        if is_migrated:
+            status_badge = " <span class='badge b-split'>migrated</span>"
+        elif partial_cnt > 0:
+            status_badge = f" <span class='badge b-shared'>in 10.9 (+{partial_cnt} new)</span>"
         rows_html.append(
             f"<tr data-tags='{esc(' '.join(tags))}' data-search='{esc(search_blob)}' "
             f"data-name='{esc(plan.stem.casefold())}' data-size='{plan.size_bytes}'>"
-            f"<td><strong>{esc(plan.stem)}</strong>{details_html}</td>"
+            f"<td><strong>{esc(plan.stem)}</strong>{status_badge}{details_html}</td>"
             f"<td class='size-col'>{size_cell}</td>"
             f"<td>{''.join(rom_bits)}</td>"
             f"<td>{pup_cell}</td>"
@@ -5126,6 +5171,17 @@ def write_html_report(
             f"<span>{text_html}{jump}</span></label>"
         )
 
+    migrated_card_html = (
+        f'  <div class="card"><div class="num" style="color:var(--ok);">{migrated_tables}</div><div class="lbl">Already Migrated</div></div>\n'
+        if migrated_tables
+        else ""
+    )
+    migrated_pills_html = (
+        f'  <button class="pill" data-filter="pending">Pending ({pending_tables})</button>\n'
+        f'  <button class="pill" data-filter="migrated">Migrated ({migrated_tables})</button>\n'
+        if migrated_tables
+        else ""
+    )
     page = f"""<!doctype html>
 <html lang="en">
 <head>
@@ -5198,7 +5254,7 @@ def write_html_report(
 <div class="subtitle">Showing <span id="visible-count">{total_tables}</span> of {total_tables} tables (<span id="visible-size">{esc(format_bytes(cross_drive_est))}</span>) &middot; {space_sub}</div>
 <div class="cards">
   <div class="card"><div class="num">{total_tables}</div><div class="lbl">Tables</div></div>
-  <div class="card"><div class="num">{esc(format_bytes(cross_drive_est))}</div><div class="lbl">Total Footprint</div></div>
+{migrated_card_html}  <div class="card"><div class="num">{esc(format_bytes(cross_drive_est))}</div><div class="lbl">Total Footprint</div></div>
   <div class="card"><div class="num">{esc(format_bytes(same_drive_est))}</div><div class="lbl">{esc(est_card_lbl)}</div></div>
   <div class="card card-act"><div class="num">{action_tables}</div><div class="lbl">Action Needed</div></div>
   <div class="card"><div class="num">{info_tables}</div><div class="lbl">Info Notes</div></div>
@@ -5217,7 +5273,7 @@ def write_html_report(
 <div class="toolbar" id="table-toolbar">
   <input id="q" type="search" placeholder="Filter by table name, ROM, or PuP pack...">
   <button class="pill active" data-filter="all">All ({total_tables})</button>
-  <button class="pill" data-filter="action-needed">Action Needed ({action_tables})</button>
+{migrated_pills_html}  <button class="pill" data-filter="action-needed">Action Needed ({action_tables})</button>
   <button class="pill" data-filter="info-notes">Info Notes ({info_tables})</button>
   <button class="pill" data-filter="config-override">Config Overrides ({config_override_tables})</button>
   <button class="pill" data-filter="missing-rom">Missing ROM ({missing_rom_tables})</button>
@@ -5998,22 +6054,37 @@ def run(args: argparse.Namespace) -> int:
     size_estimate = compute_size_estimates(
         plans, move=bool(args.move) and not downgraded, hardlink=bool(args.hardlink)
     )
+    already_migrated, partial_new_counts = detect_existing_migrations(plans, media_only=media_only)
+    if already_migrated:
+        selected_existing = sum(1 for p in plans if p.selected and p.stem in already_migrated)
+        eprint(
+            f"already migrated in destination: {len(already_migrated)} of {len(plans)} table(s) "
+            f"({selected_existing} in current selection will be skipped)"
+        )
     failed_transfers = 0
     for plan in plans:
         if plan.selected:
+            if plan.stem in already_migrated:
+                print(f"\n{plan.stem}  [already migrated - skipped]")
+                continue
             print_plan(plan, dry_run)
             if args.execute:
+                table_failed = 0
                 for transfer in plan.transfers:
                     try:
                         status = execute_transfer(transfer, dry_run=False)
                     except OSError as exc:
                         status = "error"
                         failed_transfers += 1
+                        table_failed += 1
                         plan.warnings.append(f"transfer failed for {transfer.dest.name}: {exc}")
                     transfer.status = status
                     if status not in {"copied", "moved", "hardlinked", "created", "planned"}:
                         if status != "error":
                             plan.warnings.append(f"{transfer.dest.name}: {status}")
+                if table_failed == 0:
+                    already_migrated.add(plan.stem)
+                    partial_new_counts.pop(plan.stem, None)
 
     report = layout_for(args).report
     reported = [plan for plan in plans if plan.selected] if args.only else list(plans)
@@ -6035,6 +6106,8 @@ def run(args: argparse.Namespace) -> int:
             dest_tables=cabinet.dest,
             dmd_global=cabinet.dmddevice_global,
             screenres=cabinet.screenres_summary,
+            migrated_stems=already_migrated,
+            partial_new_counts=partial_new_counts,
         )
     claimed = {
         source_key(transfer.source)
@@ -6818,7 +6891,7 @@ def run_self_test() -> int:
         )
         rendered_html = html_out.read_text(encoding="utf-8")
         assert "Cheech &amp; Chong &lt;Test&gt;" in rendered_html
-        assert 'data-tags=\'action-needed missing-b2s pac split-vpreg\'' in rendered_html
+        assert 'data-tags=\'pending action-needed missing-b2s pac split-vpreg\'' in rendered_html
         assert 'data-size=\'4096\'' in rendered_html
         assert "4.0 KB" in rendered_html and "1.0 KB" in rendered_html
         assert "Post-Migration Checklist" in rendered_html
