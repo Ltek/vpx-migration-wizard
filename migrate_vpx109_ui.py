@@ -1,0 +1,2290 @@
+#!/usr/bin/env python3
+"""Zero-dependency Local Web UI for the VPX 10.8 -> 10.9 Cabinet Migrator.
+
+Launches a localhost-only HTTP server (``127.0.0.1``) and opens a dark-mode
+single-page interface matching ``migration_report.html``. Requires only the
+Python 3.9+ standard library (with optional built-in ``tkinter`` for native
+Browse folder/file dialogs).
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import html
+import importlib.util
+import json
+import os
+import secrets
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+import webbrowser
+from dataclasses import asdict
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import migrate_vpx109 as core
+
+
+PRIMARY_PATH_KEYS: tuple[str, ...] = (
+    "source_vpx",
+    "source_tables",
+    "source_vpinmame",
+    "source_popper_db",
+    "source_popper_media",
+    "source_pupvideos",
+)
+
+CONFIG_OVERRIDE_MARKERS: tuple[str, ...] = (
+    "DmdDevice.ini",
+    "B2STableSettings.xml",
+    "Popper AltRunMode",
+    "Popper custom launch",
+    "VPinMAME registry",
+    "legacy B2S .res",
+)
+
+
+def _has_tkinter() -> bool:
+    try:
+        return importlib.util.find_spec("tkinter") is not None
+    except Exception:
+        return False
+
+
+def browse_native_path(kind: str = "dir", initial: str = "", title: str = "Select folder") -> str | None:
+    """Open a native OS folder/file picker in a short subprocess (safe on macOS & Windows)."""
+
+    if not _has_tkinter():
+        return None
+    helper = (
+        "import sys, os\n"
+        "import tkinter as tk\n"
+        "from tkinter import filedialog\n"
+        "kind, initial, title = sys.argv[1], sys.argv[2], sys.argv[3]\n"
+        "root = tk.Tk()\n"
+        "root.withdraw()\n"
+        "try:\n"
+        "    root.attributes('-topmost', True)\n"
+        "except Exception:\n"
+        "    pass\n"
+        "init_dir = initial if initial and os.path.isdir(initial) else (os.path.dirname(initial) if initial and os.path.isfile(initial) else '')\n"
+        "if kind == 'file':\n"
+        "    picked = filedialog.askopenfilename(title=title, initialdir=init_dir or None)\n"
+        "else:\n"
+        "    picked = filedialog.askdirectory(title=title, initialdir=init_dir or None)\n"
+        "root.destroy()\n"
+        "if picked:\n"
+        "    print(picked)\n"
+    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", helper, kind, initial, title],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    out = proc.stdout.strip()
+    return out or None
+
+
+def _open_local_path(target: Path) -> bool:
+    """Open a file or folder in the user's default browser / file manager."""
+
+    try:
+        if target.suffix.casefold() in {".html", ".htm"}:
+            return bool(webbrowser.open(target.resolve().as_uri()))
+        if sys.platform == "win32":
+            os.startfile(str(target))  # type: ignore[attr-defined]
+            return True
+        if sys.platform == "darwin":
+            subprocess.Popen(["open", str(target)])
+            return True
+        subprocess.Popen(["xdg-open", str(target)])
+        return True
+    except Exception:
+        return False
+
+
+def _default_options() -> dict[str, Any]:
+    return {
+        "mode": "copy",
+        "recursive": False,
+        "include_tests": False,
+        "copy_media": True,
+        "skip_menu_media": False,
+        "empty_vpreg": False,
+        "split_parents": True,
+        "parked_b2s": "auto",
+        "html_report": True,
+    }
+
+
+def _describe_paths(paths: dict[str, str], provenance: dict[str, str] | None = None) -> dict[str, dict[str, Any]]:
+    meta: dict[str, dict[str, Any]] = {}
+    prov = provenance or {}
+    for key, label, kind in core.PATH_CONFIG_KEYS:
+        raw = (paths.get(key) or "").strip()
+        p = Path(raw) if raw else None
+        exists = False
+        summary = ""
+        if p is not None:
+            try:
+                exists = p.is_file() if kind == "file" else p.is_dir()
+                if exists:
+                    summary = core._summarize_path(key, p)
+            except OSError:
+                exists = False
+        meta[key] = {
+            "key": key,
+            "label": label,
+            "kind": kind,
+            "primary": key in PRIMARY_PATH_KEYS,
+            "exists": exists,
+            "source": prov.get(key, "configured" if raw else "not set"),
+            "summary": summary,
+        }
+    return meta
+
+
+def _serialize_plan(plan: core.TablePlan, mode_label: str) -> dict[str, Any]:
+    actions, infos = core.split_warnings(plan.warnings)
+    tags: list[str] = []
+    if actions or plan.error:
+        tags.append("action-needed")
+    if infos:
+        tags.append("info-notes")
+    if any(m.startswith("ROM ") for m in plan.missing):
+        tags.append("missing-rom")
+    if "directb2s" in plan.missing:
+        tags.append("missing-b2s")
+    if any(".pac" in w for w in plan.warnings):
+        tags.append("pac")
+    if any("VPinSPA" in w for w in plan.warnings):
+        tags.append("vpinspa")
+    if any("PlayMusic" in w for w in plan.warnings):
+        tags.append("dyn-music")
+    if any(any(m in w for m in CONFIG_OVERRIDE_MARKERS) for w in plan.warnings):
+        tags.append("config-override")
+    vpreg_tr = next((t for t in plan.transfers if t.kind == "vpreg"), None)
+    vpreg_badge = "empty"
+    if vpreg_tr is not None:
+        if "split from" in vpreg_tr.note:
+            tags.append("split-vpreg")
+            vpreg_badge = "split"
+        elif "shared" in vpreg_tr.note:
+            vpreg_badge = "shared"
+    if plan.error or any(t.status == "error" for t in plan.transfers):
+        tags.append("errors")
+
+    transfers_out: list[dict[str, Any]] = []
+    for tr in plan.transfers:
+        rel = tr.dest.relative_to(plan.dest_dir).as_posix()
+        note = ""
+        if tr.kind == "info":
+            note = "from Popper" if plan.used_popper else "generated"
+        elif tr.note and tr.kind != "alias":
+            note = tr.note
+        transfers_out.append(
+            {
+                "action": tr.action,
+                "rel": rel,
+                "kind": tr.kind,
+                "note": note,
+                "size_bytes": tr.size_bytes,
+                "size": core.format_bytes(tr.size_bytes) if tr.size_bytes else "",
+                "status": tr.status,
+            }
+        )
+
+    exec_counts = {
+        "copied": sum(1 for t in plan.transfers if t.status == "copied"),
+        "moved": sum(1 for t in plan.transfers if t.status == "moved"),
+        "hardlinked": sum(1 for t in plan.transfers if t.status == "hardlinked"),
+        "created": sum(1 for t in plan.transfers if t.status == "created"),
+        "skipped": sum(1 for t in plan.transfers if t.status.startswith("skipped")),
+        "failed": sum(1 for t in plan.transfers if t.status == "error"),
+    }
+
+    return {
+        "stem": plan.stem,
+        "selected": plan.selected,
+        "size_bytes": plan.size_bytes,
+        "size": core.format_bytes(plan.size_bytes),
+        "new_disk_bytes": plan.new_disk_bytes,
+        "new_disk": core.format_bytes(plan.new_disk_bytes),
+        "mode_label": mode_label,
+        "rom": plan.rom or "",
+        "rom_source": plan.rom_source or "",
+        "base_rom": plan.base_rom or "",
+        "parent_roms": list(plan.parent_roms),
+        "alternate_roms": list(plan.alternate_roms),
+        "pup_pack": plan.pup_pack or "",
+        "vpreg": vpreg_badge,
+        "actions": actions,
+        "infos": infos,
+        "missing": list(plan.missing),
+        "error": plan.error or "",
+        "tags": tags,
+        "transfers": transfers_out,
+        "transfer_count": len(transfers_out),
+        "exec_counts": exec_counts,
+    }
+
+
+def _build_checklist(plans: list[core.TablePlan], dest_tables: Path | None) -> list[dict[str, Any]]:
+    dest_label = str(dest_tables) if dest_tables else core.DEFAULT_DEST_TABLES
+    root_label = str(dest_tables.parent) if dest_tables else r"C:\VisualPinball109"
+
+    missing_rom_tables = sum(1 for p in plans if any(m.startswith("ROM ") for m in p.missing))
+    pac_tables = sum(1 for p in plans if any(".pac" in w for w in p.warnings))
+    vpinspa_tables = sum(1 for p in plans if any("VPinSPA" in w for w in p.warnings))
+    config_override_tables = sum(
+        1 for p in plans if any(any(m in w for m in CONFIG_OVERRIDE_MARKERS) for w in p.warnings)
+    )
+    dyn_music_tables = sum(1 for p in plans if any("PlayMusic" in w for w in p.warnings))
+
+    esc = html.escape
+    items: list[dict[str, Any]] = [
+        {
+            "id": "install-109",
+            "html": (
+                f"Install VPX 10.9 x64 (BGFX) into <code>{esc(root_label)}</code> alongside your existing "
+                "10.8 install (optional: place an empty <code>VPinballX.ini</code> next to "
+                "<code>VPinballX_BGFX64.exe</code> for portable local settings)."
+            ),
+            "jump": None,
+        },
+        {
+            "id": "configure-109",
+            "html": (
+                f"Launch <code>VPinballX_BGFX64.exe</code> once, point Tables to <code>{esc(dest_label)}</code>, "
+                "and configure <strong>Displays (F12)</strong>, <strong>SDL Input</strong>, "
+                "<strong>Audio/SSF</strong>, and built-in <strong>Plugins</strong> "
+                "(PinMAME, B2S, ScoreView, Serum, VNI, AltSound, FlexDMD, PUP, DOF)."
+            ),
+            "jump": None,
+        },
+        {
+            "id": "dof-global",
+            "html": (
+                "Keep DirectOutput (DOF), <code>cabinet.xml</code>, and <code>directoutputconfig*.ini</code> "
+                "global (usually <code>C:\\DirectOutput\\config</code>) and point VPX 10.9's DOF plugin to it."
+            ),
+            "jump": None,
+        },
+        {
+            "id": "popper-emu",
+            "html": (
+                "In PinUP Popper, add a new <strong>VPX 10.9</strong> emulator launching "
+                "<code>VPinballX_BGFX64.exe -play \"[GAMEFULLNAME]\"</code> with "
+                "<strong>subfolder scanning</strong> enabled (point its media path at your existing "
+                "<code>POPMedia\\Visual Pinball X</code> to avoid duplicating media)."
+            ),
+            "jump": None,
+        },
+        {
+            "id": "popper-sql",
+            "html": (
+                "During transition, widen your Visual Pinball playlist SQL in Popper to include both the "
+                "10.8 and 10.9 emulator IDs, and test tables standalone in 10.9 before switching them over."
+            ),
+            "jump": None,
+        },
+    ]
+    if missing_rom_tables:
+        items.append(
+            {
+                "id": "review-roms",
+                "html": (
+                    f"Resolve <strong>{missing_rom_tables}</strong> table(s) with missing PinMAME ROMs "
+                    "(add missing ROM zips or <code>VPMAlias.txt</code> entries)."
+                ),
+                "jump": "missing-rom",
+            }
+        )
+    if pac_tables:
+        items.append(
+            {
+                "id": "review-pac",
+                "html": (
+                    f"Replace or decrypt <strong>{pac_tables}</strong> encrypted <code>.pac</code> "
+                    "colorization(s) with <code>.pal</code>+<code>.vni</code> or Serum <code>.cRZ</code> "
+                    "(VPX 10.9's native VNI plugin does not load <code>.pac</code>)."
+                ),
+                "jump": "pac",
+            }
+        )
+    if vpinspa_tables:
+        items.append(
+            {
+                "id": "review-vpinspa",
+                "html": (
+                    f"Check <strong>{vpinspa_tables}</strong> legacy <code>VPinSPA.Controller</code> "
+                    "table(s) (not supported by VPX 10.9's built-in PinMAME plugin)."
+                ),
+                "jump": "vpinspa",
+            }
+        )
+    if config_override_tables:
+        items.append(
+            {
+                "id": "review-overrides",
+                "html": (
+                    f"Review <strong>{config_override_tables}</strong> table(s) with legacy config overrides "
+                    "(<code>DmdDevice.ini</code>, <code>B2STableSettings.xml</code>, Popper "
+                    "<code>AltRunMode</code>/<code>ALTEXE</code>, or <code>.res</code>) and adjust "
+                    "ScoreView/B2S via F12 where needed."
+                ),
+                "jump": "config-override",
+            }
+        )
+    if dyn_music_tables:
+        items.append(
+            {
+                "id": "review-music",
+                "html": (
+                    f"Verify audio playback on <strong>{dyn_music_tables}</strong> table(s) with dynamic "
+                    "<code>PlayMusic</code> calls."
+                ),
+                "jump": "dyn-music",
+            }
+        )
+    return items
+
+
+class MigratorAppState:
+    """Thread-safe controller holding cabinet paths, scan plans, and background jobs."""
+
+    def __init__(
+        self,
+        config_path: Path | None = None,
+        scan_root: Path | None = None,
+        no_config: bool = False,
+    ) -> None:
+        self.lock = threading.Lock()
+        self.csrf_token = secrets.token_urlsafe(24)
+        self.has_browse = _has_tkinter()
+        self.config_path = str(config_path or Path(core.DEFAULT_CONFIG_NAME))
+        self.scan_root = str(scan_root) if scan_root else ""
+        self.paths: dict[str, str] = {k: "" for k, _lbl, _kind in core.PATH_CONFIG_KEYS}
+        self.paths["dest_tables"] = core.DEFAULT_DEST_TABLES
+        self.paths["report"] = ""
+        self.provenance: dict[str, str] = {}
+        self.options: dict[str, Any] = _default_options()
+        self.exclude: set[str] = set()
+        self.rom_overrides: dict[str, str] = {}
+        self.pup_overrides: dict[str, str] = {}
+
+        self.last_plans: list[core.TablePlan] = []
+        self.last_size_estimate: core.SizeEstimate | None = None
+        self.last_dest: Path | None = None
+        self.last_media_only: bool = False
+        self.last_downgraded: bool = False
+        self.last_skipped_ignore: int = 0
+        self.last_orphans: list[str] = []
+        self.last_report_paths: dict[str, str] = {}
+        self.allowed_open_paths: set[str] = set()
+
+        self.cancel_event = threading.Event()
+        self._job_counter = 0
+        self.job: dict[str, Any] = {
+            "id": 0,
+            "kind": "idle",
+            "status": "idle",
+            "current": 0,
+            "total": 0,
+            "current_item": "",
+            "message": "Ready. Review cabinet paths and click Scan Cabinet.",
+            "error": "",
+            "result": None,
+        }
+
+        cfg = Path(self.config_path)
+        if not no_config and cfg.is_file():
+            self.load_config(cfg)
+        else:
+            self.discover(scan_root=scan_root)
+
+    def _build_args(
+        self,
+        paths: dict[str, str],
+        options: dict[str, Any],
+        *,
+        media_only: bool = False,
+        execute: bool = False,
+    ) -> argparse.Namespace:
+        parser = core.build_parser()
+        args = parser.parse_args(["--no-config"])
+        for key, _lbl, _kind in core.PATH_CONFIG_KEYS:
+            val = (paths.get(key) or "").strip()
+            setattr(args, key, val or None)
+        dest_val = (paths.get("dest_tables") or "").strip() or core.DEFAULT_DEST_TABLES
+        args.dest_tables = dest_val
+        rep_val = (paths.get("report") or "").strip()
+        args.report = rep_val or None
+
+        mode = str(options.get("mode", "copy")).strip().casefold()
+        args.move = mode == "move"
+        args.hardlink = mode == "hardlink"
+        args.recursive = bool(options.get("recursive", False))
+        args.include_tests = bool(options.get("include_tests", False))
+        args.no_media = not bool(options.get("copy_media", True))
+        args.media_only = bool(media_only)
+        if args.media_only:
+            args.no_media = False
+        args.skip_menu_media = bool(options.get("skip_menu_media", False))
+        args.empty_vpreg = bool(options.get("empty_vpreg", False))
+        args.no_split_parents = not bool(options.get("split_parents", True))
+        args.parked_b2s = str(options.get("parked_b2s", "auto")).strip() or "auto"
+        args.no_html = not bool(options.get("html_report", True))
+        args.execute = bool(execute)
+        args.dry_run = not execute
+
+        args._config_exclude = set(self.exclude)
+        args._config_rom_overrides = dict(self.rom_overrides)
+        args._config_pup_overrides = dict(self.pup_overrides)
+        args._layout = None
+        return args
+
+    def discover(
+        self, scan_root: Path | None = None, explicit_popper_db: Path | None = None
+    ) -> dict[str, Any]:
+        discovered = core.discover_cabinet(
+            scan_root=scan_root, explicit_popper_db=explicit_popper_db
+        )
+        with self.lock:
+            if scan_root is not None:
+                self.scan_root = str(scan_root)
+            for key, _lbl, _kind in core.PATH_CONFIG_KEYS:
+                item = discovered.get(key)
+                if item is not None and item.path is not None:
+                    self.paths[key] = str(item.path)
+                    self.provenance[key] = item.source
+                else:
+                    self.paths[key] = ""
+                    self.provenance[key] = "not found"
+            return {
+                "paths": dict(self.paths),
+                "path_meta": _describe_paths(self.paths, self.provenance),
+                "scan_root": self.scan_root,
+            }
+
+    def load_config(self, cfg_path: Path) -> dict[str, Any]:
+        loaded = core.load_config_ini(cfg_path)
+        with self.lock:
+            self.config_path = str(cfg_path)
+            for key, _lbl, _kind in core.PATH_CONFIG_KEYS:
+                val = loaded.paths.get(key, "")
+                self.paths[key] = val
+                self.provenance[key] = "config file" if val else "not set"
+            if loaded.paths.get("dest_tables"):
+                self.paths["dest_tables"] = loaded.paths["dest_tables"]
+            self.paths["report"] = loaded.paths.get("report", "")
+            opts = _default_options()
+            for opt_key in opts:
+                if opt_key in loaded.options:
+                    opts[opt_key] = loaded.options[opt_key]
+            self.options = opts
+            self.exclude = set(loaded.exclude)
+            self.rom_overrides = dict(loaded.rom_overrides)
+            self.pup_overrides = dict(loaded.pup_overrides)
+            return self.get_state_payload(include_tables=False)
+
+    def save_config(
+        self,
+        cfg_path: Path,
+        paths: dict[str, str],
+        options: dict[str, Any],
+    ) -> dict[str, Any]:
+        with self.lock:
+            self.config_path = str(cfg_path)
+            for key, _lbl, _kind in core.PATH_CONFIG_KEYS:
+                val = (paths.get(key) or "").strip()
+                self.paths[key] = val
+                if val:
+                    self.provenance[key] = self.provenance.get(key, "manual")
+            self.paths["dest_tables"] = (paths.get("dest_tables") or "").strip() or core.DEFAULT_DEST_TABLES
+            self.paths["report"] = (paths.get("report") or "").strip()
+            for k in _default_options():
+                if k in options:
+                    self.options[k] = options[k]
+
+            discovered: dict[str, core.DiscoveredPath] = {}
+            for key, _lbl, kind in core.PATH_CONFIG_KEYS:
+                raw = self.paths.get(key, "")
+                p = Path(raw) if raw else None
+                exists = False
+                if p is not None:
+                    try:
+                        exists = p.is_file() if kind == "file" else p.is_dir()
+                    except OSError:
+                        exists = False
+                discovered[key] = core.DiscoveredPath(
+                    p if raw else None,
+                    self.provenance.get(key, "web ui"),
+                    core._summarize_path(key, p) if exists else "",
+                )
+            content = core.render_config_ini(
+                discovered,
+                dest_tables=self.paths["dest_tables"],
+                mode=str(self.options.get("mode", "copy")),
+                recursive=bool(self.options.get("recursive", False)),
+                include_tests=bool(self.options.get("include_tests", False)),
+                copy_media=bool(self.options.get("copy_media", True)),
+                skip_menu_media=bool(self.options.get("skip_menu_media", False)),
+                empty_vpreg=bool(self.options.get("empty_vpreg", False)),
+                split_parents=bool(self.options.get("split_parents", True)),
+                parked_b2s=str(self.options.get("parked_b2s", "auto")),
+                html_report=bool(self.options.get("html_report", True)),
+            )
+            if self.paths["report"]:
+                content = content.replace("report =\n", f"report = {self.paths['report']}\n", 1)
+            # Preserve any user-defined [exclude], [rom_overrides], [pup_overrides]
+            if self.exclude:
+                block = "\n".join(f"{name} = true" for name in sorted(self.exclude))
+                content = content.replace(
+                    "# Example Test Table = true",
+                    f"# Example Test Table = true\n{block}",
+                    1,
+                )
+            if self.rom_overrides:
+                block = "\n".join(f"{k} = {v}" for k, v in sorted(self.rom_overrides.items()))
+                content = content.replace(
+                    "# My Modded Table = afm_113b",
+                    f"# My Modded Table = afm_113b\n{block}",
+                    1,
+                )
+            if self.pup_overrides:
+                block = "\n".join(f"{k} = {v}" for k, v in sorted(self.pup_overrides.items()))
+                content = content.replace(
+                    "# My Modded Table = my_pup_folder",
+                    f"# My Modded Table = my_pup_folder\n{block}",
+                    1,
+                )
+
+            cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            core._atomic_write_bytes(cfg_path, content.encode("utf-8"))
+            return {"saved": str(cfg_path.resolve())}
+
+    def _summary_payload(self) -> dict[str, Any] | None:
+        if not self.last_plans and self.last_size_estimate is None:
+            return None
+        est = self.last_size_estimate or core.compute_size_estimates(self.last_plans)
+        return {
+            "total_tables": len(self.last_plans),
+            "skipped_ignore": self.last_skipped_ignore,
+            "media_only": self.last_media_only,
+            "downgraded": self.last_downgraded,
+            "mode_label": est.mode_label,
+            "total_bytes": est.total_bytes,
+            "total_fmt": core.format_bytes(est.total_bytes),
+            "same_drive_bytes": est.estimated_new_same_drive,
+            "same_drive_fmt": core.format_bytes(est.estimated_new_same_drive),
+            "cross_drive_bytes": est.estimated_new_cross_drive,
+            "cross_drive_fmt": core.format_bytes(est.estimated_new_cross_drive),
+            "dest_tables": str(self.last_dest) if self.last_dest else self.paths["dest_tables"],
+            "orphans": list(self.last_orphans),
+            "report_paths": dict(self.last_report_paths),
+        }
+
+    def get_state_payload(self, include_tables: bool = True) -> dict[str, Any]:
+        with self.lock:
+            est = self.last_size_estimate
+            mode_label = est.mode_label if est is not None else str(self.options.get("mode", "copy"))
+            payload: dict[str, Any] = {
+                "config_path": self.config_path,
+                "scan_root": self.scan_root,
+                "paths": dict(self.paths),
+                "path_meta": _describe_paths(self.paths, self.provenance),
+                "options": dict(self.options),
+                "has_browse": self.has_browse,
+                "job": dict(self.job),
+                "scan_summary": self._summary_payload(),
+            }
+            if include_tables:
+                payload["tables"] = [_serialize_plan(p, mode_label) for p in self.last_plans]
+                payload["checklist"] = _build_checklist(self.last_plans, self.last_dest)
+            return payload
+
+    def start_scan(
+        self,
+        paths: dict[str, str],
+        options: dict[str, Any],
+        *,
+        media_only: bool = False,
+    ) -> dict[str, Any]:
+        with self.lock:
+            if self.job["status"] == "running":
+                raise ValueError("Another scan or migration job is already running.")
+            for key, _lbl, _kind in core.PATH_CONFIG_KEYS:
+                if key in paths:
+                    self.paths[key] = (paths.get(key) or "").strip()
+            if "dest_tables" in paths:
+                self.paths["dest_tables"] = (paths.get("dest_tables") or "").strip() or core.DEFAULT_DEST_TABLES
+            if "report" in paths:
+                self.paths["report"] = (paths.get("report") or "").strip()
+            for k in _default_options():
+                if k in options:
+                    self.options[k] = options[k]
+
+            args = self._build_args(self.paths, self.options, media_only=media_only, execute=False)
+            try:
+                core.refuse_writes_into_sources(args)
+            except SystemExit as exc:
+                raise ValueError(str(exc)) from exc
+
+            self.cancel_event.clear()
+            self._job_counter += 1
+            job_id = self._job_counter
+            self.job = {
+                "id": job_id,
+                "kind": "scan",
+                "status": "running",
+                "current": 0,
+                "total": 0,
+                "current_item": "Opening cabinet folders...",
+                "message": "Scanning cabinet...",
+                "error": "",
+                "result": None,
+            }
+
+        thread = threading.Thread(
+            target=self._run_scan_worker,
+            args=(job_id, args, media_only),
+            daemon=True,
+        )
+        thread.start()
+        return {"job_id": job_id}
+
+    def _run_scan_worker(self, job_id: int, args: argparse.Namespace, media_only: bool) -> None:
+        try:
+            cabinet = core.Cabinet.open(args)
+            layout = core.layout_for(args)
+            try:
+                popper_games = core.load_popper_games(layout.popper_db)
+            except sqlite3.Error:
+                popper_games = {}
+
+            plans: list[core.TablePlan] = []
+            skipped_ignore = 0
+
+            if media_only:
+                dest_tables = core.discover_dest_tables(cabinet.dest)
+                with self.lock:
+                    self.job["total"] = len(dest_tables)
+                    self.job["message"] = f"Scanning {len(dest_tables)} migrated table folder(s) for media..."
+                for idx, (dest_dir, vpx) in enumerate(dest_tables, start=1):
+                    if self.cancel_event.is_set():
+                        with self.lock:
+                            self.job["status"] = "cancelled"
+                            self.job["message"] = "Scan cancelled."
+                        return
+                    with self.lock:
+                        self.job["current"] = idx
+                        self.job["current_item"] = vpx.stem
+                    plans.append(core.plan_media_only(dest_dir, vpx, cabinet, popper_games))
+            else:
+                tables, skipped_ignore = core.discover_tables(
+                    cabinet,
+                    args.include_tests,
+                    layout.skip_stems,
+                    recursive=bool(args.recursive),
+                )
+                with self.lock:
+                    self.job["total"] = len(tables)
+                    self.job["message"] = f"Scanning {len(tables)} table(s)..."
+                for idx, vpx in enumerate(tables, start=1):
+                    if self.cancel_event.is_set():
+                        with self.lock:
+                            self.job["status"] = "cancelled"
+                            self.job["message"] = "Scan cancelled."
+                        return
+                    with self.lock:
+                        self.job["current"] = idx
+                        self.job["current_item"] = vpx.stem
+                    try:
+                        plans.append(core.analyze_table(vpx, cabinet, popper_games))
+                    except Exception as exc:
+                        plan = core.TablePlan(stem=vpx.stem, vpx=vpx, dest_dir=cabinet.dest / vpx.stem)
+                        plan.error = str(exc)
+                        plan.warnings.append(f"scan failed: {exc}")
+                        plans.append(plan)
+
+            with self.lock:
+                self.job["current_item"] = "Computing shared-asset policy & disk space estimates..."
+
+            downgraded = core.apply_share_policy(
+                plans, bool(args.move), hardlink=bool(args.hardlink)
+            )
+            size_est = core.compute_size_estimates(
+                plans,
+                move=bool(args.move) and not downgraded,
+                hardlink=bool(args.hardlink),
+            )
+            claimed = {
+                core.source_key(tr.source)
+                for p in plans
+                for tr in p.transfers
+                if tr.kind == "dmd" and tr.source is not None
+            }
+            orphans = sorted(
+                path.name for path in cabinet.dmd_dirs.values() if core.source_key(path) not in claimed
+            )
+
+            with self.lock:
+                self.last_plans = plans
+                self.last_size_estimate = size_est
+                self.last_dest = cabinet.dest
+                self.last_media_only = media_only
+                self.last_downgraded = downgraded
+                self.last_skipped_ignore = skipped_ignore
+                self.last_orphans = orphans
+                self.allowed_open_paths.add(str(cabinet.dest.resolve()))
+                self.job["status"] = "done"
+                self.job["current"] = self.job["total"]
+                self.job["current_item"] = ""
+                self.job["message"] = (
+                    f"Scan complete: {len(plans)} table(s), {core.format_bytes(size_est.total_bytes)} total footprint."
+                )
+        except SystemExit as exc:
+            with self.lock:
+                self.job["status"] = "error"
+                self.job["error"] = str(exc)
+                self.job["message"] = f"Scan failed: {exc}"
+        except Exception as exc:
+            traceback.print_exc()
+            with self.lock:
+                self.job["status"] = "error"
+                self.job["error"] = str(exc)
+                self.job["message"] = f"Scan failed: {exc}"
+
+    def export_reports(self, stems: list[str] | None = None, dry_run: bool = True) -> dict[str, str]:
+        with self.lock:
+            if not self.last_plans:
+                raise ValueError("Run a scan first before exporting reports.")
+            args = self._build_args(
+                self.paths, self.options, media_only=self.last_media_only, execute=not dry_run
+            )
+            try:
+                core.refuse_writes_into_sources(args)
+            except SystemExit as exc:
+                raise ValueError(str(exc)) from exc
+            report_csv = core.layout_for(args).report
+            if stems:
+                wanted = {s.casefold() for s in stems}
+                selected = [p for p in self.last_plans if p.stem.casefold() in wanted]
+            else:
+                selected = list(self.last_plans)
+            if not selected:
+                raise ValueError("No tables selected to export.")
+            est = core.compute_size_estimates(
+                selected,
+                move=bool(args.move) and not self.last_downgraded,
+                hardlink=bool(args.hardlink),
+            )
+            core.write_report(selected, report_csv, dry_run)
+            out: dict[str, str] = {"csv_path": str(report_csv.resolve())}
+            self.allowed_open_paths.add(str(report_csv.resolve()))
+            if self.options.get("html_report", True):
+                report_html = report_csv.with_suffix(".html")
+                core.write_html_report(
+                    selected,
+                    report_html,
+                    dry_run,
+                    est,
+                    dest_tables=self.last_dest,
+                )
+                out["html_path"] = str(report_html.resolve())
+                self.allowed_open_paths.add(str(report_html.resolve()))
+            self.last_report_paths = dict(out)
+            return out
+
+    def start_execute(self, stems: list[str]) -> dict[str, Any]:
+        with self.lock:
+            if self.job["status"] == "running":
+                raise ValueError("Another scan or migration job is already running.")
+            if not self.last_plans:
+                raise ValueError("Run a scan before executing a migration.")
+            wanted = {s.casefold() for s in stems if s}
+            if not wanted:
+                raise ValueError("Select at least one table to migrate.")
+            selected_plans = [p for p in self.last_plans if p.stem.casefold() in wanted]
+            if not selected_plans:
+                raise ValueError("None of the selected table names matched the last scan.")
+            for p in self.last_plans:
+                p.selected = p.stem.casefold() in wanted
+
+            args = self._build_args(
+                self.paths, self.options, media_only=self.last_media_only, execute=True
+            )
+            try:
+                core.refuse_writes_into_sources(args)
+            except SystemExit as exc:
+                raise ValueError(str(exc)) from exc
+
+            self.cancel_event.clear()
+            self._job_counter += 1
+            job_id = self._job_counter
+            self.job = {
+                "id": job_id,
+                "kind": "execute",
+                "status": "running",
+                "current": 0,
+                "total": len(selected_plans),
+                "current_item": "Starting migration...",
+                "message": f"Migrating {len(selected_plans)} selected table(s)...",
+                "error": "",
+                "result": None,
+            }
+
+        thread = threading.Thread(
+            target=self._run_execute_worker,
+            args=(job_id, selected_plans, args),
+            daemon=True,
+        )
+        thread.start()
+        return {"job_id": job_id}
+
+    def _run_execute_worker(
+        self, job_id: int, selected_plans: list[core.TablePlan], args: argparse.Namespace
+    ) -> None:
+        copied = moved = hardlinked = created = skipped = failed = 0
+        try:
+            for idx, plan in enumerate(selected_plans, start=1):
+                if self.cancel_event.is_set():
+                    with self.lock:
+                        self.job["status"] = "cancelled"
+                        self.job["message"] = (
+                            f"Migration cancelled after {idx - 1}/{len(selected_plans)} table(s)."
+                        )
+                    return
+                with self.lock:
+                    self.job["current"] = idx
+                    self.job["current_item"] = plan.stem
+                for transfer in plan.transfers:
+                    try:
+                        status = core.execute_transfer(transfer, dry_run=False)
+                    except OSError as exc:
+                        status = "error"
+                        failed += 1
+                        plan.warnings.append(f"transfer failed for {transfer.dest.name}: {exc}")
+                    transfer.status = status
+                    if status == "copied":
+                        copied += 1
+                    elif status == "moved":
+                        moved += 1
+                    elif status == "hardlinked":
+                        hardlinked += 1
+                    elif status == "created":
+                        created += 1
+                    elif status.startswith("skipped"):
+                        skipped += 1
+                        plan.warnings.append(f"{transfer.dest.name}: {status}")
+                    elif status == "error":
+                        pass
+
+            # Write execution CSV + HTML reports automatically
+            report_csv = core.layout_for(args).report
+            est = core.compute_size_estimates(
+                selected_plans,
+                move=bool(args.move) and not self.last_downgraded,
+                hardlink=bool(args.hardlink),
+            )
+            core.write_report(selected_plans, report_csv, dry_run=False)
+            report_paths: dict[str, str] = {"csv_path": str(report_csv.resolve())}
+            if not args.no_html:
+                report_html = report_csv.with_suffix(".html")
+                core.write_html_report(
+                    selected_plans,
+                    report_html,
+                    dry_run=False,
+                    size_estimate=est,
+                    dest_tables=self.last_dest,
+                )
+                report_paths["html_path"] = str(report_html.resolve())
+
+            with self.lock:
+                for rp in report_paths.values():
+                    self.allowed_open_paths.add(rp)
+                if self.last_dest is not None:
+                    self.allowed_open_paths.add(str(self.last_dest.resolve()))
+                self.last_report_paths = report_paths
+                self.job["status"] = "done"
+                self.job["current"] = len(selected_plans)
+                self.job["current_item"] = ""
+                self.job["result"] = {
+                    "tables": len(selected_plans),
+                    "copied": copied,
+                    "moved": moved,
+                    "hardlinked": hardlinked,
+                    "created": created,
+                    "skipped": skipped,
+                    "failed": failed,
+                    "report_paths": report_paths,
+                }
+                self.job["message"] = (
+                    f"Migration finished: {len(selected_plans)} table(s) "
+                    f"(copied {copied}, hardlinked {hardlinked}, moved {moved}, "
+                    f"created {created}, skipped {skipped}, failed {failed})."
+                )
+        except Exception as exc:
+            traceback.print_exc()
+            with self.lock:
+                self.job["status"] = "error"
+                self.job["error"] = str(exc)
+                self.job["message"] = f"Migration failed: {exc}"
+
+    def cancel_job(self) -> None:
+        self.cancel_event.set()
+
+
+def render_spa_html(csrf_token: str) -> str:
+    """Return the self-contained dark-mode single-page web application HTML."""
+
+    token_json = json.dumps(csrf_token)
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>VPX 10.9 Cabinet Migrator</title>
+<style>
+  :root {{
+    --bg:#0f131a; --card:#171d27; --card2:#121720; --border:#283244;
+    --text:#e6edf3; --muted:#8b97a8; --accent:#58a6ff; --warn:#e3b341;
+    --err:#f85149; --ok:#3fb950; --miss:#ff9b71;
+  }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; padding:20px 20px 92px; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }}
+  h1 {{ margin:0; font-size:21px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }}
+  h2 {{ margin:0 0 10px; font-size:15px; font-weight:600; }}
+  .topbar {{ display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; margin-bottom:16px; }}
+  .subtitle {{ color:var(--muted); margin-top:4px; font-size:13px; }}
+  .top-actions {{ display:flex; gap:8px; flex-wrap:wrap; }}
+  .panel {{ background:var(--card); border:1px solid var(--border); border-radius:10px; padding:16px; margin-bottom:16px; }}
+  .panel-header {{ display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px; }}
+  .row {{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; }}
+  .grid-2 {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); gap:12px; }}
+  .field {{ display:flex; flex-direction:column; gap:4px; }}
+  .field label {{ font-size:12px; color:var(--muted); display:flex; justify-content:space-between; align-items:center; gap:8px; }}
+  .field .status-dot {{ display:inline-flex; align-items:center; gap:5px; font-size:11px; }}
+  .dot {{ width:7px; height:7px; border-radius:50%; display:inline-block; background:var(--muted); }}
+  .dot-ok {{ background:var(--ok); }}
+  .dot-miss {{ background:var(--warn); }}
+  .input-row {{ display:flex; gap:6px; }}
+  input[type=text], input[type=search], select {{
+    background:var(--card2); color:var(--text); border:1px solid var(--border);
+    border-radius:6px; padding:7px 10px; font-size:13px; width:100%;
+  }}
+  input[type=text]:focus, input[type=search]:focus, select:focus {{ outline:none; border-color:var(--accent); }}
+  button {{
+    background:var(--card2); color:var(--text); border:1px solid var(--border);
+    border-radius:6px; padding:7px 12px; font-size:13px; cursor:pointer; font-weight:500;
+  }}
+  button:hover:not(:disabled) {{ border-color:#44546e; background:#1c2432; }}
+  button:disabled {{ opacity:.45; cursor:not-allowed; }}
+  .btn-primary {{ background:var(--accent); color:#0b1117; border-color:var(--accent); font-weight:600; }}
+  .btn-primary:hover:not(:disabled) {{ background:#79b8ff; border-color:#79b8ff; }}
+  .btn-ok {{ background:var(--ok); color:#0b1117; border-color:var(--ok); font-weight:600; }}
+  .btn-ok:hover:not(:disabled) {{ background:#56d364; border-color:#56d364; }}
+  .btn-danger {{ background:rgba(248,81,73,.16); color:#ff8078; border-color:rgba(248,81,73,.4); }}
+  .btn-danger:hover:not(:disabled) {{ background:rgba(248,81,73,.28); }}
+  .btn-sm {{ padding:5px 9px; font-size:12px; white-space:nowrap; }}
+  .mode-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:10px; margin-bottom:12px; }}
+  .mode-card {{
+    display:flex; gap:10px; align-items:flex-start; padding:10px 12px; border-radius:8px;
+    background:var(--card2); border:1px solid var(--border); cursor:pointer;
+  }}
+  .mode-card.active {{ border-color:var(--accent); background:rgba(88,166,255,.08); }}
+  .mode-card input {{ margin-top:3px; accent-color:var(--accent); }}
+  .mode-title {{ font-weight:600; font-size:13px; }}
+  .mode-desc {{ font-size:12px; color:var(--muted); margin-top:2px; }}
+  .toggle-grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:8px; margin-bottom:12px; }}
+  .toggle {{ display:flex; align-items:center; gap:8px; font-size:13px; padding:6px 9px; border-radius:6px; background:var(--card2); border:1px solid #202938; cursor:pointer; }}
+  .toggle input {{ accent-color:var(--accent); }}
+  details.adv {{ margin-top:12px; }}
+  details.adv > summary {{ cursor:pointer; color:var(--accent); font-size:13px; font-weight:500; user-select:none; }}
+  .progress-wrap {{ margin-top:12px; display:none; }}
+  .progress-wrap.visible {{ display:block; }}
+  .progress-bar-bg {{ height:10px; background:var(--card2); border:1px solid var(--border); border-radius:999px; overflow:hidden; margin:6px 0; }}
+  .progress-bar-fill {{ height:100%; background:var(--accent); width:0%; transition:width .15s ease; }}
+  .progress-meta {{ display:flex; justify-content:space-between; font-size:12px; color:var(--muted); gap:10px; }}
+  .banner {{ padding:10px 12px; border-radius:8px; font-size:13px; margin-bottom:14px; display:none; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }}
+  .banner.visible {{ display:flex; }}
+  .banner-ok {{ background:rgba(63,185,80,.13); border:1px solid rgba(63,185,80,.35); color:#7ee787; }}
+  .banner-err {{ background:rgba(248,81,73,.14); border:1px solid rgba(248,81,73,.4); color:#ffa198; }}
+  .banner-info {{ background:rgba(88,166,255,.12); border:1px solid rgba(88,166,255,.3); color:#9ecbff; }}
+  .cards {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:10px; margin-bottom:14px; }}
+  .card {{ background:var(--card); border:1px solid var(--border); border-radius:8px; padding:11px 12px; }}
+  .card .num {{ font-size:21px; font-weight:700; }}
+  .card .lbl {{ color:var(--muted); font-size:12px; margin-top:2px; }}
+  .card-act .num {{ color:var(--warn); }}
+  .card-ok .num {{ color:var(--ok); }}
+  .checklist-box {{ background:var(--card); border:1px solid var(--border); border-radius:8px; padding:12px 14px; margin-bottom:14px; }}
+  .checklist-box > summary {{ cursor:pointer; font-weight:600; font-size:14px; display:flex; align-items:center; gap:8px; }}
+  .chk-progress {{ font-size:12px; color:var(--muted); font-weight:400; }}
+  .chk-list {{ display:flex; flex-direction:column; gap:7px; margin-top:10px; }}
+  .chk-row {{ display:flex; align-items:flex-start; gap:10px; font-size:13px; cursor:pointer; padding:6px 8px; border-radius:6px; background:var(--card2); border:1px solid #202938; }}
+  .chk-row input {{ margin-top:3px; accent-color:var(--ok); }}
+  .chk-row.done span {{ text-decoration:line-through; color:var(--muted); }}
+  .jump-btn {{ margin-left:6px; background:#1f3a5f; color:#9ecbff; border:1px solid #2d5180; border-radius:4px; padding:1px 7px; font-size:11px; }}
+  .toolbar {{ display:flex; flex-wrap:wrap; gap:7px; align-items:center; margin-bottom:12px; }}
+  .toolbar input[type=search] {{ max-width:270px; }}
+  .pill {{ background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:999px; padding:5px 11px; font-size:12px; }}
+  .pill.active {{ background:var(--accent); color:#0b1117; border-color:var(--accent); font-weight:600; }}
+  .table-wrap {{ overflow-x:auto; background:var(--card); border:1px solid var(--border); border-radius:8px; }}
+  table {{ width:100%; border-collapse:collapse; }}
+  th, td {{ text-align:left; vertical-align:top; padding:9px 10px; border-bottom:1px solid var(--border); }}
+  th {{ background:#121822; font-size:11px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); position:sticky; top:0; z-index:2; }}
+  th.sortable {{ cursor:pointer; user-select:none; }}
+  th.sortable:hover {{ color:var(--text); }}
+  tr.hidden {{ display:none; }}
+  tr.row-unchecked {{ opacity:.62; }}
+  .chk-col {{ width:34px; text-align:center; }}
+  .size-col {{ white-space:nowrap; }}
+  .msg-col {{ min-width:190px; }}
+  code {{ background:#0c1016; padding:1px 5px; border-radius:4px; font-size:12px; }}
+  .muted {{ color:var(--muted); }}
+  .sub {{ font-size:12px; color:var(--muted); margin-top:3px; }}
+  .msg {{ display:flex; align-items:flex-start; gap:6px; font-size:12px; line-height:1.4; padding:5px 7px; border-radius:5px; margin-bottom:6px; }}
+  .msg:last-child {{ margin-bottom:0; }}
+  .msg-act {{ background:rgba(227,179,65,.10); border:1px solid rgba(227,179,65,.28); color:#f2cc60; }}
+  .msg-info {{ background:rgba(88,166,255,.08); border:1px solid rgba(88,166,255,.22); color:#b6c7dc; }}
+  .msg-miss {{ background:rgba(255,155,113,.10); border:1px solid rgba(255,155,113,.25); color:#ffb190; }}
+  .msg-err {{ background:rgba(248,81,73,.14); border:1px solid rgba(248,81,73,.38); color:#ff8078; font-weight:600; }}
+  .tag {{ flex:0 0 auto; font-size:9px; font-weight:700; letter-spacing:.04em; padding:1px 5px; border-radius:3px; margin-top:1px; }}
+  .tag-act {{ background:rgba(227,179,65,.25); color:#ffd66b; }}
+  .tag-info {{ background:rgba(88,166,255,.22); color:#8cc4ff; }}
+  .tag-miss {{ background:rgba(255,155,113,.22); color:#ffb190; }}
+  .tag-err {{ background:rgba(248,81,73,.3); color:#ffa198; }}
+  .badge {{ display:inline-block; padding:2px 7px; border-radius:999px; font-size:11px; font-weight:600; }}
+  .b-split {{ background:rgba(63,185,80,.18); color:var(--ok); }}
+  .b-shared {{ background:rgba(227,179,65,.18); color:var(--warn); }}
+  .b-empty {{ background:rgba(139,151,168,.15); color:var(--muted); }}
+  .xfer-list {{ margin:6px 0 0; padding-left:16px; font-size:12px; }}
+  .xfer-list li {{ margin:2px 0; }}
+  .act {{ display:inline-block; min-width:46px; font-size:10px; font-weight:700; text-align:center; border-radius:3px; padding:1px 4px; }}
+  .act-copy {{ background:#1f3a5f; color:#8cc4ff; }}
+  .act-link {{ background:#22432f; color:#7ee787; }}
+  .act-move {{ background:#4a2b17; color:#ffa657; }}
+  .act-create {{ background:#352550; color:#d2a8ff; }}
+  .exec-bar {{
+    position:fixed; left:0; right:0; bottom:0; z-index:20;
+    background:rgba(18,23,32,.96); border-top:1px solid var(--border);
+    padding:12px 20px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;
+    backdrop-filter:blur(8px);
+  }}
+  .modal-backdrop {{
+    position:fixed; inset:0; background:rgba(0,0,0,.68); z-index:50;
+    display:none; align-items:center; justify-content:center; padding:20px;
+  }}
+  .modal-backdrop.open {{ display:flex; }}
+  .modal {{
+    background:var(--card); border:1px solid var(--border); border-radius:10px;
+    max-width:520px; width:100%; padding:18px;
+  }}
+  .modal h3 {{ margin:0 0 8px; font-size:16px; }}
+  .modal-meta {{ background:var(--card2); border:1px solid var(--border); border-radius:8px; padding:10px 12px; font-size:13px; margin:12px 0; }}
+  .modal-meta div {{ margin:4px 0; }}
+  .modal-actions {{ display:flex; justify-content:flex-end; gap:8px; margin-top:14px; }}
+</style>
+</head>
+<body>
+<div class="topbar">
+  <div>
+    <h1>VPX 10.9 Cabinet Migrator <span class="badge b-split">Local Web UI</span></h1>
+    <div class="subtitle">Zero-dependency local interface &middot; Legacy VPX &lt;10.8 &rarr; VPX 10.9 per-table folders</div>
+  </div>
+  <div class="top-actions">
+    <button id="btn-load-cfg" type="button">Load Config</button>
+    <button id="btn-save-cfg" type="button">Save Config</button>
+    <button id="btn-quit" type="button" class="btn-danger">Stop Server</button>
+  </div>
+</div>
+
+<div id="banner" class="banner"></div>
+
+<section class="panel">
+  <div class="panel-header">
+    <h2>1. Cabinet Paths &amp; Auto-Discovery</h2>
+    <div class="row">
+      <input id="scan-root" type="text" placeholder="Optional backup drive / root folder (e.g. D:\Backup)" style="width:290px">
+      <button id="btn-browse-scan-root" type="button" class="btn-sm browse-btn">Browse&hellip;</button>
+      <button id="btn-discover" type="button" class="btn-primary btn-sm">Auto-Discover</button>
+    </div>
+  </div>
+
+  <div class="grid-2" style="margin-bottom:12px;">
+    <div class="field">
+      <label><span>Destination VPX 10.9 Tables Folder</span><span class="status-dot">target directory</span></label>
+      <div class="input-row">
+        <input id="path-dest_tables" type="text" placeholder="C:\VisualPinball109\Tables">
+        <button type="button" class="btn-sm browse-btn" data-browse="dest_tables" data-kind="dir">Browse&hellip;</button>
+      </div>
+    </div>
+    <div class="field">
+      <label><span>Config File (migrate_vpx109.ini)</span><span class="status-dot">optional</span></label>
+      <div class="input-row">
+        <input id="config-path" type="text" placeholder="migrate_vpx109.ini">
+        <button type="button" class="btn-sm browse-btn" data-browse="config_path" data-kind="file">Browse&hellip;</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="primary-paths" class="grid-2"></div>
+
+  <details class="adv">
+    <summary>Advanced Source Paths (Music, User, Scripts, POV, ROMs, NVRAM, AltSound, AltColor, VPMAlias&hellip;)</summary>
+    <div id="advanced-paths" class="grid-2" style="margin-top:10px;"></div>
+  </details>
+</section>
+
+<section class="panel">
+  <h2>2. Migration Options &amp; Scan</h2>
+  <div class="mode-grid" id="mode-grid">
+    <label class="mode-card" data-mode="copy">
+      <input type="radio" name="mode" value="copy" checked>
+      <div><div class="mode-title">Copy (Safest)</div><div class="mode-desc">Leaves your 10.8 install completely untouched.</div></div>
+    </label>
+    <label class="mode-card" data-mode="hardlink">
+      <input type="radio" name="mode" value="hardlink">
+      <div><div class="mode-title">Hardlink (Save Space)</div><div class="mode-desc">Near-zero extra space on same drive; mutable saves still copied.</div></div>
+    </label>
+    <label class="mode-card" data-mode="move">
+      <input type="radio" name="mode" value="move">
+      <div><div class="mode-title">Move Single-Table Files</div><div class="mode-desc">Moves unshared files; always copies shared assets.</div></div>
+    </label>
+  </div>
+
+  <div class="toggle-grid">
+    <label class="toggle"><input id="opt-copy_media" type="checkbox" checked><span>Copy Popper media into <code>medias/</code></span></label>
+    <label class="toggle"><input id="opt-skip_menu_media" type="checkbox"><span>Skip Popper <code>Menu</code> media folder</span></label>
+    <label class="toggle"><input id="opt-recursive" type="checkbox"><span>Scan subfolders (<code>--recursive</code>)</span></label>
+    <label class="toggle"><input id="opt-include_tests" type="checkbox"><span>Include IgnoreFileScan tables</span></label>
+    <label class="toggle"><input id="opt-split_parents" type="checkbox" checked><span>Copy split-set parent ROM zips</span></label>
+    <label class="toggle"><input id="opt-empty_vpreg" type="checkbox"><span>Create empty <code>VPReg.stg</code> (skip split)</span></label>
+  </div>
+
+  <div class="row" style="justify-content:space-between;">
+    <div class="row">
+      <label for="opt-parked_b2s" class="muted" style="font-size:12px;">Parked backglasses:</label>
+      <select id="opt-parked_b2s" style="width:auto; min-width:190px;">
+        <option value="auto">Auto-detect XML (default)</option>
+        <option value="none">Disabled (none)</option>
+        <option value=".BG,.directb2s.bak">Custom suffixes...</option>
+      </select>
+      <input id="opt-parked_b2s_custom" type="text" placeholder=".BG,.directb2s.bak" style="width:170px; display:none;">
+    </div>
+    <div class="row">
+      <button id="btn-scan" type="button" class="btn-primary">Scan Cabinet (Dry-Run)</button>
+      <button id="btn-scan-media" type="button">Scan Media Only</button>
+      <button id="btn-cancel" type="button" class="btn-danger" style="display:none;">Cancel</button>
+    </div>
+  </div>
+
+  <div id="progress-wrap" class="progress-wrap">
+    <div class="progress-meta">
+      <span id="progress-msg">Scanning...</span>
+      <span id="progress-count">0 / 0</span>
+    </div>
+    <div class="progress-bar-bg"><div id="progress-fill" class="progress-bar-fill"></div></div>
+    <div id="progress-item" class="sub"></div>
+  </div>
+</section>
+
+<section id="results-section" style="display:none;">
+  <div id="summary-cards" class="cards"></div>
+
+  <details id="checklist-box" class="checklist-box">
+    <summary>Post-Migration Checklist <span class="chk-progress" id="chk-progress">(0/0 completed)</span></summary>
+    <div id="chk-list" class="chk-list"></div>
+  </details>
+
+  <div class="toolbar" id="table-toolbar">
+    <input id="q" type="search" placeholder="Filter by table name, ROM, or PuP pack...">
+    <div id="filter-pills" class="row"></div>
+    <div style="flex:1;"></div>
+    <button id="btn-sel-visible" type="button" class="btn-sm">Select Visible</button>
+    <button id="btn-desel-visible" type="button" class="btn-sm">Deselect Visible</button>
+    <button id="btn-sel-clean" type="button" class="btn-sm">Select Clean Only</button>
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="chk-col"><input id="chk-master" type="checkbox" title="Toggle all visible"></th>
+          <th class="sortable" data-sort="name">Table &#x21D5;</th>
+          <th class="sortable" data-sort="size">Size &#x21D5;</th>
+          <th>ROMs</th>
+          <th>PuP-Pack</th>
+          <th>VPReg</th>
+          <th>Action Needed</th>
+          <th>Info Notes</th>
+          <th>Missing</th>
+        </tr>
+      </thead>
+      <tbody id="rows"></tbody>
+    </table>
+  </div>
+</section>
+
+<div id="exec-bar" class="exec-bar" style="display:none;">
+  <div id="exec-summary" style="font-size:13px;"></div>
+  <div class="row">
+    <button id="btn-export" type="button">Export HTML &amp; CSV Reports</button>
+    <button id="btn-open-html" type="button" style="display:none;">Open HTML Report</button>
+    <button id="btn-execute" type="button" class="btn-ok">Migrate Selected Tables</button>
+  </div>
+</div>
+
+<div id="confirm-modal" class="modal-backdrop">
+  <div class="modal">
+    <h3>Confirm VPX 10.9 Migration</h3>
+    <div class="muted" style="font-size:13px;">Review the plan below before writing files into your VPX 10.9 Tables folder.</div>
+    <div id="confirm-details" class="modal-meta"></div>
+    <div class="modal-actions">
+      <button id="btn-confirm-cancel" type="button">Cancel</button>
+      <button id="btn-confirm-go" type="button" class="btn-ok">Start Migration</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(() => {{
+  const CSRF = {token_json};
+  let appState = null;
+  let tables = [];
+  let selectedSet = new Set();
+  let activeFilter = 'all';
+  let sortKey = 'name';
+  let sortAsc = true;
+  let pollTimer = null;
+  let lastHtmlPath = '';
+
+  function esc(s) {{
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }}
+
+  function fmtBytes(n) {{
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let v = Number(n || 0);
+    for (const u of units) {{
+      if (v < 1024 || u === 'TB') return u === 'B' ? `${{Math.round(v)}} B` : `${{v.toFixed(1)}} ${{u}}`;
+      v /= 1024;
+    }}
+    return `${{n}} B`;
+  }}
+
+  async function api(url, opts = {{}}) {{
+    const headers = Object.assign({{}}, opts.headers || {{}});
+    if (opts.method && opts.method !== 'GET') {{
+      headers['Content-Type'] = 'application/json';
+      headers['X-CSRF-Token'] = CSRF;
+    }}
+    const res = await fetch(url, Object.assign({{}}, opts, {{ headers }}));
+    const data = await res.json().catch(() => ({{}}));
+    if (!res.ok) throw new Error(data.error || `Request failed (${{res.status}})`);
+    return data;
+  }}
+
+  function showBanner(text, kind = 'info', extraHtml = '') {{
+    const el = document.getElementById('banner');
+    el.className = `banner visible banner-${{kind}}`;
+    el.innerHTML = `<span>${{esc(text)}}</span><span>${{extraHtml}}</span>`;
+  }}
+
+  function hideBanner() {{
+    document.getElementById('banner').className = 'banner';
+  }}
+
+  function renderPathFields(meta, paths, hasBrowse) {{
+    const primaryEl = document.getElementById('primary-paths');
+    const advEl = document.getElementById('advanced-paths');
+    primaryEl.innerHTML = '';
+    advEl.innerHTML = '';
+    for (const key of Object.keys(meta)) {{
+      const m = meta[key];
+      const dotCls = m.exists ? 'dot-ok' : (paths[key] ? 'dot-miss' : '');
+      const statusText = m.exists ? (m.summary || 'found') : (paths[key] ? 'not found' : 'not set');
+      const browseBtn = hasBrowse
+        ? `<button type="button" class="btn-sm browse-btn" data-browse="${{esc(key)}}" data-kind="${{esc(m.kind)}}">Browse&hellip;</button>`
+        : '';
+      const htmlField = `
+        <div class="field">
+          <label>
+            <span>${{esc(m.label)}}</span>
+            <span class="status-dot"><span class="dot ${{dotCls}}"></span>${{esc(statusText)}}</span>
+          </label>
+          <div class="input-row">
+            <input id="path-${{esc(key)}}" type="text" value="${{esc(paths[key] || '')}}" data-path-key="${{esc(key)}}">
+            ${{browseBtn}}
+          </div>
+        </div>`;
+      (m.primary ? primaryEl : advEl).insertAdjacentHTML('beforeend', htmlField);
+    }}
+    document.querySelectorAll('.browse-btn').forEach(btn => {{
+      if (!hasBrowse) {{ btn.style.display = 'none'; return; }}
+      btn.onclick = () => handleBrowse(btn.dataset.browse || 'scan_root', btn.dataset.kind || 'dir');
+    }});
+  }}
+
+  function collectPaths() {{
+    const out = {{
+      dest_tables: document.getElementById('path-dest_tables').value.trim(),
+      report: (appState && appState.paths && appState.paths.report) || '',
+    }};
+    document.querySelectorAll('input[data-path-key]').forEach(inp => {{
+      out[inp.dataset.pathKey] = inp.value.trim();
+    }});
+    return out;
+  }}
+
+  function collectOptions() {{
+    const modeRadio = document.querySelector('input[name="mode"]:checked');
+    const selParked = document.getElementById('opt-parked_b2s').value;
+    const parked = (selParked === 'auto' || selParked === 'none')
+      ? selParked
+      : (document.getElementById('opt-parked_b2s_custom').value.trim() || '.BG,.directb2s.bak');
+    return {{
+      mode: modeRadio ? modeRadio.value : 'copy',
+      copy_media: document.getElementById('opt-copy_media').checked,
+      skip_menu_media: document.getElementById('opt-skip_menu_media').checked,
+      recursive: document.getElementById('opt-recursive').checked,
+      include_tests: document.getElementById('opt-include_tests').checked,
+      split_parents: document.getElementById('opt-split_parents').checked,
+      empty_vpreg: document.getElementById('opt-empty_vpreg').checked,
+      parked_b2s: parked,
+      html_report: true,
+    }};
+  }}
+
+  function applyOptionsToUI(opts) {{
+    const mode = opts.mode || 'copy';
+    document.querySelectorAll('input[name="mode"]').forEach(r => {{
+      r.checked = r.value === mode;
+      r.closest('.mode-card').classList.toggle('active', r.checked);
+    }});
+    for (const k of ['copy_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg']) {{
+      const el = document.getElementById('opt-' + k);
+      if (el) el.checked = Boolean(opts[k]);
+    }}
+    const parked = String(opts.parked_b2s || 'auto');
+    const sel = document.getElementById('opt-parked_b2s');
+    const custom = document.getElementById('opt-parked_b2s_custom');
+    if (parked === 'auto' || parked === 'none') {{
+      sel.value = parked;
+      custom.style.display = 'none';
+    }} else {{
+      sel.value = '.BG,.directb2s.bak';
+      custom.value = parked;
+      custom.style.display = 'inline-block';
+    }}
+  }}
+
+  async function handleBrowse(targetKey, kind) {{
+    let inputEl = null;
+    if (targetKey === 'scan_root') inputEl = document.getElementById('scan-root');
+    else if (targetKey === 'config_path') inputEl = document.getElementById('config-path');
+    else inputEl = document.getElementById('path-' + targetKey);
+    const initial = inputEl ? inputEl.value.trim() : '';
+    try {{
+      const res = await api('/api/browse', {{
+        method: 'POST',
+        body: JSON.stringify({{ kind, initial, title: 'Select ' + targetKey }}),
+      }});
+      if (res.path && inputEl) {{
+        inputEl.value = res.path;
+        if (targetKey !== 'scan_root' && targetKey !== 'config_path' && targetKey !== 'dest_tables') {{
+          const checked = await api('/api/check-paths', {{
+            method: 'POST',
+            body: JSON.stringify({{ paths: collectPaths() }}),
+          }});
+          renderPathFields(checked.path_meta, collectPaths(), appState.has_browse);
+        }}
+      }}
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+    }}
+  }}
+
+  function setBusy(busy) {{
+    for (const id of ['btn-scan', 'btn-scan-media', 'btn-discover', 'btn-execute', 'btn-export']) {{
+      const el = document.getElementById(id);
+      if (el) el.disabled = busy;
+    }}
+    document.getElementById('btn-cancel').style.display = busy ? 'inline-block' : 'none';
+  }}
+
+  function updateProgressUI(job) {{
+    const wrap = document.getElementById('progress-wrap');
+    if (!job || job.status === 'idle') {{
+      wrap.classList.remove('visible');
+      setBusy(false);
+      return;
+    }}
+    wrap.classList.add('visible');
+    const running = job.status === 'running';
+    setBusy(running);
+    const total = Number(job.total || 0);
+    const cur = Number(job.current || 0);
+    const pct = total > 0 ? Math.min(100, Math.round((cur / total) * 100)) : (running ? 15 : 100);
+    document.getElementById('progress-fill').style.width = pct + '%';
+    document.getElementById('progress-msg').textContent = job.message || '';
+    document.getElementById('progress-count').textContent = total > 0 ? `${{cur}} / ${{total}} (${{pct}}%)` : '';
+    document.getElementById('progress-item').textContent = job.current_item || '';
+  }}
+
+  function renderChecklist(items) {{
+    const box = document.getElementById('checklist-box');
+    const list = document.getElementById('chk-list');
+    if (!items || !items.length) {{ box.style.display = 'none'; return; }}
+    box.style.display = 'block';
+    list.innerHTML = items.map(it => {{
+      const jump = it.jump
+        ? ` <button type="button" class="jump-btn" data-jump="${{esc(it.jump)}}">Show tables &rarr;</button>`
+        : '';
+      return `<label class="chk-row"><input type="checkbox" data-chk="${{esc(it.id)}}"><span>${{it.html}}${{jump}}</span></label>`;
+    }}).join('');
+    const storeKey = 'vpx109_ui_checklist';
+    let saved = {{}};
+    try {{ saved = JSON.parse(localStorage.getItem(storeKey) || '{{}}'); }} catch (_e) {{}}
+    const boxes = Array.from(list.querySelectorAll('input[data-chk]'));
+    const prog = document.getElementById('chk-progress');
+    function syncChk() {{
+      let done = 0;
+      for (const b of boxes) {{
+        b.closest('.chk-row').classList.toggle('done', b.checked);
+        saved[b.dataset.chk] = b.checked;
+        if (b.checked) done++;
+      }}
+      prog.textContent = `(${{done}}/${{boxes.length}} completed)`;
+      try {{ localStorage.setItem(storeKey, JSON.stringify(saved)); }} catch (_e) {{}}
+    }}
+    for (const b of boxes) {{
+      if (saved[b.dataset.chk]) b.checked = true;
+      b.addEventListener('change', syncChk);
+    }}
+    syncChk();
+    list.querySelectorAll('.jump-btn').forEach(btn => btn.addEventListener('click', ev => {{
+      ev.preventDefault();
+      ev.stopPropagation();
+      setFilter(btn.dataset.jump);
+      document.getElementById('table-toolbar').scrollIntoView({{ behavior: 'smooth' }});
+    }}));
+  }}
+
+  function renderResults(summary, tbls, checklist) {{
+    tables = tbls || [];
+    const sec = document.getElementById('results-section');
+    const bar = document.getElementById('exec-bar');
+    if (!tables.length && !summary) {{
+      sec.style.display = 'none';
+      bar.style.display = 'none';
+      return;
+    }}
+    sec.style.display = 'block';
+    bar.style.display = 'flex';
+
+    // Initialize selection from plan.selected (or all on fresh scan)
+    selectedSet = new Set(tables.filter(t => t.selected).map(t => t.stem));
+    if (selectedSet.size === 0 && tables.length > 0) {{
+      tables.forEach(t => selectedSet.add(t.stem));
+    }}
+
+    if (summary && summary.report_paths && summary.report_paths.html_path) {{
+      lastHtmlPath = summary.report_paths.html_path;
+      document.getElementById('btn-open-html').style.display = 'inline-block';
+    }}
+
+    renderChecklist(checklist || []);
+    renderSummaryAndPills(summary);
+    renderTableRows();
+    updateSelectionSummary();
+  }}
+
+  function renderSummaryAndPills(summary) {{
+    const countTag = (tag) => tables.filter(t => t.tags.includes(tag)).length;
+    const actionCnt = countTag('action-needed');
+    const infoCnt = countTag('info-notes');
+    const cfgCnt = countTag('config-override');
+    const missRomCnt = countTag('missing-rom');
+    const missB2sCnt = countTag('missing-b2s');
+    const pacCnt = countTag('pac');
+    const spaCnt = countTag('vpinspa');
+    const dynCnt = countTag('dyn-music');
+    const splitCnt = countTag('split-vpreg');
+    const errCnt = countTag('errors');
+    const modeLbl = (summary && summary.mode_label || 'copy').toUpperCase();
+
+    document.getElementById('summary-cards').innerHTML = `
+      <div class="card"><div class="num">${{tables.length}}</div><div class="lbl">Tables Scanned</div></div>
+      <div class="card card-ok"><div class="num" id="card-selected">${{selectedSet.size}}</div><div class="lbl">Selected</div></div>
+      <div class="card"><div class="num" id="card-footprint">0 B</div><div class="lbl">Selected Footprint</div></div>
+      <div class="card"><div class="num" id="card-est-new">0 B</div><div class="lbl">Est. New Space (${{esc(modeLbl)}})</div></div>
+      <div class="card card-act"><div class="num">${{actionCnt}}</div><div class="lbl">Action Needed</div></div>
+      <div class="card"><div class="num">${{infoCnt}}</div><div class="lbl">Info Notes</div></div>
+      <div class="card"><div class="num">${{cfgCnt}}</div><div class="lbl">Config Overrides</div></div>
+      <div class="card"><div class="num">${{missRomCnt}}</div><div class="lbl">Missing ROM</div></div>
+      <div class="card"><div class="num">${{errCnt}}</div><div class="lbl">Errors</div></div>
+    `;
+
+    const pills = [
+      ['all', `All (${{tables.length}})`],
+      ['selected', `Selected`],
+      ['action-needed', `Action Needed (${{actionCnt}})`],
+      ['info-notes', `Info Notes (${{infoCnt}})`],
+      ['config-override', `Config Overrides (${{cfgCnt}})`],
+      ['missing-rom', `Missing ROM (${{missRomCnt}})`],
+      ['missing-b2s', `Missing Backglass (${{missB2sCnt}})`],
+      ['pac', `.pac (${{pacCnt}})`],
+    ];
+    if (spaCnt > 0) pills.push(['vpinspa', `VPinSPA (${{spaCnt}})`]);
+    pills.push(
+      ['dyn-music', `Dynamic Music (${{dynCnt}})`],
+      ['split-vpreg', `Split VPReg (${{splitCnt}})`],
+      ['errors', `Errors (${{errCnt}})`],
+    );
+    const pillsEl = document.getElementById('filter-pills');
+    pillsEl.innerHTML = pills.map(([k, lbl]) =>
+      `<button type="button" class="pill ${{activeFilter === k ? 'active' : ''}}" data-filter="${{esc(k)}}">${{esc(lbl)}}</button>`
+    ).join('');
+    pillsEl.querySelectorAll('.pill').forEach(p => p.addEventListener('click', () => setFilter(p.dataset.filter)));
+  }}
+
+  function setFilter(f) {{
+    activeFilter = f;
+    document.querySelectorAll('#filter-pills .pill').forEach(p => {{
+      p.classList.toggle('active', p.dataset.filter === f);
+    }});
+    applyTableFilter();
+  }}
+
+  function renderTableRows() {{
+    const sorted = [...tables].sort((a, b) => {{
+      if (sortKey === 'size') {{
+        const diff = (a.size_bytes || 0) - (b.size_bytes || 0);
+        return sortAsc ? diff : -diff;
+      }}
+      const cmp = a.stem.toLowerCase().localeCompare(b.stem.toLowerCase());
+      return sortAsc ? cmp : -cmp;
+    }});
+    const tbody = document.getElementById('rows');
+    tbody.innerHTML = sorted.map(t => {{
+      const isSel = selectedSet.has(t.stem);
+      let romHtml = t.rom ? `<code>${{esc(t.rom)}}</code>` : `<span class="muted">(none)</span>`;
+      if (t.rom_source === 'non-ROM (Original/EM)') {{
+        romHtml += `<div class="sub">non-ROM (Original/EM)</div>`;
+      }} else if (t.base_rom && t.base_rom.toLowerCase() !== t.rom.toLowerCase()) {{
+        romHtml += ` &rarr; <code>${{esc(t.base_rom)}}</code>`;
+      }}
+      if (t.parent_roms.length) {{
+        romHtml += `<div class="sub">parents: ${{t.parent_roms.map(p => `<code>${{esc(p)}}</code>`).join(', ')}}</div>`;
+      }}
+      if (t.alternate_roms.length) {{
+        romHtml += `<div class="sub">alternates: ${{t.alternate_roms.map(a => `<code>${{esc(a)}}</code>`).join(', ')}}</div>`;
+      }}
+
+      const actCards = [];
+      if (t.error) actCards.push(`<div class="msg msg-err"><span class="tag tag-err">ERROR</span><span>${{esc(t.error)}}</span></div>`);
+      t.actions.forEach(m => actCards.push(`<div class="msg msg-act"><span class="tag tag-act">ACTION</span><span>${{esc(m)}}</span></div>`));
+      const infoCards = t.infos.map(m => `<div class="msg msg-info"><span class="tag tag-info">INFO</span><span>${{esc(m)}}</span></div>`);
+      const missCards = t.missing.map(m => `<div class="msg msg-miss"><span class="tag tag-miss">MISSING</span><span>${{esc(m)}}</span></div>`);
+
+      const ec = t.exec_counts || {{}};
+      const doneTotal = (ec.copied || 0) + (ec.moved || 0) + (ec.hardlinked || 0) + (ec.created || 0);
+      let execBadge = '';
+      if (ec.failed) execBadge = ` <span class="badge b-shared" style="color:#ff8078;">failed ${{ec.failed}}</span>`;
+      else if (doneTotal > 0) execBadge = ` <span class="badge b-split">migrated (${{doneTotal}})</span>`;
+
+      const xferItems = t.transfers.map(tr => {{
+        const note = tr.note ? ` (${{esc(tr.note)}})` : '';
+        const sz = tr.size ? ` <span class="muted">(${{esc(tr.size)}})</span>` : '';
+        const st = tr.status ? ` [${{esc(tr.status)}}]` : '';
+        return `<li><span class="act act-${{esc(tr.action.toLowerCase())}}">${{esc(tr.action)}}</span> <code>${{esc(tr.rel)}}</code>${{note}}${{sz}}${{st}}</li>`;
+      }}).join('');
+
+      const sizeExtra = t.mode_label !== 'copy' ? `<div class="sub">new: ${{esc(t.new_disk)}}</div>` : '';
+      const searchBlob = [t.stem, t.rom, t.base_rom, ...t.parent_roms, ...t.alternate_roms, t.pup_pack].join(' ').toLowerCase();
+
+      return `
+        <tr class="${{isSel ? '' : 'row-unchecked'}}" data-stem="${{esc(t.stem)}}" data-tags="${{esc(t.tags.join(' '))}}" data-search="${{esc(searchBlob)}}">
+          <td class="chk-col"><input type="checkbox" class="row-chk" data-stem="${{esc(t.stem)}}" ${{isSel ? 'checked' : ''}}></td>
+          <td>
+            <strong>${{esc(t.stem)}}</strong>${{execBadge}}
+            <details><summary>${{t.transfer_count}} items</summary><ul class="xfer-list">${{xferItems}}</ul></details>
+          </td>
+          <td class="size-col"><strong>${{esc(t.size)}}</strong>${{sizeExtra}}</td>
+          <td>${{romHtml}}</td>
+          <td>${{t.pup_pack ? `<code>${{esc(t.pup_pack)}}</code>` : '<span class="muted">-</span>'}}</td>
+          <td><span class="badge b-${{esc(t.vpreg)}}">${{esc(t.vpreg)}}</span></td>
+          <td class="msg-col">${{actCards.join('') || '<span class="muted">-</span>'}}</td>
+          <td class="msg-col">${{infoCards.join('') || '<span class="muted">-</span>'}}</td>
+          <td class="msg-col">${{missCards.join('') || '<span class="muted">-</span>'}}</td>
+        </tr>`;
+    }}).join('');
+
+    tbody.querySelectorAll('.row-chk').forEach(chk => {{
+      chk.addEventListener('change', () => {{
+        if (chk.checked) selectedSet.add(chk.dataset.stem);
+        else selectedSet.delete(chk.dataset.stem);
+        chk.closest('tr').classList.toggle('row-unchecked', !chk.checked);
+        updateSelectionSummary();
+        if (activeFilter === 'selected') applyTableFilter();
+      }});
+    }});
+    applyTableFilter();
+  }}
+
+  function applyTableFilter() {{
+    const needle = (document.getElementById('q').value || '').trim().toLowerCase();
+    const rows = Array.from(document.querySelectorAll('#rows tr'));
+    let visibleCount = 0;
+    let visibleChecked = 0;
+    for (const row of rows) {{
+      const tags = (row.dataset.tags || '').split(' ').filter(Boolean);
+      const isSel = selectedSet.has(row.dataset.stem);
+      let matchTag = true;
+      if (activeFilter === 'selected') matchTag = isSel;
+      else if (activeFilter !== 'all') matchTag = tags.includes(activeFilter);
+      const matchText = !needle || (row.dataset.search || '').includes(needle);
+      const ok = matchTag && matchText;
+      row.classList.toggle('hidden', !ok);
+      if (ok) {{
+        visibleCount++;
+        if (isSel) visibleChecked++;
+      }}
+    }}
+    const master = document.getElementById('chk-master');
+    master.checked = visibleCount > 0 && visibleChecked === visibleCount;
+    master.indeterminate = visibleChecked > 0 && visibleChecked < visibleCount;
+  }}
+
+  function updateSelectionSummary() {{
+    let foot = 0;
+    let newEst = 0;
+    for (const t of tables) {{
+      if (selectedSet.has(t.stem)) {{
+        foot += Number(t.size_bytes || 0);
+        newEst += Number(t.new_disk_bytes || 0);
+      }}
+    }}
+    const selEl = document.getElementById('card-selected');
+    const footEl = document.getElementById('card-footprint');
+    const newEl = document.getElementById('card-est-new');
+    if (selEl) selEl.textContent = selectedSet.size;
+    if (footEl) footEl.textContent = fmtBytes(foot);
+    if (newEl) newEl.textContent = fmtBytes(newEst);
+    const modeLbl = (appState && appState.scan_summary && appState.scan_summary.mode_label || 'copy').toUpperCase();
+    document.getElementById('exec-summary').innerHTML =
+      `<strong>${{selectedSet.size}}</strong> of ${{tables.length}} tables selected &middot; ` +
+      `Footprint: <strong>${{fmtBytes(foot)}}</strong> &middot; ` +
+      `Est. new space (${{esc(modeLbl)}}): <strong>${{fmtBytes(newEst)}}</strong>`;
+    const btnExec = document.getElementById('btn-execute');
+    if (btnExec && (!appState || !appState.job || appState.job.status !== 'running')) {{
+      btnExec.disabled = selectedSet.size === 0;
+    }}
+  }}
+
+  async function pollJob() {{
+    try {{
+      const data = await api('/api/job');
+      appState.job = data.job;
+      updateProgressUI(data.job);
+      if (data.job.status === 'running') {{
+        pollTimer = setTimeout(pollJob, 400);
+        return;
+      }}
+      pollTimer = null;
+      if (data.job.status === 'done') {{
+        appState.scan_summary = data.scan_summary;
+        renderResults(data.scan_summary, data.tables, data.checklist);
+        if (data.job.kind === 'execute' && data.job.result) {{
+          const r = data.job.result;
+          const kind = r.failed ? 'err' : 'ok';
+          showBanner(data.job.message, kind);
+        }} else {{
+          showBanner(data.job.message, 'ok');
+        }}
+      }} else if (data.job.status === 'error') {{
+        showBanner(data.job.error || data.job.message, 'err');
+      }} else if (data.job.status === 'cancelled') {{
+        showBanner(data.job.message, 'info');
+      }}
+    }} catch (err) {{
+      pollTimer = null;
+      setBusy(false);
+      showBanner('Lost connection to local server: ' + err.message, 'err');
+    }}
+  }}
+
+  async function triggerScan(mediaOnly) {{
+    hideBanner();
+    try {{
+      await api('/api/scan', {{
+        method: 'POST',
+        body: JSON.stringify({{ paths: collectPaths(), options: collectOptions(), media_only: mediaOnly }}),
+      }});
+      if (pollTimer) clearTimeout(pollTimer);
+      pollJob();
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+    }}
+  }}
+
+  function openConfirmModal() {{
+    const stems = Array.from(selectedSet);
+    if (!stems.length) return;
+    let foot = 0, newEst = 0;
+    for (const t of tables) {{
+      if (selectedSet.has(t.stem)) {{
+        foot += Number(t.size_bytes || 0);
+        newEst += Number(t.new_disk_bytes || 0);
+      }}
+    }}
+    const opts = collectOptions();
+    const dest = collectPaths().dest_tables;
+    document.getElementById('confirm-details').innerHTML = `
+      <div><strong>Tables to migrate:</strong> ${{stems.length}} of ${{tables.length}}</div>
+      <div><strong>Transfer mode:</strong> <code>${{esc(opts.mode.toUpperCase())}}</code></div>
+      <div><strong>Destination folder:</strong> <code>${{esc(dest)}}</code></div>
+      <div><strong>Total footprint:</strong> ${{fmtBytes(foot)}} (est. new space on same drive: ${{fmtBytes(newEst)}})</div>
+    `;
+    document.getElementById('confirm-modal').classList.add('open');
+  }}
+
+  async function init() {{
+    appState = await api('/api/state');
+    document.getElementById('config-path').value = appState.config_path || 'migrate_vpx109.ini';
+    document.getElementById('scan-root').value = appState.scan_root || '';
+    document.getElementById('path-dest_tables').value = (appState.paths && appState.paths.dest_tables) || '';
+    renderPathFields(appState.path_meta, appState.paths, appState.has_browse);
+    applyOptionsToUI(appState.options);
+    updateProgressUI(appState.job);
+    if (appState.tables && appState.tables.length) {{
+      renderResults(appState.scan_summary, appState.tables, appState.checklist);
+    }}
+    if (appState.job && appState.job.status === 'running') {{
+      pollJob();
+    }}
+  }}
+
+  // Wire UI events
+  document.querySelectorAll('input[name="mode"]').forEach(r => r.addEventListener('change', () => {{
+    document.querySelectorAll('.mode-card').forEach(c => c.classList.toggle('active', c.querySelector('input').checked));
+  }}));
+  document.getElementById('opt-parked_b2s').addEventListener('change', (ev) => {{
+    const custom = document.getElementById('opt-parked_b2s_custom');
+    custom.style.display = (ev.target.value === 'auto' || ev.target.value === 'none') ? 'none' : 'inline-block';
+  }});
+  document.getElementById('btn-discover').addEventListener('click', async () => {{
+    hideBanner();
+    try {{
+      const scanRoot = document.getElementById('scan-root').value.trim();
+      const res = await api('/api/discover', {{
+        method: 'POST',
+        body: JSON.stringify({{ scan_root: scanRoot }}),
+      }});
+      appState.paths = Object.assign(appState.paths, res.paths);
+      renderPathFields(res.path_meta, appState.paths, appState.has_browse);
+      showBanner('Auto-discovery complete. Review detected paths below and click Scan Cabinet.', 'ok');
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+    }}
+  }});
+  document.getElementById('btn-load-cfg').addEventListener('click', async () => {{
+    hideBanner();
+    try {{
+      const cfgPath = document.getElementById('config-path').value.trim();
+      const res = await api('/api/load-config', {{
+        method: 'POST',
+        body: JSON.stringify({{ config_path: cfgPath }}),
+      }});
+      appState = Object.assign(appState, res);
+      document.getElementById('path-dest_tables').value = res.paths.dest_tables || '';
+      renderPathFields(res.path_meta, res.paths, res.has_browse);
+      applyOptionsToUI(res.options);
+      showBanner('Loaded configuration from ' + res.config_path, 'ok');
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+    }}
+  }});
+  document.getElementById('btn-save-cfg').addEventListener('click', async () => {{
+    hideBanner();
+    try {{
+      const cfgPath = document.getElementById('config-path').value.trim() || 'migrate_vpx109.ini';
+      const res = await api('/api/save-config', {{
+        method: 'POST',
+        body: JSON.stringify({{ config_path: cfgPath, paths: collectPaths(), options: collectOptions() }}),
+      }});
+      showBanner('Saved configuration to ' + res.saved, 'ok');
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+    }}
+  }});
+  document.getElementById('btn-scan').addEventListener('click', () => triggerScan(false));
+  document.getElementById('btn-scan-media').addEventListener('click', () => triggerScan(true));
+  document.getElementById('btn-cancel').addEventListener('click', async () => {{
+    await api('/api/cancel', {{ method: 'POST', body: '{{}}' }}).catch(() => {{}});
+  }});
+  document.getElementById('q').addEventListener('input', applyTableFilter);
+  document.querySelectorAll('th.sortable').forEach(th => th.addEventListener('click', () => {{
+    const k = th.dataset.sort;
+    if (sortKey === k) sortAsc = !sortAsc;
+    else {{ sortKey = k; sortAsc = k === 'name'; }}
+    renderTableRows();
+  }}));
+  document.getElementById('chk-master').addEventListener('change', (ev) => {{
+    const checked = ev.target.checked;
+    document.querySelectorAll('#rows tr:not(.hidden)').forEach(r => {{
+      const stem = r.dataset.stem;
+      if (checked) selectedSet.add(stem); else selectedSet.delete(stem);
+      r.classList.toggle('row-unchecked', !checked);
+      r.querySelector('.row-chk').checked = checked;
+    }});
+    updateSelectionSummary();
+  }});
+  document.getElementById('btn-sel-visible').addEventListener('click', () => {{
+    document.querySelectorAll('#rows tr:not(.hidden)').forEach(r => {{
+      selectedSet.add(r.dataset.stem);
+      r.classList.remove('row-unchecked');
+      r.querySelector('.row-chk').checked = true;
+    }});
+    updateSelectionSummary();
+    applyTableFilter();
+  }});
+  document.getElementById('btn-desel-visible').addEventListener('click', () => {{
+    document.querySelectorAll('#rows tr:not(.hidden)').forEach(r => {{
+      selectedSet.delete(r.dataset.stem);
+      r.classList.add('row-unchecked');
+      r.querySelector('.row-chk').checked = false;
+    }});
+    updateSelectionSummary();
+    applyTableFilter();
+  }});
+  document.getElementById('btn-sel-clean').addEventListener('click', () => {{
+    selectedSet.clear();
+    for (const t of tables) {{
+      if (!t.tags.includes('action-needed') && !t.tags.includes('missing-rom') && !t.tags.includes('errors')) {{
+        selectedSet.add(t.stem);
+      }}
+    }}
+    renderTableRows();
+    updateSelectionSummary();
+  }});
+  document.getElementById('btn-export').addEventListener('click', async () => {{
+    hideBanner();
+    try {{
+      const res = await api('/api/export', {{
+        method: 'POST',
+        body: JSON.stringify({{ stems: Array.from(selectedSet) }}),
+      }});
+      if (res.html_path) {{
+        lastHtmlPath = res.html_path;
+        document.getElementById('btn-open-html').style.display = 'inline-block';
+      }}
+      showBanner(`Exported CSV (${{res.csv_path}}) and HTML (${{res.html_path || 'disabled'}}).`, 'ok');
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+    }}
+  }});
+  document.getElementById('btn-open-html').addEventListener('click', async () => {{
+    if (!lastHtmlPath) return;
+    await api('/api/open-file', {{
+      method: 'POST',
+      body: JSON.stringify({{ path: lastHtmlPath }}),
+    }}).catch(err => showBanner(err.message, 'err'));
+  }});
+  document.getElementById('btn-execute').addEventListener('click', openConfirmModal);
+  document.getElementById('btn-confirm-cancel').addEventListener('click', () => {{
+    document.getElementById('confirm-modal').classList.remove('open');
+  }});
+  document.getElementById('btn-confirm-go').addEventListener('click', async () => {{
+    document.getElementById('confirm-modal').classList.remove('open');
+    hideBanner();
+    try {{
+      await api('/api/execute', {{
+        method: 'POST',
+        body: JSON.stringify({{ stems: Array.from(selectedSet) }}),
+      }});
+      if (pollTimer) clearTimeout(pollTimer);
+      pollJob();
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+    }}
+  }});
+  document.getElementById('btn-quit').addEventListener('click', async () => {{
+    try {{
+      await api('/api/shutdown', {{ method: 'POST', body: '{{}}' }});
+      showBanner('Local server stopped. You can close this browser tab.', 'info');
+      setBusy(true);
+    }} catch (_e) {{
+      showBanner('Server stopped.', 'info');
+    }}
+  }});
+
+  init().catch(err => showBanner('Failed to initialize UI: ' + err.message, 'err'));
+}})();
+</script>
+</body>
+</html>
+"""
+
+
+def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequestHandler]:
+    class MigratorHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: Any) -> None:
+            # Keep terminal output quiet unless debugging
+            return
+
+        def _send_json(self, payload: Any, status: int = HTTPStatus.OK) -> None:
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _send_html(self, body: str) -> None:
+            raw = body.encode("utf-8")
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def _read_json_body(self) -> dict[str, Any]:
+            length = int(self.headers.get("Content-Length") or 0)
+            if length <= 0:
+                return {}
+            if length > 5_000_000:
+                raise ValueError("Request body too large.")
+            raw = self.rfile.read(length)
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(f"Invalid JSON payload: {exc}") from exc
+            if not isinstance(data, dict):
+                raise ValueError("Expected JSON object.")
+            return data
+
+        def _check_csrf(self) -> bool:
+            token = self.headers.get("X-CSRF-Token", "")
+            return bool(token) and secrets.compare_digest(token, state.csrf_token)
+
+        def do_GET(self) -> None:
+            path = urlparse(self.path).path
+            if path in {"/", "/index.html"}:
+                self._send_html(render_spa_html(state.csrf_token))
+                return
+            if path == "/api/state":
+                self._send_json(state.get_state_payload(include_tables=True))
+                return
+            if path == "/api/job":
+                with state.lock:
+                    job_copy = dict(state.job)
+                if job_copy["status"] == "running":
+                    self._send_json({"job": job_copy})
+                else:
+                    full = state.get_state_payload(include_tables=True)
+                    self._send_json(
+                        {
+                            "job": full["job"],
+                            "scan_summary": full["scan_summary"],
+                            "tables": full["tables"],
+                            "checklist": full["checklist"],
+                        }
+                    )
+                return
+            self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+
+        def do_POST(self) -> None:
+            if not self._check_csrf():
+                self._send_json({"error": "Invalid or missing CSRF token."}, HTTPStatus.FORBIDDEN)
+                return
+            path = urlparse(self.path).path
+            try:
+                body = self._read_json_body()
+                if path == "/api/discover":
+                    sr = (body.get("scan_root") or "").strip()
+                    db = (body.get("source_popper_db") or "").strip()
+                    res = state.discover(
+                        scan_root=Path(sr) if sr else None,
+                        explicit_popper_db=Path(db) if db else None,
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/check-paths":
+                    paths = body.get("paths") or {}
+                    with state.lock:
+                        meta = _describe_paths(paths, state.provenance)
+                    self._send_json({"path_meta": meta})
+                    return
+                if path == "/api/browse":
+                    picked = browse_native_path(
+                        kind=str(body.get("kind") or "dir"),
+                        initial=str(body.get("initial") or ""),
+                        title=str(body.get("title") or "Select folder"),
+                    )
+                    self._send_json({"path": picked or ""})
+                    return
+                if path == "/api/load-config":
+                    cfg_raw = (body.get("config_path") or "").strip()
+                    if not cfg_raw:
+                        raise ValueError("Config path is empty.")
+                    cfg = Path(cfg_raw)
+                    if not cfg.is_file():
+                        raise ValueError(f"Config file not found: {cfg}")
+                    self._send_json(state.load_config(cfg))
+                    return
+                if path == "/api/save-config":
+                    cfg_raw = (body.get("config_path") or core.DEFAULT_CONFIG_NAME).strip()
+                    res = state.save_config(
+                        Path(cfg_raw),
+                        body.get("paths") or {},
+                        body.get("options") or {},
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/scan":
+                    res = state.start_scan(
+                        body.get("paths") or {},
+                        body.get("options") or {},
+                        media_only=bool(body.get("media_only", False)),
+                    )
+                    self._send_json(res)
+                    return
+                if path == "/api/cancel":
+                    state.cancel_job()
+                    self._send_json({"ok": True})
+                    return
+                if path == "/api/export":
+                    stems = body.get("stems")
+                    res = state.export_reports(stems=stems if isinstance(stems, list) else None)
+                    self._send_json(res)
+                    return
+                if path == "/api/execute":
+                    stems = body.get("stems") or []
+                    if not isinstance(stems, list):
+                        raise ValueError("stems must be a list.")
+                    res = state.start_execute([str(s) for s in stems])
+                    self._send_json(res)
+                    return
+                if path == "/api/open-file":
+                    target_raw = (body.get("path") or "").strip()
+                    if not target_raw:
+                        raise ValueError("No path specified.")
+                    resolved = str(Path(target_raw).resolve())
+                    with state.lock:
+                        allowed = resolved in state.allowed_open_paths
+                    if not allowed:
+                        raise ValueError("Refusing to open a path not generated by this session.")
+                    ok = _open_local_path(Path(resolved))
+                    self._send_json({"opened": ok})
+                    return
+                if path == "/api/shutdown":
+                    self._send_json({"ok": True})
+                    threading.Thread(target=shutdown_fn, daemon=True).start()
+                    return
+                self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
+            except Exception as exc:
+                traceback.print_exc()
+                self._send_json({"error": str(exc)}, HTTPStatus.INTERNAL_SERVER_ERROR)
+
+    return MigratorHandler
+
+
+def serve_web_ui(
+    *,
+    config_path: Path | None = None,
+    scan_root: Path | None = None,
+    no_config: bool = False,
+    port: int = 0,
+    open_browser: bool = True,
+) -> int:
+    """Start the local Web UI HTTP server and block until stopped."""
+
+    state = MigratorAppState(config_path=config_path, scan_root=scan_root, no_config=no_config)
+    server_holder: list[ThreadingHTTPServer] = []
+
+    def stop_server() -> None:
+        if server_holder:
+            server_holder[0].shutdown()
+
+    handler_cls = make_handler(state, stop_server)
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), handler_cls)
+    server_holder.append(httpd)
+    actual_port = httpd.server_address[1]
+    url = f"http://127.0.0.1:{actual_port}/"
+    print(f"VPX 10.9 Migrator Web UI running at {url}")
+    print("Press Ctrl+C (or click 'Stop Server' in the browser) to exit.")
+    if open_browser:
+        threading.Timer(0.25, lambda: webbrowser.open(url)).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopping Web UI server...")
+    finally:
+        httpd.server_close()
+    return 0
+
+
+def run_ui_self_test() -> int:
+    """End-to-end API test for the Local Web UI using a temporary synthetic cabinet."""
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        vpx_dir = root / "Visual Pinball"
+        tables_dir = vpx_dir / "Tables"
+        roms_dir = vpx_dir / "VPinMAME" / "roms"
+        dest_dir = root / "VisualPinball109" / "Tables"
+        tables_dir.mkdir(parents=True)
+        roms_dir.mkdir(parents=True)
+
+        script = 'Const cGameName = "afm_113b"\nExecuteGlobal GetTextFile("wpc.vbs")\n'
+        vpx_bytes = core.build_compound_file({"GameStg": {"GameData": script.encode("cp1252")}})
+        (tables_dir / "Attack from Mars (Bally 1995).vpx").write_bytes(vpx_bytes)
+        (tables_dir / "Attack from Mars (Bally 1995).directb2s").write_text(
+            "<DirectB2SData></DirectB2SData>", encoding="utf-8"
+        )
+        (roms_dir / "afm_113b.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+
+        state = MigratorAppState(scan_root=root, no_config=True)
+        server_holder: list[ThreadingHTTPServer] = []
+        httpd = ThreadingHTTPServer(
+            ("127.0.0.1", 0),
+            make_handler(state, lambda: server_holder[0].shutdown()),
+        )
+        server_holder.append(httpd)
+        base = f"http://127.0.0.1:{httpd.server_address[1]}"
+        t = threading.Thread(target=httpd.serve_forever, daemon=True)
+        t.start()
+        try:
+            # 1. HTML loads and embeds CSRF token
+            with urllib.request.urlopen(base + "/") as resp:
+                page = resp.read().decode("utf-8")
+                assert "VPX 10.9 Cabinet Migrator" in page
+                assert state.csrf_token in page
+
+            # 2. POST without CSRF must return 403
+            bad_req = urllib.request.Request(
+                base + "/api/discover", data=b"{}", method="POST",
+                headers={"Content-Type": "application/json"},
+            )
+            try:
+                urllib.request.urlopen(bad_req)
+                raise AssertionError("Expected 403 without CSRF token")
+            except urllib.error.HTTPError as err:
+                assert err.code == 403, err.code
+
+            def post_json(endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:
+                req = urllib.request.Request(
+                    base + endpoint,
+                    data=json.dumps(payload).encode("utf-8"),
+                    method="POST",
+                    headers={
+                        "Content-Type": "application/json",
+                        "X-CSRF-Token": state.csrf_token,
+                    },
+                )
+                with urllib.request.urlopen(req) as r:
+                    return json.loads(r.read().decode("utf-8"))
+
+            # 3. Discover cabinet under temp root
+            disc = post_json("/api/discover", {"scan_root": str(root)})
+            assert Path(disc["paths"]["source_tables"]) == tables_dir
+            assert Path(disc["paths"]["source_roms"]) == roms_dir
+
+            # 4. Save & reload config
+            cfg_file = root / "ui_test.ini"
+            paths = dict(disc["paths"])
+            paths["dest_tables"] = str(dest_dir)
+            opts = _default_options()
+            opts["mode"] = "copy"
+            saved = post_json(
+                "/api/save-config",
+                {"config_path": str(cfg_file), "paths": paths, "options": opts},
+            )
+            assert Path(saved["saved"]).is_file()
+
+            # 5. Scan cabinet and poll until complete
+            post_json("/api/scan", {"paths": paths, "options": opts, "media_only": False})
+            job_data: dict[str, Any] = {}
+            for _ in range(50):
+                with urllib.request.urlopen(base + "/api/job") as r:
+                    job_data = json.loads(r.read().decode("utf-8"))
+                if job_data["job"]["status"] != "running":
+                    break
+                time.sleep(0.05)
+            assert job_data["job"]["status"] == "done", job_data
+            assert len(job_data["tables"]) == 1
+            assert job_data["tables"][0]["rom"] == "afm_113b"
+
+            # 6. Export reports
+            exp = post_json("/api/export", {"stems": ["Attack from Mars (Bally 1995)"]})
+            assert Path(exp["csv_path"]).is_file()
+            assert Path(exp["html_path"]).is_file()
+
+            # 7. Execute migration for selected table
+            post_json("/api/execute", {"stems": ["Attack from Mars (Bally 1995)"]})
+            for _ in range(50):
+                with urllib.request.urlopen(base + "/api/job") as r:
+                    job_data = json.loads(r.read().decode("utf-8"))
+                if job_data["job"]["status"] != "running":
+                    break
+                time.sleep(0.05)
+            assert job_data["job"]["status"] == "done", job_data
+            assert job_data["job"]["result"]["failed"] == 0
+            assert (dest_dir / "Attack from Mars (Bally 1995)" / "pinmame" / "roms" / "afm_113b.zip").is_file()
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
+            t.join(timeout=2)
+    print("web-ui self-test passed")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Local Web UI for VPX 10.8 -> 10.9 Migrator.")
+    parser.add_argument("--config", default=None, help=f"INI config file (default: ./{core.DEFAULT_CONFIG_NAME})")
+    parser.add_argument("--no-config", action="store_true", help="Ignore ./migrate_vpx109.ini")
+    parser.add_argument("--scan-root", default=None, help="Optional backup drive/folder root to auto-discover")
+    parser.add_argument("--port", type=int, default=0, help="Localhost port (default: auto-pick free port)")
+    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open the web browser")
+    parser.add_argument("--self-test", action="store_true", help="Run Web UI API self-test and exit")
+    args = parser.parse_args(argv)
+    if args.self_test:
+        return run_ui_self_test()
+    return serve_web_ui(
+        config_path=Path(args.config) if args.config else None,
+        scan_root=Path(args.scan_root) if args.scan_root else None,
+        no_config=bool(args.no_config),
+        port=int(args.port),
+        open_browser=not bool(args.no_browser),
+    )
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -5244,6 +5244,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", default=None, help=f"Path to INI config file (default: auto-loads ./{DEFAULT_CONFIG_NAME} if present)")
     parser.add_argument("--no-config", action="store_true", help=f"Ignore any ./{DEFAULT_CONFIG_NAME} file in the current directory")
     parser.add_argument("--interactive", action="store_true", help="Launch the guided interactive setup & migration wizard")
+    parser.add_argument("--web", action="store_true", help="Launch the zero-dependency Local Web UI in your browser")
+    parser.add_argument("--port", type=int, default=0, help="Localhost port for --web (default: auto-pick free port)")
+    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open the browser when running --web")
     parser.add_argument("--force", action="store_true", help="Overwrite an existing config file when running --init")
     parser.add_argument("--source-vpx", default=None, help=f"Legacy Visual Pinball root (default: Popper EmuLaunchDir, else {DEFAULT_SOURCE_VPX})")
     parser.add_argument("--source-tables", default=None, help=f".vpx folder (default: Popper DirGames, else {DEFAULT_SOURCE_TABLES}; follows --source-vpx)")
@@ -6411,6 +6414,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(raw_argv)
     if args.self_test:
         return run_self_test()
+    if args.web:
+        import migrate_vpx109_ui
+
+        return migrate_vpx109_ui.serve_web_ui(
+            config_path=Path(args.config) if args.config else None,
+            scan_root=Path(args.scan_root) if args.scan_root else None,
+            no_config=bool(args.no_config),
+            port=int(args.port),
+            open_browser=not bool(args.no_browser),
+        )
     if args.init is not None:
         return run_init(args)
     if args.interactive or (not raw_argv and sys.stdin.isatty()):

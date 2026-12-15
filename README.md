@@ -14,9 +14,10 @@ VPX 10.9 moves to a clean **folder-per-table** layout where each table and all o
 
 ## High-Level Features
 
-- **Zero dependencies (Python 3.9+ stdlib only):** Built-in pure-Python MS-CFB v3/v4 reader and writer reads `.vpx` scripts directly and splits `VPReg.stg` with no `pip install` or virtual environment required. Double-click `run_migrator.bat` on Windows to start.
+- **Zero dependencies (Python 3.9+ stdlib only):** Built-in pure-Python MS-CFB v3/v4 reader and writer reads `.vpx` scripts directly and splits `VPReg.stg` with no `pip install` or virtual environment required.
+- **Local Web UI (`--web` / `run_migrator_ui.bat`):** Launch a dark-mode browser interface on `127.0.0.1` with **Auto-Discover**, native **Browse…** folder pickers, Copy / Hardlink / Move and media toggles, live-progress cabinet scanning, real-time disk space estimates, per-table checkboxes to migrate any subset, and an interactive Post-Migration Checklist.
 - **Auto-discovery & editable config (`--init`):** Automatically finds your legacy cabinet from `PUPDatabase.db` (classic `C:\PinUPSystem` or Baller Installer `C:\vPinball\PinUPSystem`), Windows drives `C:\`–`Z:\`, Windows Registry (for PinballY / PinballX / standalone installs), or a backup drive (`--scan-root`), then writes a commented `migrate_vpx109.ini` you can review and override.
-- **Guided interactive wizard:** Run `python migrate_vpx109.py` (or double-click `run_migrator.bat`) with no arguments to inspect detected folders, tweak any path, choose Copy / Hardlink / Move, and preview or test-migrate a single table before running the full cabinet.
+- **Guided interactive terminal wizard:** Run `python migrate_vpx109.py` (or double-click `run_migrator.bat`) with no arguments to inspect detected folders, tweak any path, choose Copy / Hardlink / Move, and preview or test-migrate a single table before running the full cabinet.
 - **Complete ROM migration (active + all alternates + split-set parents):**
   - Evaluates `RomSet` conditionals (`Select Case` / `If ... Then`) to identify the active ROM accurately while still copying **all** conditional and commented-out alternate ROMs so you can switch versions later.
   - Resolves split-set PinMAME parent ROMs (e.g., `tz_94ch` → `tz_92`, `mm_109c` → `mm_10`, `blkhole7` → `blckhole`) using `PinMAME -listclones`, `VPinMAME/gamelist.txt` family matching, or a prefix/size fallback.
@@ -28,7 +29,7 @@ VPX 10.9 moves to a clean **folder-per-table** layout where each table and all o
   - Copies both **UltraDMD** (`SetProjectFolder`) and **FlexDMD** (`.ProjectFolder =`) asset directories, external non-core `.vbs` scripts, sidecar `.ini`/`.pov`/`.directb2s`, and automatically detects & restores parked backglasses (`.directb2s.bak`, `.directb2s.disabled`, `.BG`, etc.) via XML header inspection.
 - **Popper media & `.info` metadata:** Copies per-table media (matching both `.vpx` stem and Popper `GameName`, plus `(1)` multi-file suffixes) into `medias/(Type) <Table>.ext` and writes VPX 10.9 `<Table>.info` JSON files with metadata and play stats.
 - **Safe transfer modes & atomic writes:** Dry-run by default. Choose `--execute` (copy), `--execute --hardlink` (save gigabytes on the same drive while still copying mutable saves), or `--execute --move` (moves single-table assets, always copies shared assets, and automatically downgrades to copy if any table failed to scan).
-- **Offline HTML + CSV reports & 10.9 pre-flight warnings:** Writes both `migration_report.csv` and a filterable, dark-mode `migration_report.html` (with sortable per-table sizes, mode-aware disk space estimates, and a `Config Overrides` filter) flagging encrypted `.pac` colorizations (unsupported natively in 10.9 `vni`), legacy `VPinSPA.Controller` tables, dynamic `PlayMusic` calls, and legacy per-table config overrides (`DmdDevice.ini`, `B2STableSettings.xml`, Popper `AltRunMode`/`ALTEXE`/`LaunchCustomVar`, legacy `.res` files, and Windows VPinMAME registry overrides).
+- **Offline HTML + CSV reports, Action vs Info separation & Post-Migration Checklist:** Writes both `migration_report.csv` and a filterable, dark-mode `migration_report.html` (with sortable per-table sizes, mode-aware disk space estimates, separate **Action Needed** vs **Info Notes** columns, and an interactive collapsible **Post-Migration Checklist** with one-click filter jump buttons) flagging encrypted `.pac` colorizations (unsupported natively in 10.9 `vni`), legacy `VPinSPA.Controller` tables, dynamic `PlayMusic` calls, and legacy per-table config overrides (`DmdDevice.ini`, `B2STableSettings.xml`, Popper `AltRunMode`/`ALTEXE`/`LaunchCustomVar`, legacy `.res` files, and Windows VPinMAME registry overrides).
 
 ---
 
@@ -128,7 +129,19 @@ C:\VisualPinball109\
 
 ## Quick Start
 
-### Option 1: Interactive Wizard (Easiest)
+### Option 1: Local Web UI (Recommended — Easiest)
+
+On Windows, double-click **`run_migrator_ui.bat`**, or launch from a terminal on Windows/macOS/Linux:
+
+```bash
+python migrate_vpx109.py --web
+# Optional: pre-load a config file or backup root
+python migrate_vpx109.py --web --scan-root "E:\Pinball Backup"
+```
+
+This starts a localhost-only web server (`127.0.0.1`) and opens a dark-mode UI in your browser where you can click **Auto-Discover**, browse/edit folders, toggle Copy / Hardlink / Move and media options, **Scan Cabinet**, inspect Action Needed vs Info Notes, check the exact tables you want, export reports, and click **Migrate Selected Tables**.
+
+### Option 2: Interactive Terminal Wizard
 
 On Windows, double-click **`run_migrator.bat`**, or run with no arguments from a terminal:
 
@@ -138,7 +151,7 @@ python migrate_vpx109.py
 
 The wizard auto-detects your cabinet, shows item counts for every folder, lets you override any path, saves `migrate_vpx109.ini`, and offers a dry-run preview or a 1-table test before migrating everything.
 
-### Option 2: Editable Config File (`migrate_vpx109.ini`)
+### Option 3: Editable Config File (`migrate_vpx109.ini`)
 
 ```bash
 # 1. Auto-discover paths and generate a commented config file
@@ -156,7 +169,7 @@ python migrate_vpx109.py --execute
 
 `migrate_vpx109.ini` is auto-loaded whenever it sits in the current folder (use `--config <path>` for another location or `--no-config` to ignore it). It also supports optional `[exclude]`, `[rom_overrides]`, and `[pup_overrides]` sections for edge-case tables. CLI flags always override values in the INI file.
 
-### Option 3: Test a Small Subset First (`--only`)
+### Option 4: Test a Small Subset First (`--only`)
 
 Before migrating your entire cabinet, test 1–3 representative tables (for example, a ROM/PuP table and an Original/UltraDMD table) by repeating `--only`. Share detection still scans the whole cabinet so shared ROMs, PuP-Packs, and scripts are handled safely:
 
