@@ -87,6 +87,7 @@ import traceback
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Iterable, Iterator, Sequence
 
@@ -96,7 +97,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.3"
+__version__ = "1.0.4"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -4692,6 +4693,27 @@ def split_warnings(warnings: Sequence[str]) -> tuple[list[str], list[str]]:
     return actions, infos
 
 
+def archive_existing_report(path: Path) -> Path | None:
+    """If ``path`` already exists, rename it with a timestamp so prior reports are never lost."""
+
+    if not path.is_file():
+        return None
+    try:
+        stamp = datetime.fromtimestamp(path.stat().st_mtime).strftime("%Y-%m-%d_%H%M%S")
+    except OSError:
+        stamp = datetime.now().strftime("%Y-%m-%d_%H%M%S")
+    candidate = path.with_name(f"{path.stem}_{stamp}{path.suffix}")
+    counter = 2
+    while candidate.exists():
+        candidate = path.with_name(f"{path.stem}_{stamp}_{counter}{path.suffix}")
+        counter += 1
+    try:
+        path.rename(candidate)
+        return candidate
+    except OSError:
+        return None
+
+
 def write_report(plans: Sequence[TablePlan], report: Path, dry_run: bool) -> None:
     report.parent.mkdir(parents=True, exist_ok=True)
     with report.open("w", newline="", encoding="utf-8-sig") as handle:
@@ -5906,10 +5928,16 @@ def run(args: argparse.Namespace) -> int:
 
     report = layout_for(args).report
     reported = [plan for plan in plans if plan.selected] if args.only else list(plans)
+    archived_csv = archive_existing_report(report)
+    if archived_csv is not None:
+        eprint(f"archived previous CSV report -> {archived_csv.name}")
     write_report(reported, report, dry_run or not args.execute)
     html_report: Path | None = None
     if not getattr(args, "no_html", False):
         html_report = report.with_suffix(".html")
+        archived_html = archive_existing_report(html_report)
+        if archived_html is not None:
+            eprint(f"archived previous HTML report -> {archived_html.name}")
         write_html_report(
             reported,
             html_report,
@@ -6704,6 +6732,8 @@ def run_self_test() -> int:
         assert Path(suggested) == cabinet_path.resolve().parent / "VisualPinball109" / "Tables", suggested
         if sys.platform != "win32":
             assert hardlink_execution_issue(games, mo_dest) is not None
+        archived_prev = archive_existing_report(html_out)
+        assert archived_prev is not None and archived_prev.is_file() and not html_out.exists()
     print("self-test passed")
     return 0
 

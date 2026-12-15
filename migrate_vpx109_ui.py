@@ -342,9 +342,10 @@ def _describe_paths(paths: dict[str, str], provenance: dict[str, str] | None = N
     return meta
 
 
-def _serialize_plan(plan: core.TablePlan, mode_label: str) -> dict[str, Any]:
+def _serialize_plan(plan: core.TablePlan, mode_label: str, *, migrated: bool = False) -> dict[str, Any]:
     actions, infos = core.split_warnings(plan.warnings)
     tags: list[str] = []
+    tags.append("migrated" if migrated else "pending")
     if actions or plan.error:
         tags.append("action-needed")
     if infos:
@@ -403,7 +404,8 @@ def _serialize_plan(plan: core.TablePlan, mode_label: str) -> dict[str, Any]:
 
     return {
         "stem": plan.stem,
-        "selected": plan.selected,
+        "selected": False if migrated else plan.selected,
+        "migrated": bool(migrated),
         "size_bytes": plan.size_bytes,
         "size": core.format_bytes(plan.size_bytes),
         "new_disk_bytes": plan.new_disk_bytes,
@@ -595,6 +597,9 @@ class MigratorAppState:
         self.last_report_paths: dict[str, str] = {}
         self.allowed_open_paths: set[str] = set()
         self.size_cache: dict[tuple[str, int], int] = {}
+        self.migrated_stems: set[str] = set()
+        self.executed_stems: set[str] = set()
+        self.archived_report_paths: set[str] = set()
 
         self.cancel_event = threading.Event()
         self._job_counter = 0
@@ -826,9 +831,19 @@ class MigratorAppState:
                 "scan_summary": self._summary_payload(),
             }
             if include_tables:
-                payload["tables"] = [_serialize_plan(p, mode_label) for p in self.last_plans]
+                payload["tables"] = [
+                    _serialize_plan(p, mode_label, migrated=(p.stem in self.migrated_stems))
+                    for p in self.last_plans
+                ]
                 payload["checklist"] = _build_checklist(self.last_plans, self.last_dest)
             return payload
+
+    def _archive_once_per_session(self, path: Path) -> Path | None:
+        key = str(path.resolve())
+        if key in self.archived_report_paths:
+            return None
+        self.archived_report_paths.add(key)
+        return core.archive_existing_report(path)
 
     def start_scan(
         self,
@@ -858,6 +873,9 @@ class MigratorAppState:
                 raise ValueError(str(exc)) from exc
 
             self.cancel_event.clear()
+            self.migrated_stems.clear()
+            self.executed_stems.clear()
+            self.archived_report_paths.clear()
             self._job_counter += 1
             job_id = self._job_counter
             self.job = {
@@ -1048,25 +1066,30 @@ class MigratorAppState:
             if stems:
                 wanted = {s.casefold() for s in stems}
                 selected = [p for p in self.last_plans if p.stem.casefold() in wanted]
+            elif self.executed_stems:
+                selected = [p for p in self.last_plans if p.stem in self.executed_stems]
             else:
                 selected = list(self.last_plans)
             if not selected:
-                raise ValueError("No tables selected to export.")
+                raise ValueError("No tables available to export.")
+            is_dry = dry_run and not self.executed_stems
             est = core.compute_size_estimates(
                 selected,
                 move=bool(args.move) and not self.last_downgraded,
                 hardlink=bool(args.hardlink),
                 reuse_existing=True,
             )
-            core.write_report(selected, report_csv, dry_run)
+            self._archive_once_per_session(report_csv)
+            core.write_report(selected, report_csv, is_dry)
             out: dict[str, str] = {"csv_path": str(report_csv.resolve())}
             self.allowed_open_paths.add(str(report_csv.resolve()))
             if self.options.get("html_report", True):
                 report_html = report_csv.with_suffix(".html")
+                self._archive_once_per_session(report_html)
                 core.write_html_report(
                     selected,
                     report_html,
-                    dry_run,
+                    is_dry,
                     est,
                     dest_tables=self.last_dest,
                 )
@@ -1110,7 +1133,10 @@ class MigratorAppState:
                 "mode": cleaned,
                 "downgraded": downgraded,
                 "scan_summary": self._summary_payload(),
-                "tables": [_serialize_plan(p, size_est.mode_label) for p in self.last_plans],
+                "tables": [
+                    _serialize_plan(p, size_est.mode_label, migrated=(p.stem in self.migrated_stems))
+                    for p in self.last_plans
+                ],
             }
 
     def clear_scan(self) -> dict[str, Any]:
@@ -1122,6 +1148,9 @@ class MigratorAppState:
             self.last_plans = []
             self.last_size_estimate = None
             self.last_report_paths = {}
+            self.migrated_stems.clear()
+            self.executed_stems.clear()
+            self.archived_report_paths.clear()
             self.job = {
                 "id": self._job_counter,
                 "kind": "idle",
@@ -1144,11 +1173,16 @@ class MigratorAppState:
             wanted = {s.casefold() for s in stems if s}
             if not wanted:
                 raise ValueError("Select at least one table to migrate.")
-            selected_plans = [p for p in self.last_plans if p.stem.casefold() in wanted]
+            selected_plans = [
+                p for p in self.last_plans
+                if p.stem.casefold() in wanted and p.stem not in self.migrated_stems
+            ]
             if not selected_plans:
-                raise ValueError("None of the selected table names matched the last scan.")
+                raise ValueError(
+                    "All selected tables have already been migrated. Click Edit / Rescan to re-run."
+                )
             for p in self.last_plans:
-                p.selected = p.stem.casefold() in wanted
+                p.selected = p.stem.casefold() in wanted and p.stem not in self.migrated_stems
 
             args = self._build_args(
                 self.paths, self.options, media_only=self.last_media_only, execute=True
@@ -1201,12 +1235,14 @@ class MigratorAppState:
                 with self.lock:
                     self.job["current"] = idx
                     self.job["current_item"] = plan.stem
+                table_failed = 0
                 for transfer in plan.transfers:
                     try:
                         status = core.execute_transfer(transfer, dry_run=False)
                     except OSError as exc:
                         status = "error"
                         failed += 1
+                        table_failed += 1
                         plan.warnings.append(f"transfer failed for {transfer.dest.name}: {exc}")
                     transfer.status = status
                     if status == "copied":
@@ -1222,21 +1258,37 @@ class MigratorAppState:
                         plan.warnings.append(f"{transfer.dest.name}: {status}")
                     elif status == "error":
                         pass
+                with self.lock:
+                    self.executed_stems.add(plan.stem)
+                    if table_failed == 0:
+                        self.migrated_stems.add(plan.stem)
+                        plan.selected = False
 
-            # Write execution CSV + HTML reports automatically
+            # Write cumulative execution CSV + HTML reports (preserving any pre-session report on disk)
             report_csv = core.layout_for(args).report
+            with self.lock:
+                cumulative_plans = [p for p in self.last_plans if p.stem in self.executed_stems]
+            prev_sel = {p.stem: p.selected for p in cumulative_plans}
+            for p in cumulative_plans:
+                p.selected = True
             est = core.compute_size_estimates(
-                selected_plans,
+                cumulative_plans,
                 move=bool(args.move) and not self.last_downgraded,
                 hardlink=bool(args.hardlink),
                 reuse_existing=True,
             )
-            core.write_report(selected_plans, report_csv, dry_run=False)
+            for p in cumulative_plans:
+                p.selected = prev_sel.get(p.stem, False)
+            with self.lock:
+                self._archive_once_per_session(report_csv)
+            core.write_report(cumulative_plans, report_csv, dry_run=False)
             report_paths: dict[str, str] = {"csv_path": str(report_csv.resolve())}
             if not args.no_html:
                 report_html = report_csv.with_suffix(".html")
+                with self.lock:
+                    self._archive_once_per_session(report_html)
                 core.write_html_report(
-                    selected_plans,
+                    cumulative_plans,
                     report_html,
                     dry_run=False,
                     size_estimate=est,
@@ -1395,6 +1447,7 @@ def render_spa_html(
   th.sortable:hover {{ color:var(--text); }}
   tr.hidden {{ display:none; }}
   tr.row-unchecked {{ opacity:.62; }}
+  tr.row-migrated {{ opacity:.78; background:rgba(63,185,80,.04); }}
   .chk-col {{ width:34px; text-align:center; }}
   .size-col {{ white-space:nowrap; }}
   .msg-col {{ min-width:190px; }}
@@ -2037,9 +2090,14 @@ def render_spa_html(
     setScanLocked(true);
 
     if (!preserveSelection) {{
-      selectedSet = new Set(tables.filter(t => t.selected).map(t => t.stem));
-      if (selectedSet.size === 0 && tables.length > 0) {{
-        tables.forEach(t => selectedSet.add(t.stem));
+      const anyMigrated = tables.some(t => t.migrated);
+      selectedSet = new Set(tables.filter(t => t.selected && !t.migrated).map(t => t.stem));
+      if (!anyMigrated && selectedSet.size === 0 && tables.length > 0) {{
+        tables.filter(t => !t.migrated).forEach(t => selectedSet.add(t.stem));
+      }}
+    }} else {{
+      for (const t of tables) {{
+        if (t.migrated) selectedSet.delete(t.stem);
       }}
     }}
 
@@ -2075,6 +2133,8 @@ def render_spa_html(
 
   function renderSummaryAndPills(summary) {{
     const countTag = (tag) => tables.filter(t => t.tags.includes(tag)).length;
+    const migratedCnt = countTag('migrated');
+    const pendingCnt = countTag('pending');
     const actionCnt = countTag('action-needed');
     const infoCnt = countTag('info-notes');
     const cfgCnt = countTag('config-override');
@@ -2087,8 +2147,12 @@ def render_spa_html(
     const errCnt = countTag('errors');
     const modeLbl = (summary && summary.mode_label || 'copy').toUpperCase();
 
+    const migratedCard = migratedCnt > 0
+      ? `<div class="card card-ok"><div class="num">${{migratedCnt}}</div><div class="lbl">Migrated</div></div>`
+      : '';
     document.getElementById('summary-cards').innerHTML = `
       <div class="card"><div class="num">${{tables.length}}</div><div class="lbl">Tables Scanned</div></div>
+      ${{migratedCard}}
       <div class="card card-ok"><div class="num" id="card-selected">${{selectedSet.size}}</div><div class="lbl">Selected</div></div>
       <div class="card"><div class="num" id="card-footprint">0 B</div><div class="lbl">Selected Footprint</div></div>
       <div class="card"><div class="num" id="card-est-new">0 B</div><div class="lbl">Est. New Space (${{esc(modeLbl)}})</div></div>
@@ -2101,6 +2165,12 @@ def render_spa_html(
 
     const pills = [
       ['all', `All (${{tables.length}})`],
+    ];
+    if (migratedCnt > 0) {{
+      pills.push(['pending', `Pending (${{pendingCnt}})`]);
+      pills.push(['migrated', `Migrated (${{migratedCnt}})`]);
+    }}
+    pills.push(
       ['selected', `Selected`],
       ['action-needed', `Action Needed (${{actionCnt}})`],
       ['info-notes', `Info Notes (${{infoCnt}})`],
@@ -2108,7 +2178,7 @@ def render_spa_html(
       ['missing-rom', `Missing ROM (${{missRomCnt}})`],
       ['missing-b2s', `Missing Backglass (${{missB2sCnt}})`],
       ['pac', `.pac (${{pacCnt}})`],
-    ];
+    );
     if (spaCnt > 0) pills.push(['vpinspa', `VPinSPA (${{spaCnt}})`]);
     pills.push(
       ['dyn-music', `Dynamic Music (${{dynCnt}})`],
@@ -2141,7 +2211,6 @@ def render_spa_html(
     }});
     const tbody = document.getElementById('rows');
     tbody.innerHTML = sorted.map(t => {{
-      const isSel = selectedSet.has(t.stem);
       let romHtml = t.rom ? `<code>${{esc(t.rom)}}</code>` : `<span class="muted">(none)</span>`;
       if (t.rom_source === 'non-ROM (Original/EM)') {{
         romHtml += `<div class="sub">non-ROM (Original/EM)</div>`;
@@ -2166,6 +2235,7 @@ def render_spa_html(
       let execBadge = '';
       if (ec.failed) execBadge = ` <span class="badge b-shared" style="color:#ff8078;">failed ${{ec.failed}}</span>`;
       else if (doneTotal > 0) execBadge = ` <span class="badge b-split">migrated (${{doneTotal}})</span>`;
+      else if (t.migrated) execBadge = ` <span class="badge b-split">migrated</span>`;
 
       const xferItems = t.transfers.map(tr => {{
         const note = tr.note ? ` (${{esc(tr.note)}})` : '';
@@ -2177,9 +2247,14 @@ def render_spa_html(
       const sizeExtra = t.mode_label !== 'copy' ? `<div class="sub">new: ${{esc(t.new_disk)}}</div>` : '';
       const searchBlob = [t.stem, t.rom, t.base_rom, ...t.parent_roms, ...t.alternate_roms, t.pup_pack].join(' ').toLowerCase();
 
+      const isMig = Boolean(t.migrated);
+      const isSel = !isMig && selectedSet.has(t.stem);
+      const rowCls = isMig ? 'row-migrated' : (isSel ? '' : 'row-unchecked');
+      const chkTitle = isMig ? 'Already migrated (click Edit / Rescan to re-run)' : '';
+
       return `
-        <tr class="${{isSel ? '' : 'row-unchecked'}}" data-stem="${{esc(t.stem)}}" data-tags="${{esc(t.tags.join(' '))}}" data-search="${{esc(searchBlob)}}">
-          <td class="chk-col"><input type="checkbox" class="row-chk" data-stem="${{esc(t.stem)}}" ${{isSel ? 'checked' : ''}}></td>
+        <tr class="${{rowCls}}" data-stem="${{esc(t.stem)}}" data-migrated="${{isMig ? '1' : '0'}}" data-tags="${{esc(t.tags.join(' '))}}" data-search="${{esc(searchBlob)}}">
+          <td class="chk-col"><input type="checkbox" class="row-chk" data-stem="${{esc(t.stem)}}" ${{isSel ? 'checked' : ''}} ${{isMig ? 'disabled' : ''}} title="${{esc(chkTitle)}}"></td>
           <td>
             <strong>${{esc(t.stem)}}</strong>${{execBadge}}
             <details><summary>${{t.transfer_count}} items</summary><ul class="xfer-list">${{xferItems}}</ul></details>
@@ -2209,25 +2284,27 @@ def render_spa_html(
   function applyTableFilter() {{
     const needle = (document.getElementById('q').value || '').trim().toLowerCase();
     const rows = Array.from(document.querySelectorAll('#rows tr'));
-    let visibleCount = 0;
+    let visibleEligible = 0;
     let visibleChecked = 0;
     for (const row of rows) {{
       const tags = (row.dataset.tags || '').split(' ').filter(Boolean);
-      const isSel = selectedSet.has(row.dataset.stem);
+      const isMig = row.dataset.migrated === '1';
+      const isSel = !isMig && selectedSet.has(row.dataset.stem);
       let matchTag = true;
       if (activeFilter === 'selected') matchTag = isSel;
       else if (activeFilter !== 'all') matchTag = tags.includes(activeFilter);
       const matchText = !needle || (row.dataset.search || '').includes(needle);
       const ok = matchTag && matchText;
       row.classList.toggle('hidden', !ok);
-      if (ok) {{
-        visibleCount++;
+      if (ok && !isMig) {{
+        visibleEligible++;
         if (isSel) visibleChecked++;
       }}
     }}
     const master = document.getElementById('chk-master');
-    master.checked = visibleCount > 0 && visibleChecked === visibleCount;
-    master.indeterminate = visibleChecked > 0 && visibleChecked < visibleCount;
+    master.disabled = visibleEligible === 0;
+    master.checked = visibleEligible > 0 && visibleChecked === visibleEligible;
+    master.indeterminate = visibleChecked > 0 && visibleChecked < visibleEligible;
   }}
 
   function updateSelectionSummary() {{
@@ -2454,6 +2531,7 @@ def render_spa_html(
   document.getElementById('chk-master').addEventListener('change', (ev) => {{
     const checked = ev.target.checked;
     document.querySelectorAll('#rows tr:not(.hidden)').forEach(r => {{
+      if (r.dataset.migrated === '1') return;
       const stem = r.dataset.stem;
       if (checked) selectedSet.add(stem); else selectedSet.delete(stem);
       r.classList.toggle('row-unchecked', !checked);
@@ -2463,6 +2541,7 @@ def render_spa_html(
   }});
   document.getElementById('btn-sel-visible').addEventListener('click', () => {{
     document.querySelectorAll('#rows tr:not(.hidden)').forEach(r => {{
+      if (r.dataset.migrated === '1') return;
       selectedSet.add(r.dataset.stem);
       r.classList.remove('row-unchecked');
       r.querySelector('.row-chk').checked = true;
@@ -2472,6 +2551,7 @@ def render_spa_html(
   }});
   document.getElementById('btn-desel-visible').addEventListener('click', () => {{
     document.querySelectorAll('#rows tr:not(.hidden)').forEach(r => {{
+      if (r.dataset.migrated === '1') return;
       selectedSet.delete(r.dataset.stem);
       r.classList.add('row-unchecked');
       r.querySelector('.row-chk').checked = false;
@@ -2482,7 +2562,7 @@ def render_spa_html(
   document.getElementById('btn-sel-clean').addEventListener('click', () => {{
     selectedSet.clear();
     for (const t of tables) {{
-      if (!t.tags.includes('action-needed') && !t.tags.includes('missing-rom') && !t.tags.includes('errors')) {{
+      if (!t.migrated && !t.tags.includes('action-needed') && !t.tags.includes('missing-rom') && !t.tags.includes('errors')) {{
         selectedSet.add(t.stem);
       }}
     }}
@@ -2492,9 +2572,10 @@ def render_spa_html(
   document.getElementById('btn-export').addEventListener('click', async () => {{
     hideBanner();
     try {{
+      const stemsArg = selectedSet.size > 0 ? Array.from(selectedSet) : null;
       const res = await api('/api/export', {{
         method: 'POST',
-        body: JSON.stringify({{ stems: Array.from(selectedSet) }}),
+        body: JSON.stringify({{ stems: stemsArg }}),
       }});
       if (res.html_path) {{
         lastHtmlPath = res.html_path;
@@ -2958,6 +3039,18 @@ def run_ui_self_test() -> int:
         )
         (roms_dir / "afm_113b.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
 
+        script2 = 'Const cGameName = "mm_109c"\nExecuteGlobal GetTextFile("wpc.vbs")\n'
+        vpx2 = core.build_compound_file({"GameStg": {"GameData": script2.encode("cp1252")}})
+        (tables_dir / "Medieval Madness (Williams 1997).vpx").write_bytes(vpx2)
+        (tables_dir / "Medieval Madness (Williams 1997).directb2s").write_text(
+            "<DirectB2SData></DirectB2SData>", encoding="utf-8"
+        )
+        (roms_dir / "mm_109c.zip").write_bytes(b"PK\x05\x06" + b"\x00" * 18)
+
+        # Seed a pre-existing report from a prior session to verify timestamp archiving (never clobbered)
+        dest_dir.parent.mkdir(parents=True, exist_ok=True)
+        (dest_dir.parent / "migration_report.html").write_text("prior-session-html", encoding="utf-8")
+
         state = MigratorAppState(scan_root=root, no_config=True)
         server_holder: list[ThreadingHTTPServer] = []
         httpd = ThreadingHTTPServer(
@@ -3032,7 +3125,7 @@ def run_ui_self_test() -> int:
                     break
                 time.sleep(0.05)
             assert job_data["job"]["status"] == "done", job_data
-            assert len(job_data["tables"]) == 1
+            assert len(job_data["tables"]) == 2
             assert job_data["tables"][0]["rom"] == "afm_113b"
 
             # 5b. Instant post-scan mode switching (hardlink -> copy) without rescanning
@@ -3064,7 +3157,7 @@ def run_ui_self_test() -> int:
             with urllib.request.urlopen(base + "/api/report/csv") as r:
                 assert "Attack from Mars (Bally 1995)" in r.read().decode("utf-8")
 
-            # 8. Execute migration for selected table
+            # 8. Execute Batch 1 (Attack from Mars) -> marks migrated, blocks re-execution, archives prior HTML
             post_json("/api/execute", {"stems": ["Attack from Mars (Bally 1995)"]})
             for _ in range(50):
                 with urllib.request.urlopen(base + "/api/job") as r:
@@ -3075,6 +3168,31 @@ def run_ui_self_test() -> int:
             assert job_data["job"]["status"] == "done", job_data
             assert job_data["job"]["result"]["failed"] == 0
             assert (dest_dir / "Attack from Mars (Bally 1995)" / "pinmame" / "roms" / "afm_113b.zip").is_file()
+            afm_row = next(t for t in job_data["tables"] if t["stem"] == "Attack from Mars (Bally 1995)")
+            assert afm_row["migrated"] is True and afm_row["selected"] is False
+            archived_htmls = list(dest_dir.parent.glob("migration_report_*.html"))
+            assert len(archived_htmls) >= 1, "Prior report should be archived with timestamp"
+
+            # Re-executing an already-migrated table must be rejected with 400
+            try:
+                post_json("/api/execute", {"stems": ["Attack from Mars (Bally 1995)"]})
+                raise AssertionError("Expected 400 when re-executing already-migrated table")
+            except urllib.error.HTTPError as err:
+                assert err.code == 400, err.code
+
+            # 8b. Execute Batch 2 (Medieval Madness) -> cumulative HTML report contains BOTH tables
+            post_json("/api/execute", {"stems": ["Medieval Madness (Williams 1997)"]})
+            for _ in range(50):
+                with urllib.request.urlopen(base + "/api/job") as r:
+                    job_data = json.loads(r.read().decode("utf-8"))
+                if job_data["job"]["status"] != "running":
+                    break
+                time.sleep(0.05)
+            assert job_data["job"]["status"] == "done", job_data
+            with urllib.request.urlopen(base + "/api/report/html") as r:
+                cum_html = r.read().decode("utf-8")
+                assert "Attack from Mars (Bally 1995)" in cum_html
+                assert "Medieval Madness (Williams 1997)" in cum_html
         finally:
             httpd.shutdown()
             httpd.server_close()
