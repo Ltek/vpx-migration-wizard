@@ -781,6 +781,14 @@ class MigratorAppState:
             core._atomic_write_bytes(cfg_path, content.encode("utf-8"))
             return {"saved": str(cfg_path.resolve())}
 
+    def _hardlink_issue(self) -> str | None:
+        src_key = "source_popper_media" if self.last_media_only else "source_tables"
+        src_raw = (self.paths.get(src_key) or "").strip()
+        dst_raw = str(self.last_dest) if self.last_dest else (self.paths.get("dest_tables") or "").strip()
+        if not src_raw or not dst_raw:
+            return None if sys.platform == "win32" else core.hardlink_execution_issue(Path("."), Path("."))
+        return core.hardlink_execution_issue(Path(src_raw), Path(dst_raw))
+
     def _summary_payload(self) -> dict[str, Any] | None:
         if not self.last_plans and self.last_size_estimate is None:
             return None
@@ -800,6 +808,7 @@ class MigratorAppState:
             "dest_tables": str(self.last_dest) if self.last_dest else self.paths["dest_tables"],
             "orphans": list(self.last_orphans),
             "report_paths": dict(self.last_report_paths),
+            "hardlink_issue": self._hardlink_issue(),
         }
 
     def get_state_payload(self, include_tables: bool = True) -> dict[str, Any]:
@@ -1148,6 +1157,10 @@ class MigratorAppState:
                 core.refuse_writes_into_sources(args)
             except SystemExit as exc:
                 raise ValueError(str(exc)) from exc
+            if args.hardlink:
+                hl_issue = self._hardlink_issue()
+                if hl_issue:
+                    raise ValueError(hl_issue)
 
             self.cancel_event.clear()
             self._job_counter += 1
@@ -1563,9 +1576,12 @@ def render_spa_html(
         <input type="radio" name="mode" value="copy" checked>
         <div><div class="mode-title">Copy (Safest)</div><div class="mode-desc">Leaves your 10.8 install completely untouched.</div></div>
       </label>
-      <label class="mode-card" data-mode="hardlink">
+      <label class="mode-card" data-mode="hardlink" id="card-mode-hardlink">
         <input type="radio" name="mode" value="hardlink">
-        <div><div class="mode-title">Hardlink (Save Space)</div><div class="mode-desc">Near-zero extra space on same drive; mutable saves still copied.</div></div>
+        <div>
+          <div class="mode-title">Hardlink (Save Space) <span id="hl-preview-badge" class="badge b-shared" style="display:none; margin-left:4px;">Preview only</span></div>
+          <div class="mode-desc" id="hl-mode-desc">Near-zero extra space on same NTFS drive; mutable saves still copied.</div>
+        </div>
       </label>
       <label class="mode-card" data-mode="move">
         <input type="radio" name="mode" value="move">
@@ -1937,9 +1953,11 @@ def render_spa_html(
     }} else {{
       document.querySelectorAll('#paths-panel button, #scan-panel button').forEach(el => el.disabled = false);
       setScanLocked(tables.length > 0);
+      const modeRaw = (appState && appState.scan_summary && appState.scan_summary.mode_label || 'copy').toLowerCase();
+      const hlBlocked = modeRaw === 'hardlink' && Boolean(appState && appState.scan_summary && appState.scan_summary.hardlink_issue);
       for (const id of ['btn-execute', 'btn-export']) {{
         const el = document.getElementById(id);
-        if (el) el.disabled = (id === 'btn-execute' && selectedSet.size === 0);
+        if (el) el.disabled = (id === 'btn-execute' && (selectedSet.size === 0 || hlBlocked));
       }}
       document.querySelectorAll('input[name="mode"]').forEach(r => r.disabled = false);
     }}
@@ -2030,6 +2048,15 @@ def render_spa_html(
         r.checked = r.value === summary.mode_label;
         r.closest('.mode-card').classList.toggle('active', r.checked);
       }});
+    }}
+    const hlIssue = summary && summary.hardlink_issue;
+    const hlBadge = document.getElementById('hl-preview-badge');
+    const hlDesc = document.getElementById('hl-mode-desc');
+    if (hlBadge) hlBadge.style.display = hlIssue ? 'inline-block' : 'none';
+    if (hlDesc) {{
+      hlDesc.textContent = hlIssue
+        ? hlIssue
+        : 'Near-zero extra space on same NTFS drive; mutable saves still copied.';
     }}
 
     if (summary && summary.report_paths && summary.report_paths.html_path) {{
@@ -2218,14 +2245,19 @@ def render_spa_html(
     if (selEl) selEl.textContent = selectedSet.size;
     if (footEl) footEl.textContent = fmtBytes(foot);
     if (newEl) newEl.textContent = fmtBytes(newEst);
-    const modeLbl = (appState && appState.scan_summary && appState.scan_summary.mode_label || 'copy').toUpperCase();
+    const modeRaw = (appState && appState.scan_summary && appState.scan_summary.mode_label || 'copy').toLowerCase();
+    const modeLbl = modeRaw.toUpperCase();
+    const hlBlocked = modeRaw === 'hardlink' && Boolean(appState && appState.scan_summary && appState.scan_summary.hardlink_issue);
+    const hlWarnHtml = hlBlocked
+      ? ` &middot; <span style="color:var(--warn);">Preview only (Windows same-drive NTFS required to execute)</span>`
+      : '';
     document.getElementById('exec-summary').innerHTML =
       `<strong>${{selectedSet.size}}</strong> of ${{tables.length}} tables selected &middot; ` +
       `Footprint: <strong>${{fmtBytes(foot)}}</strong> &middot; ` +
-      `Est. new space (${{esc(modeLbl)}}): <strong>${{fmtBytes(newEst)}}</strong>`;
+      `Est. new space (${{esc(modeLbl)}}): <strong>${{fmtBytes(newEst)}}</strong>${{hlWarnHtml}}`;
     const btnExec = document.getElementById('btn-execute');
     if (btnExec && (!appState || !appState.job || appState.job.status !== 'running')) {{
-      btnExec.disabled = selectedSet.size === 0;
+      btnExec.disabled = selectedSet.size === 0 || hlBlocked;
     }}
   }}
 
@@ -3007,6 +3039,13 @@ def run_ui_self_test() -> int:
             hl = post_json("/api/set-mode", {"mode": "hardlink"})
             assert hl["scan_summary"]["mode_label"] == "hardlink"
             assert hl["tables"][0]["new_disk_bytes"] < hl["tables"][0]["size_bytes"]
+            if sys.platform != "win32":
+                assert hl["scan_summary"]["hardlink_issue"]
+                try:
+                    post_json("/api/execute", {"stems": ["Attack from Mars (Bally 1995)"]})
+                    raise AssertionError("Expected 400 executing hardlink on non-Windows")
+                except urllib.error.HTTPError as err:
+                    assert err.code == 400, err.code
             cp = post_json("/api/set-mode", {"mode": "copy"})
             assert cp["scan_summary"]["mode_label"] == "copy"
             assert cp["tables"][0]["new_disk_bytes"] == cp["tables"][0]["size_bytes"]

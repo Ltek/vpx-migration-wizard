@@ -96,7 +96,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -5389,6 +5389,73 @@ PinUP Popper checklist (this script does not edit PUPDatabase.db)
     )
 
 
+def windows_filesystem_type(path: Path) -> str | None:
+    """On Windows, return the volume filesystem name (e.g. ``'NTFS'``, ``'EXFAT'``, ``'FAT32'``)."""
+
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        resolved = path.resolve()
+        drive = resolved.drive
+        if not drive:
+            return None
+        root_path = drive + "\\"
+        fs_buf = ctypes.create_unicode_buffer(64)
+        ok = ctypes.windll.kernel32.GetVolumeInformationW(  # type: ignore[attr-defined]
+            ctypes.c_wchar_p(root_path),
+            None,
+            0,
+            None,
+            None,
+            None,
+            fs_buf,
+            len(fs_buf),
+        )
+        if ok:
+            return fs_buf.value.strip().upper() or None
+    except Exception:
+        return None
+    return None
+
+
+def hardlink_execution_issue(source_path: Path, dest_path: Path) -> str | None:
+    """Return an explanation if executing ``--hardlink`` is unsupported, or ``None`` if safe.
+
+    Hardlink dry-run/preview is always allowed; execution requires Windows NTFS
+    with source and destination on the same drive.
+    """
+
+    if sys.platform != "win32":
+        return (
+            "Hardlink execution requires Windows NTFS (hardlinks created on macOS/Linux do not "
+            "carry over to Windows cabinets). Use --dry-run / preview here, or switch to Copy or Move Tables."
+        )
+    for label, target in (("source", source_path), ("destination", dest_path)):
+        fs = windows_filesystem_type(target)
+        if fs is not None and fs != "NTFS":
+            try:
+                drive_label = target.resolve().drive or str(target)
+            except OSError:
+                drive_label = str(target)
+            return (
+                f"Hardlink execution requires NTFS, but the {label} drive ({drive_label}) is "
+                f"formatted as {fs}. Preview space savings here, or switch to Copy or Move Tables."
+            )
+    try:
+        src_drive = source_path.resolve().drive.casefold()
+        dst_drive = dest_path.resolve().drive.casefold()
+        if src_drive and dst_drive and src_drive != dst_drive:
+            return (
+                f"Hardlink requires source ({src_drive.upper()}) and destination ({dst_drive.upper()}) "
+                "to be on the same NTFS drive. Switch to Copy or Move Tables to execute across drives."
+            )
+    except OSError:
+        pass
+    return None
+
+
 def refuse_writes_into_sources(args: argparse.Namespace) -> None:
     layout = layout_for(args)
     for source in layout.source_dirs():
@@ -5595,8 +5662,13 @@ def run_interactive(args: argparse.Namespace) -> int:
 
     print("\nTransfer mode:")
     print("  1. Copy     (safest - leaves your 10.8 install untouched)")
-    print("  2. Hardlink (saves disk space on the same drive; mutable saves are still copied)")
-    print("  3. Move     (moves single-table files, copies shared files)")
+    hl_note = (
+        "saves disk space on the same NTFS drive; mutable saves are still copied"
+        if sys.platform == "win32"
+        else "dry-run preview only on macOS/Linux — run on Windows NTFS to execute"
+    )
+    print(f"  2. Hardlink ({hl_note})")
+    print("  3. Move     (moves single-table files; shared files stay copied in 10.8)")
     mode_default = {"copy": "1", "hardlink": "2", "move": "3"}.get(mode, "1")
     mode_pick = _prompt("Choose transfer mode (1/2/3)", mode_default)
     mode = {"1": "copy", "2": "hardlink", "3": "move"}.get(mode_pick, "copy")
@@ -5731,6 +5803,12 @@ def run(args: argparse.Namespace) -> int:
     if dry_run and not args.dry_run:
         eprint("No --execute flag. Previewing only. Pass --execute to apply the plan.")
     refuse_writes_into_sources(args)
+    if args.execute and args.hardlink:
+        hl_layout = layout_for(args)
+        hl_source = hl_layout.media_root if media_only else hl_layout.tables
+        hl_issue = hardlink_execution_issue(hl_source, hl_layout.dest)
+        if hl_issue:
+            raise SystemExit(hl_issue)
     try:
         cabinet = Cabinet.open(args)
     except SystemExit:
@@ -6624,6 +6702,8 @@ def run_self_test() -> int:
         assert classify_warning("parked backglass A.BG was restored as A.directb2s") == "info"
         suggested = suggest_dest_tables(discovered, scan_root=cabinet_path)
         assert Path(suggested) == cabinet_path.resolve().parent / "VisualPinball109" / "Tables", suggested
+        if sys.platform != "win32":
+            assert hardlink_execution_issue(games, mo_dest) is not None
     print("self-test passed")
     return 0
 
