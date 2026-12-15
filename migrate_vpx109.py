@@ -96,7 +96,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -5637,6 +5637,23 @@ def run_interactive(args: argparse.Namespace) -> int:
     print("  3. Run full migration now (--execute)")
     print("  4. Sync Popper media only into existing 10.9 folders (--media-only)")
     print("  5. Exit (config saved)")
+    def _run_and_offer_report() -> int:
+        rc = run(args)
+        if not getattr(args, "no_html", False):
+            try:
+                html_path = layout_for(args).report.with_suffix(".html")
+                if html_path.is_file():
+                    open_ans = _prompt(
+                        f"\nOpen {html_path.name} in your browser now? (y/n)", "y"
+                    ).casefold()
+                    if open_ans in {"y", "yes"}:
+                        import webbrowser
+
+                        webbrowser.open(html_path.resolve().as_uri())
+            except Exception:
+                pass
+        return rc
+
     action = _prompt("Choose an action (1/2/3/4/5)", "1")
     if action == "5":
         return 0
@@ -5646,7 +5663,7 @@ def run_interactive(args: argparse.Namespace) -> int:
         exec_ans = _prompt("Execute media sync now (y) or dry-run preview only (n)?", "n").casefold()
         args.execute = exec_ans in {"y", "yes"}
         args.dry_run = not args.execute
-        return run(args)
+        return _run_and_offer_report()
     if action == "2":
         tables_item = discovered.get("source_tables")
         if tables_item is None or tables_item.path is None or not tables_item.path.is_dir():
@@ -5670,7 +5687,7 @@ def run_interactive(args: argparse.Namespace) -> int:
         exec_ans = _prompt("Execute this 1-table test (y) or dry-run only (n)?", "n").casefold()
         args.execute = exec_ans in {"y", "yes"}
         args.dry_run = not args.execute
-        return run(args)
+        return _run_and_offer_report()
     if action == "3":
         confirm = _prompt(
             f"Confirm {mode.upper()} migration into {dest_tables}? Type YES to proceed", ""
@@ -5682,10 +5699,10 @@ def run_interactive(args: argparse.Namespace) -> int:
         else:
             args.execute = True
             args.dry_run = False
-        return run(args)
+        return _run_and_offer_report()
     args.execute = False
     args.dry_run = True
-    return run(args)
+    return _run_and_offer_report()
 
 
 def select_plans(plans: Sequence[TablePlan], only: Sequence[str]) -> None:
@@ -5822,7 +5839,6 @@ def run(args: argparse.Namespace) -> int:
             size_estimate,
             dest_tables=cabinet.dest,
         )
-    print_summary(plans, dry_run, report, size_estimate=size_estimate, html_report=html_report)
     claimed = {
         source_key(transfer.source)
         for plan in plans
@@ -5833,8 +5849,9 @@ def run(args: argparse.Namespace) -> int:
     if orphans:
         print("DMD folders no table script referenced: " + ", ".join(sorted(orphans)))
     print_checklist(cabinet.dest, cabinet.vpx_root)
+    print_summary(plans, dry_run, report, size_estimate=size_estimate, html_report=html_report)
     if dry_run:
-        print("Dry-run only. Pass --execute to apply these changes.")
+        print("\nDry-run only. Pass --execute to apply these changes.")
     return 1 if failed_transfers else 0
 
 
