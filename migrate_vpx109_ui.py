@@ -1569,7 +1569,7 @@ def render_spa_html(
       </label>
       <label class="mode-card" data-mode="move">
         <input type="radio" name="mode" value="move">
-        <div><div class="mode-title">Move Tables</div><div class="mode-desc">Moves each table's files out of 10.8; files shared by 2+ tables (ROMs, PuP-Packs, scripts) are copied instead.</div></div>
+        <div><div class="mode-title">Move Tables</div><div class="mode-desc">Moves files used by a single table out of 10.8. Files shared by 2+ tables (e.g., ROMs/PuP-Packs used by variants) are copied into each destination and left in 10.8 for safety.</div></div>
       </label>
     </div>
   </div>
