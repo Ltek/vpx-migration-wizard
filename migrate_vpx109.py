@@ -4481,6 +4481,46 @@ def compute_size_estimates(
     return estimate
 
 
+ACTION_WARNING_MARKERS = (
+    "VPinSPA",
+    ".pac",
+    "DmdDevice.ini",
+    "B2STableSettings.xml",
+    "Popper AltRunMode",
+    "Popper custom launch",
+    "VPinMAME registry",
+    "legacy B2S .res",
+    "no music file was copied",
+    "no .cRZ/.vni/.pal/.pac files",
+    "cfb reader failed",
+    "no script found",
+    "scan failed",
+    "transfer failed",
+    "created empty",
+)
+
+
+def classify_warning(message: str) -> str:
+    """Classify a warning string as ``'action'`` (needs user review/fix) or ``'info'`` (FYI)."""
+
+    if any(marker in message for marker in ACTION_WARNING_MARKERS):
+        return "action"
+    return "info"
+
+
+def split_warnings(warnings: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Split a table's warnings into ``(action_items, info_notes)``."""
+
+    actions: list[str] = []
+    infos: list[str] = []
+    for msg in warnings:
+        if classify_warning(msg) == "action":
+            actions.append(msg)
+        else:
+            infos.append(msg)
+    return actions, infos
+
+
 def write_report(plans: Sequence[TablePlan], report: Path, dry_run: bool) -> None:
     report.parent.mkdir(parents=True, exist_ok=True)
     with report.open("w", newline="", encoding="utf-8-sig") as handle:
@@ -4501,7 +4541,8 @@ def write_report(plans: Sequence[TablePlan], report: Path, dry_run: bool) -> Non
                 "pup_pack",
                 "transferred_items",
                 "shared_asset_overrides",
-                "warnings",
+                "action_items",
+                "info_notes",
                 "missing",
             ],
         )
@@ -4517,6 +4558,7 @@ def write_report(plans: Sequence[TablePlan], report: Path, dry_run: bool) -> Non
                 else:
                     note = ""
                 items.append(f"{transfer.action} {relative}{note}")
+            actions, infos = split_warnings(plan.warnings)
             writer.writerow(
                 {
                     "table": plan.stem,
@@ -4533,7 +4575,8 @@ def write_report(plans: Sequence[TablePlan], report: Path, dry_run: bool) -> Non
                     "pup_pack": plan.pup_pack or "",
                     "transferred_items": "; ".join(items),
                     "shared_asset_overrides": "; ".join(plan.shared_overrides),
-                    "warnings": " | ".join(plan.warnings),
+                    "action_items": " | ".join(actions),
+                    "info_notes": " | ".join(infos),
                     "missing": " | ".join(plan.missing),
                 }
             )
@@ -4544,8 +4587,9 @@ def write_html_report(
     html_path: Path,
     dry_run: bool,
     size_estimate: SizeEstimate | int,
+    dest_tables: Path | None = None,
 ) -> None:
-    """Write a self-contained, offline HTML report with search, sorting, and category filters."""
+    """Write a self-contained, offline HTML report with Action vs Info separation and checklist."""
 
     if isinstance(size_estimate, int):
         size_estimate = SizeEstimate(
@@ -4554,14 +4598,6 @@ def write_html_report(
     html_path.parent.mkdir(parents=True, exist_ok=True)
     esc = html.escape
     total_tables = len(plans)
-    warn_tables = sum(1 for p in plans if p.warnings)
-    missing_rom_tables = sum(1 for p in plans if any(m.startswith("ROM ") for m in p.missing))
-    missing_b2s_tables = sum(1 for p in plans if "directb2s" in p.missing)
-    pac_tables = sum(1 for p in plans if any(".pac" in w for w in p.warnings))
-    dyn_music_tables = sum(1 for p in plans if any("PlayMusic" in w for w in p.warnings))
-    split_vpreg_tables = sum(
-        1 for p in plans if any(t.kind == "vpreg" and "split from" in t.note for t in p.transfers)
-    )
     CONFIG_OVERRIDE_MARKERS = (
         "DmdDevice.ini",
         "B2STableSettings.xml",
@@ -4570,12 +4606,18 @@ def write_html_report(
         "VPinMAME registry",
         "legacy B2S .res",
     )
-    config_override_tables = sum(
-        1 for p in plans if any(any(m in w for m in CONFIG_OVERRIDE_MARKERS) for w in p.warnings)
-    )
-    error_tables = sum(
-        1 for p in plans if p.error or any(t.status == "error" for t in p.transfers)
-    )
+
+    action_tables = 0
+    info_tables = 0
+    missing_rom_tables = 0
+    missing_b2s_tables = 0
+    pac_tables = 0
+    vpinspa_tables = 0
+    dyn_music_tables = 0
+    config_override_tables = 0
+    split_vpreg_tables = 0
+    error_tables = 0
+
     mode_label = "DRY-RUN" if dry_run else "EXECUTE"
     xfer_mode_label = size_estimate.mode_label.upper()
     same_drive_est = size_estimate.estimated_new_same_drive
@@ -4592,29 +4634,44 @@ def write_html_report(
 
     rows_html: list[str] = []
     for plan in plans:
+        actions, infos = split_warnings(plan.warnings)
         tags: list[str] = []
-        if plan.warnings:
-            tags.append("warnings")
+        if actions or plan.error:
+            tags.append("action-needed")
+            action_tables += 1
+        if infos:
+            tags.append("info-notes")
+            info_tables += 1
         if any(m.startswith("ROM ") for m in plan.missing):
             tags.append("missing-rom")
+            missing_rom_tables += 1
         if "directb2s" in plan.missing:
             tags.append("missing-b2s")
+            missing_b2s_tables += 1
         if any(".pac" in w for w in plan.warnings):
             tags.append("pac")
+            pac_tables += 1
+        if any("VPinSPA" in w for w in plan.warnings):
+            tags.append("vpinspa")
+            vpinspa_tables += 1
         if any("PlayMusic" in w for w in plan.warnings):
             tags.append("dyn-music")
+            dyn_music_tables += 1
         if any(any(m in w for m in CONFIG_OVERRIDE_MARKERS) for w in plan.warnings):
             tags.append("config-override")
+            config_override_tables += 1
         vpreg_tr = next((t for t in plan.transfers if t.kind == "vpreg"), None)
         vpreg_badge = "empty"
         if vpreg_tr is not None:
             if "split from" in vpreg_tr.note:
                 tags.append("split-vpreg")
                 vpreg_badge = "split"
+                split_vpreg_tables += 1
             elif "shared" in vpreg_tr.note:
                 vpreg_badge = "shared"
         if plan.error or any(t.status == "error" for t in plan.transfers):
             tags.append("errors")
+            error_tables += 1
 
         rom_bits: list[str] = []
         if plan.rom:
@@ -4638,10 +4695,27 @@ def write_html_report(
                 + "</div>"
             )
 
-        warn_html = "".join(f"<div class='warn-item'>{esc(w)}</div>" for w in plan.warnings)
+        action_cards: list[str] = []
         if plan.error:
-            warn_html = f"<div class='err-item'>ERROR: {esc(plan.error)}</div>" + warn_html
-        miss_html = "".join(f"<div class='miss-item'>{esc(m)}</div>" for m in plan.missing)
+            action_cards.append(
+                f"<div class='msg msg-err'><span class='tag tag-err'>ERROR</span>"
+                f"<span>{esc(plan.error)}</span></div>"
+            )
+        for msg in actions:
+            action_cards.append(
+                f"<div class='msg msg-act'><span class='tag tag-act'>ACTION</span>"
+                f"<span>{esc(msg)}</span></div>"
+            )
+        info_cards = [
+            f"<div class='msg msg-info'><span class='tag tag-info'>INFO</span>"
+            f"<span>{esc(msg)}</span></div>"
+            for msg in infos
+        ]
+        miss_cards = [
+            f"<div class='msg msg-miss'><span class='tag tag-miss'>MISSING</span>"
+            f"<span>{esc(m)}</span></div>"
+            for m in plan.missing
+        ]
 
         transfer_lines: list[str] = []
         for tr in plan.transfers:
@@ -4681,8 +4755,9 @@ def write_html_report(
             if plan.pup_pack
             else '<span class="muted">-</span>'
         )
-        warn_cell = warn_html or '<span class="muted">-</span>'
-        miss_cell = miss_html or '<span class="muted">-</span>'
+        action_cell = "".join(action_cards) or '<span class="muted">-</span>'
+        info_cell = "".join(info_cards) or '<span class="muted">-</span>'
+        miss_cell = "".join(miss_cards) or '<span class="muted">-</span>'
         rows_html.append(
             f"<tr data-tags='{esc(' '.join(tags))}' data-search='{esc(search_blob)}' "
             f"data-name='{esc(plan.stem.casefold())}' data-size='{plan.size_bytes}'>"
@@ -4691,9 +4766,92 @@ def write_html_report(
             f"<td>{''.join(rom_bits)}</td>"
             f"<td>{pup_cell}</td>"
             f"<td><span class='badge b-{vpreg_badge}'>{vpreg_badge}</span></td>"
-            f"<td>{warn_cell}</td>"
-            f"<td>{miss_cell}</td>"
+            f"<td class='msg-col'>{action_cell}</td>"
+            f"<td class='msg-col'>{info_cell}</td>"
+            f"<td class='msg-col'>{miss_cell}</td>"
             f"</tr>"
+        )
+
+    dest_label = str(dest_tables) if dest_tables else r"C:\VisualPinball109\Tables"
+    root_label = str(dest_tables.parent) if dest_tables else r"C:\VisualPinball109"
+    checklist_items: list[tuple[str, str, str | None]] = [
+        (
+            "install-109",
+            f"Install VPX 10.9 x64 (BGFX) into <code>{esc(root_label)}</code> alongside your existing 10.8 install (optional: place an empty <code>VPinballX.ini</code> next to <code>VPinballX_BGFX64.exe</code> for portable local settings).",
+            None,
+        ),
+        (
+            "configure-109",
+            f"Launch <code>VPinballX_BGFX64.exe</code> once, point Tables to <code>{esc(dest_label)}</code>, and configure <strong>Displays (F12)</strong>, <strong>SDL Input</strong>, <strong>Audio/SSF</strong>, and built-in <strong>Plugins</strong> (PinMAME, B2S, ScoreView, Serum, VNI, AltSound, FlexDMD, PUP, DOF).",
+            None,
+        ),
+        (
+            "dof-global",
+            "Keep DirectOutput (DOF), <code>cabinet.xml</code>, and <code>directoutputconfig*.ini</code> global (usually <code>C:\\DirectOutput\\config</code>) and point VPX 10.9's DOF plugin to it.",
+            None,
+        ),
+        (
+            "popper-emu",
+            "In PinUP Popper, add a new <strong>VPX 10.9</strong> emulator launching <code>VPinballX_BGFX64.exe -play \"[GAMEFULLNAME]\"</code> with <strong>subfolder scanning</strong> enabled (point its media path at your existing <code>POPMedia\\Visual Pinball X</code> to avoid duplicating media).",
+            None,
+        ),
+        (
+            "popper-sql",
+            "During transition, widen your Visual Pinball playlist SQL in Popper to include both the 10.8 and 10.9 emulator IDs, and test tables standalone in 10.9 before switching them over.",
+            None,
+        ),
+    ]
+    if missing_rom_tables:
+        checklist_items.append(
+            (
+                "review-roms",
+                f"Resolve <strong>{missing_rom_tables}</strong> table(s) with missing PinMAME ROMs (add missing ROM zips or <code>VPMAlias.txt</code> entries).",
+                "missing-rom",
+            )
+        )
+    if pac_tables:
+        checklist_items.append(
+            (
+                "review-pac",
+                f"Replace or decrypt <strong>{pac_tables}</strong> encrypted <code>.pac</code> colorization(s) with <code>.pal</code>+<code>.vni</code> or Serum <code>.cRZ</code> (VPX 10.9's native VNI plugin does not load <code>.pac</code>).",
+                "pac",
+            )
+        )
+    if vpinspa_tables:
+        checklist_items.append(
+            (
+                "review-vpinspa",
+                f"Check <strong>{vpinspa_tables}</strong> legacy <code>VPinSPA.Controller</code> table(s) (not supported by VPX 10.9's built-in PinMAME plugin).",
+                "vpinspa",
+            )
+        )
+    if config_override_tables:
+        checklist_items.append(
+            (
+                "review-overrides",
+                f"Review <strong>{config_override_tables}</strong> table(s) with legacy config overrides (<code>DmdDevice.ini</code>, <code>B2STableSettings.xml</code>, Popper <code>AltRunMode</code>/<code>ALTEXE</code>, or <code>.res</code>) and adjust ScoreView/B2S via F12 where needed.",
+                "config-override",
+            )
+        )
+    if dyn_music_tables:
+        checklist_items.append(
+            (
+                "review-music",
+                f"Verify audio playback on <strong>{dyn_music_tables}</strong> table(s) with dynamic <code>PlayMusic</code> calls.",
+                "dyn-music",
+            )
+        )
+
+    checklist_html_parts: list[str] = []
+    for cid, text_html, filter_target in checklist_items:
+        jump = (
+            f" <button type='button' class='jump-btn' data-jump='{esc(filter_target)}'>Show tables &rarr;</button>"
+            if filter_target
+            else ""
+        )
+        checklist_html_parts.append(
+            f"<label class='chk-row'><input type='checkbox' data-chk='{esc(cid)}'>"
+            f"<span>{text_html}{jump}</span></label>"
         )
 
     page = f"""<!doctype html>
@@ -4703,7 +4861,7 @@ def write_html_report(
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>VPX 10.9 Migration Report ({mode_label})</title>
 <style>
-  :root {{ --bg:#0f131a; --card:#171d27; --border:#283244; --text:#e6edf3; --muted:#8b97a8; --accent:#58a6ff; --warn:#e3b341; --err:#f85149; --ok:#3fb950; }}
+  :root {{ --bg:#0f131a; --card:#171d27; --border:#283244; --text:#e6edf3; --muted:#8b97a8; --accent:#58a6ff; --warn:#e3b341; --err:#f85149; --ok:#3fb950; --miss:#ff9b71; }}
   * {{ box-sizing:border-box; }}
   body {{ margin:0; padding:20px; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }}
   h1 {{ margin:0 0 4px; font-size:20px; }}
@@ -4712,23 +4870,42 @@ def write_html_report(
   .card {{ background:var(--card); border:1px solid var(--border); border-radius:8px; padding:12px; }}
   .card .num {{ font-size:22px; font-weight:700; }}
   .card .lbl {{ color:var(--muted); font-size:12px; margin-top:2px; }}
+  .card-act .num {{ color:var(--warn); }}
+  .checklist-box {{ background:var(--card); border:1px solid var(--border); border-radius:8px; padding:12px 14px; margin-bottom:16px; }}
+  .checklist-box > summary {{ cursor:pointer; font-weight:600; font-size:14px; color:var(--text); display:flex; align-items:center; gap:8px; }}
+  .chk-progress {{ font-size:12px; color:var(--muted); font-weight:400; }}
+  .chk-list {{ display:flex; flex-direction:column; gap:8px; margin-top:12px; }}
+  .chk-row {{ display:flex; align-items:flex-start; gap:10px; font-size:13px; cursor:pointer; padding:6px 8px; border-radius:6px; background:#121720; border:1px solid #202938; }}
+  .chk-row input {{ margin-top:3px; accent-color:var(--ok); }}
+  .chk-row.done span {{ text-decoration:line-through; color:var(--muted); }}
+  .jump-btn {{ margin-left:6px; background:#1f3a5f; color:#9ecbff; border:1px solid #2d5180; border-radius:4px; padding:1px 7px; font-size:11px; cursor:pointer; }}
+  .jump-btn:hover {{ background:#294c7a; }}
   .toolbar {{ display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:14px; }}
   input[type=search] {{ background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:7px 10px; min-width:240px; font-size:13px; }}
   .pill {{ background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:999px; padding:5px 11px; cursor:pointer; font-size:12px; }}
   .pill.active {{ background:var(--accent); color:#0b1117; border-color:var(--accent); font-weight:600; }}
   table {{ width:100%; border-collapse:collapse; background:var(--card); border:1px solid var(--border); border-radius:8px; overflow:hidden; }}
-  th, td {{ text-align:left; vertical-align:top; padding:9px 10px; border-bottom:1px solid var(--border); }}
-  th {{ background:#121822; font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); position:sticky; top:0; }}
+  th, td {{ text-align:left; vertical-align:top; padding:10px; border-bottom:1px solid var(--border); }}
+  th {{ background:#121822; font-size:12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); position:sticky; top:0; z-index:2; }}
   th.sortable {{ cursor:pointer; user-select:none; }}
   th.sortable:hover {{ color:var(--text); }}
   .size-col {{ white-space:nowrap; }}
+  .msg-col {{ min-width:200px; }}
   tr.hidden {{ display:none; }}
   code {{ background:#0c1016; padding:1px 5px; border-radius:4px; font-size:12px; }}
   .muted {{ color:var(--muted); }}
   .sub {{ font-size:12px; color:var(--muted); margin-top:3px; }}
-  .warn-item {{ color:var(--warn); font-size:12px; margin-bottom:3px; }}
-  .miss-item {{ color:#ff9b71; font-size:12px; margin-bottom:2px; }}
-  .err-item {{ color:var(--err); font-weight:600; font-size:12px; margin-bottom:3px; }}
+  .msg {{ display:flex; align-items:flex-start; gap:6px; font-size:12px; line-height:1.4; padding:5px 7px; border-radius:5px; margin-bottom:6px; }}
+  .msg:last-child {{ margin-bottom:0; }}
+  .msg-act {{ background:rgba(227,179,65,.10); border:1px solid rgba(227,179,65,.28); color:#f2cc60; }}
+  .msg-info {{ background:rgba(88,166,255,.08); border:1px solid rgba(88,166,255,.22); color:#b6c7dc; }}
+  .msg-miss {{ background:rgba(255,155,113,.10); border:1px solid rgba(255,155,113,.25); color:#ffb190; }}
+  .msg-err {{ background:rgba(248,81,73,.14); border:1px solid rgba(248,81,73,.38); color:#ff8078; font-weight:600; }}
+  .tag {{ flex:0 0 auto; font-size:9px; font-weight:700; letter-spacing:.04em; padding:1px 5px; border-radius:3px; margin-top:1px; }}
+  .tag-act {{ background:rgba(227,179,65,.25); color:#ffd66b; }}
+  .tag-info {{ background:rgba(88,166,255,.22); color:#8cc4ff; }}
+  .tag-miss {{ background:rgba(255,155,113,.22); color:#ffb190; }}
+  .tag-err {{ background:rgba(248,81,73,.3); color:#ffa198; }}
   .badge {{ display:inline-block; padding:2px 7px; border-radius:999px; font-size:11px; font-weight:600; }}
   .b-split {{ background:rgba(63,185,80,.18); color:var(--ok); }}
   .b-shared {{ background:rgba(227,179,65,.18); color:var(--warn); }}
@@ -4751,23 +4928,31 @@ def write_html_report(
   <div class="card"><div class="num">{total_tables}</div><div class="lbl">Tables</div></div>
   <div class="card"><div class="num">{esc(format_bytes(cross_drive_est))}</div><div class="lbl">Total Footprint</div></div>
   <div class="card"><div class="num">{esc(format_bytes(same_drive_est))}</div><div class="lbl">{esc(est_card_lbl)}</div></div>
+  <div class="card card-act"><div class="num">{action_tables}</div><div class="lbl">Action Needed</div></div>
+  <div class="card"><div class="num">{info_tables}</div><div class="lbl">Info Notes</div></div>
+  <div class="card"><div class="num">{config_override_tables}</div><div class="lbl">Config Overrides</div></div>
   <div class="card"><div class="num">{split_vpreg_tables}</div><div class="lbl">VPReg.stg Split</div></div>
-  <div class="card"><div class="num">{warn_tables}</div><div class="lbl">With Warnings</div></div>
   <div class="card"><div class="num">{missing_rom_tables}</div><div class="lbl">Missing ROM</div></div>
-  <div class="card"><div class="num">{missing_b2s_tables}</div><div class="lbl">Missing Backglass</div></div>
   <div class="card"><div class="num">{pac_tables}</div><div class="lbl">.pac Warnings</div></div>
-  <div class="card"><div class="num">{dyn_music_tables}</div><div class="lbl">Dynamic Music</div></div>
   <div class="card"><div class="num">{error_tables}</div><div class="lbl">Errors</div></div>
 </div>
-<div class="toolbar">
+<details class="checklist-box" open>
+  <summary>Post-Migration Checklist <span class="chk-progress" id="chk-progress">(0/{len(checklist_items)} completed)</span></summary>
+  <div class="chk-list">
+    {''.join(checklist_html_parts)}
+  </div>
+</details>
+<div class="toolbar" id="table-toolbar">
   <input id="q" type="search" placeholder="Filter by table name, ROM, or PuP pack...">
   <button class="pill active" data-filter="all">All ({total_tables})</button>
-  <button class="pill" data-filter="warnings">Warnings ({warn_tables})</button>
+  <button class="pill" data-filter="action-needed">Action Needed ({action_tables})</button>
+  <button class="pill" data-filter="info-notes">Info Notes ({info_tables})</button>
+  <button class="pill" data-filter="config-override">Config Overrides ({config_override_tables})</button>
   <button class="pill" data-filter="missing-rom">Missing ROM ({missing_rom_tables})</button>
   <button class="pill" data-filter="missing-b2s">Missing Backglass ({missing_b2s_tables})</button>
   <button class="pill" data-filter="pac">.pac Colorization ({pac_tables})</button>
+  {f'<button class="pill" data-filter="vpinspa">VPinSPA ({vpinspa_tables})</button>' if vpinspa_tables else ''}
   <button class="pill" data-filter="dyn-music">Dynamic Music ({dyn_music_tables})</button>
-  <button class="pill" data-filter="config-override">Config Overrides ({config_override_tables})</button>
   <button class="pill" data-filter="split-vpreg">Split VPReg ({split_vpreg_tables})</button>
   <button class="pill" data-filter="errors">Errors ({error_tables})</button>
 </div>
@@ -4779,7 +4964,8 @@ def write_html_report(
       <th>ROMs</th>
       <th>PuP-Pack</th>
       <th>VPReg</th>
-      <th>Warnings</th>
+      <th>Action Needed</th>
+      <th>Info Notes</th>
       <th>Missing</th>
     </tr>
   </thead>
@@ -4825,6 +5011,11 @@ def write_html_report(
     vis.textContent = shown;
     visSize.textContent = fmtBytes(totalBytes);
   }}
+  function setFilter(filterName) {{
+    active = filterName;
+    pills.forEach(x => x.classList.toggle('active', x.dataset.filter === filterName));
+    apply();
+  }}
   document.querySelectorAll('th.sortable').forEach(th => th.addEventListener('click', () => {{
     const key = th.dataset.sort;
     if (sortKey === key) sortAsc = !sortAsc;
@@ -4840,12 +5031,36 @@ def write_html_report(
     rows.forEach(r => tbody.appendChild(r));
   }}));
   q.addEventListener('input', apply);
-  pills.forEach(p => p.addEventListener('click', () => {{
-    pills.forEach(x => x.classList.remove('active'));
-    p.classList.add('active');
-    active = p.dataset.filter;
-    apply();
+  pills.forEach(p => p.addEventListener('click', () => setFilter(p.dataset.filter)));
+  document.querySelectorAll('.jump-btn').forEach(btn => btn.addEventListener('click', (ev) => {{
+    ev.preventDefault();
+    ev.stopPropagation();
+    setFilter(btn.dataset.jump);
+    document.getElementById('table-toolbar').scrollIntoView({{ behavior: 'smooth' }});
   }}));
+
+  // Persist post-migration checklist state in localStorage
+  const storeKey = 'vpx109_checklist_' + location.pathname;
+  let saved = {{}};
+  try {{ saved = JSON.parse(localStorage.getItem(storeKey) || '{{}}'); }} catch (_e) {{}}
+  const boxes = Array.from(document.querySelectorAll('input[data-chk]'));
+  const prog = document.getElementById('chk-progress');
+  function updateChecklist() {{
+    let done = 0;
+    for (const box of boxes) {{
+      const isDone = box.checked;
+      box.closest('.chk-row').classList.toggle('done', isDone);
+      saved[box.dataset.chk] = isDone;
+      if (isDone) done++;
+    }}
+    prog.textContent = `(${{done}}/${{boxes.length}} completed)`;
+    try {{ localStorage.setItem(storeKey, JSON.stringify(saved)); }} catch (_e) {{}}
+  }}
+  for (const box of boxes) {{
+    if (saved[box.dataset.chk]) box.checked = true;
+    box.addEventListener('change', updateChecklist);
+  }}
+  updateChecklist();
 }})();
 </script>
 </body>
@@ -4879,12 +5094,15 @@ def print_plan(plan: TablePlan, dry_run: bool) -> None:
             print(f"  {prefix}{transfer.action:6} {relative}{sz}")
         else:
             print(f"  {prefix}{transfer.action:6} {transfer.source} -> {relative}{sz}")
-    for warning in plan.warnings:
-        print(f"  warning: {warning}")
+    actions, infos = split_warnings(plan.warnings)
+    for msg in actions:
+        print(f"  action:  {msg}")
+    for msg in infos:
+        print(f"  info:    {msg}")
     for missing in plan.missing:
         print(f"  missing: {missing}")
     if plan.error:
-        print(f"  error: {plan.error}")
+        print(f"  error:   {plan.error}")
 
 
 def planned_payload_bytes(plans: Sequence[TablePlan]) -> int:
@@ -4902,7 +5120,12 @@ def print_summary(
 ) -> None:
     selected = [plan for plan in plans if plan.selected]
     missing = sum(len(plan.missing) for plan in selected)
-    warnings = sum(len(plan.warnings) for plan in selected)
+    action_count = 0
+    info_count = 0
+    for plan in selected:
+        actions, infos = split_warnings(plan.warnings)
+        action_count += len(actions)
+        info_count += len(infos)
     shared = sum(len(plan.shared_overrides) for plan in selected)
     if size_estimate is None:
         size_estimate = compute_size_estimates(selected)
@@ -4957,7 +5180,10 @@ def print_summary(
         )
         if breakdown:
             print("  size breakdown: " + " | ".join(breakdown))
-    print(f"  missing items: {missing}   warnings: {warnings}   shared-asset overrides: {shared}")
+    print(
+        f"  missing items: {missing}   action items: {action_count}   "
+        f"info notes: {info_count}   shared-asset overrides: {shared}"
+    )
     print(f"  report (CSV):  {report}")
     if html_report is not None:
         print(f"  report (HTML): {html_report}")
@@ -5373,7 +5599,7 @@ def run(args: argparse.Namespace) -> int:
                     except OSError as exc:
                         status = "error"
                         failed_transfers += 1
-                        plan.warnings.append(f"{transfer.dest.name}: {exc}")
+                        plan.warnings.append(f"transfer failed for {transfer.dest.name}: {exc}")
                     transfer.status = status
                     if status not in {"copied", "moved", "hardlinked", "created", "planned"}:
                         if status != "error":
@@ -5385,7 +5611,13 @@ def run(args: argparse.Namespace) -> int:
     html_report: Path | None = None
     if not getattr(args, "no_html", False):
         html_report = report.with_suffix(".html")
-        write_html_report(reported, html_report, dry_run or not args.execute, size_estimate)
+        write_html_report(
+            reported,
+            html_report,
+            dry_run or not args.execute,
+            size_estimate,
+            dest_tables=cabinet.dest,
+        )
     print_summary(plans, dry_run, report, size_estimate=size_estimate, html_report=html_report)
     claimed = {
         source_key(transfer.source)
@@ -6163,9 +6395,12 @@ def run_self_test() -> int:
         )
         rendered_html = html_out.read_text(encoding="utf-8")
         assert "Cheech &amp; Chong &lt;Test&gt;" in rendered_html
-        assert 'data-tags=\'warnings missing-b2s pac split-vpreg\'' in rendered_html
+        assert 'data-tags=\'action-needed missing-b2s pac split-vpreg\'' in rendered_html
         assert 'data-size=\'4096\'' in rendered_html
         assert "4.0 KB" in rendered_html and "1.0 KB" in rendered_html
+        assert "Post-Migration Checklist" in rendered_html
+        assert classify_warning("DmdDevice.ini has per-ROM override (virtualdmd disabled)") == "action"
+        assert classify_warning("parked backglass A.BG was restored as A.directb2s") == "info"
     print("self-test passed")
     return 0
 
