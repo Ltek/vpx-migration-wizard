@@ -195,12 +195,12 @@ python migrate_vpx109.py --execute \
 
 *(Pass the exact table name without `.vpx`. You can also pick a single table interactively from the wizard.)*
 
-### Option 4: Full Migration Transfer Modes
+### Option 5: Full Migration Transfer Modes
 
 ```bash
 python migrate_vpx109.py --execute             # Copy everything (safest; leaves 10.8 untouched)
 python migrate_vpx109.py --execute --hardlink  # Hardlink immutable files on the same drive to save space
-python migrate_vpx109.py --execute --move      # Move single-table files; always copy shared assets
+python migrate_vpx109.py --execute --move      # Move single-table files; shared files are copied & kept in 10.8
 ```
 
 ---
@@ -243,12 +243,16 @@ Yes — you can stage the entire VPX 10.9 `Tables` folder offline from a full ca
 
 | Flag | Description |
 | --- | --- |
+| `--web` | Launch the zero-dependency Local Web UI (`127.0.0.1`) in your browser. |
+| `--lan` | Enable remote Web UI access over your local network (implies `--web`; protected by a 6-digit session PIN). |
+| `--host IP` / `--port N` / `--pin CODE` | Customize the Web UI bind address, port (default `8090` with `--lan`), or session PIN. |
+| `--no-browser` | Start the Web UI without automatically opening a local browser tab. |
 | `--init [FILE]` | Auto-discover cabinet paths and write an editable INI config (default `migrate_vpx109.ini`). |
-| `--scan-root DIR` | Scan a specific backup folder or drive root during `--init` or `--interactive`. |
+| `--scan-root DIR` | Scan a specific backup folder or drive root during `--init`, `--interactive`, or `--web`. |
 | `--config FILE` / `--no-config` | Load a specific INI file or ignore `./migrate_vpx109.ini`. |
-| `--interactive` | Launch the guided interactive wizard. |
+| `--interactive` | Launch the guided interactive terminal wizard. |
 | `--dry-run` / `--execute` | Preview only (default) vs apply transfers. |
-| `--hardlink` / `--move` | Hardlink immutable assets on the same volume, or move single-table assets (shared files stay copied). |
+| `--hardlink` / `--move` | Hardlink immutable assets on the same volume, or move single-table assets (shared files stay copied in 10.8). |
 | `--only "Table Name"` | Apply to one table (repeatable). Share detection still scans the full cabinet. |
 | `--recursive` | Also scan subfolders under `--source-tables` for `.vpx` files. |
 | `--empty-vpreg` | Write an empty `user/VPReg.stg` in every table instead of splitting/copying `User/VPReg.stg`. |
@@ -260,6 +264,7 @@ Yes — you can stage the entire VPX 10.9 `Tables` folder offline from a full ca
 | `--skip-menu-media` | Skip Popper's `Menu` folder instead of copying per-table `(Menu)` media. |
 | `--no-html` | Skip generating `migration_report.html` (write CSV only). |
 | `--self-test` | Run built-in parser, CFB reader/writer, config, and planning checks. |
+| `--version` | Print the migrator version and exit. |
 
 Any `--source-*` flag overrides both the INI file and Popper DB. Setting `--source-vpx` or `--source-vpinmame` carries unset child folders along with it. Run `python migrate_vpx109.py --help` for the full list of path overrides.
 

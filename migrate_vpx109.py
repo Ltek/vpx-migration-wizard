@@ -96,6 +96,8 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
+__version__ = "1.0.0"
+
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
 # --source-vpx or --source-vpinmame when that parent flag is set and the
@@ -5091,7 +5093,7 @@ def write_html_report(
 </style>
 </head>
 <body>
-<h1>VPX 10.9 Migration Report <span class="badge b-split">{esc(mode_label)}</span></h1>
+<h1>VPX 10.9 Migration Report <span class="badge b-split">{esc(mode_label)}</span> <span class="badge b-empty">v{esc(__version__)}</span></h1>
 <div class="subtitle">Showing <span id="visible-count">{total_tables}</span> of {total_tables} tables (<span id="visible-size">{esc(format_bytes(cross_drive_est))}</span>) &middot; {space_sub}</div>
 <div class="cards">
   <div class="card"><div class="num">{total_tables}</div><div class="lbl">Tables</div></div>
@@ -5408,6 +5410,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Migrate Visual Pinball 10.8 tables into VPX 10.9 per-table folders.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    parser.add_argument("--version", action="version", version=f"vpx109-migrator {__version__}")
     parser.add_argument("--init", nargs="?", const=DEFAULT_CONFIG_NAME, default=None, metavar="FILE", help=f"Scan cabinet paths and write an editable config file (default: {DEFAULT_CONFIG_NAME})")
     parser.add_argument("--scan-root", default=None, help="Root folder or backup drive to scan during --init or --interactive")
     parser.add_argument("--config", default=None, help=f"Path to INI config file (default: auto-loads ./{DEFAULT_CONFIG_NAME} if present)")

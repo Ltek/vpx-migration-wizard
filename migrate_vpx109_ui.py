@@ -1447,7 +1447,7 @@ def render_spa_html(
 <body>
 <div class="topbar">
   <div>
-    <h1>VPX 10.9 Cabinet Migrator {mode_badge}</h1>
+    <h1>VPX 10.9 Cabinet Migrator {mode_badge} <span class="badge b-empty">v{html.escape(core.__version__)}</span></h1>
     <div class="subtitle">Zero-dependency web interface &middot; Legacy VPX &lt;10.8 &rarr; VPX 10.9 per-table folders{lan_hint}</div>
   </div>
   <div class="top-actions">
@@ -3085,6 +3085,7 @@ def run_ui_self_test() -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Local / LAN Web UI for VPX 10.8 -> 10.9 Migrator.")
+    parser.add_argument("--version", action="version", version=f"vpx109-migrator {core.__version__}")
     parser.add_argument("--config", default=None, help=f"INI config file (default: ./{core.DEFAULT_CONFIG_NAME})")
     parser.add_argument("--no-config", action="store_true", help="Ignore ./migrate_vpx109.ini")
     parser.add_argument("--scan-root", default=None, help="Optional backup drive/folder root to auto-discover")
