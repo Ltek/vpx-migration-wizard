@@ -69,6 +69,7 @@ No third-party packages are required (Python 3.9+ standard library only).
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import configparser
 import csv
 import html
@@ -81,6 +82,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import traceback
 import xml.etree.ElementTree as ET
 import zipfile
@@ -900,6 +902,12 @@ def read_vpreg_storages(path: Path) -> dict[str, tuple[str, dict[str, bytes]]]:
 def comment_body(line: str) -> str:
     """Return the text after a VBScript comment marker, outside strings."""
 
+    has_quote_mark = "'" in line
+    has_rem = ("rem " in line or "REM " in line or "Rem " in line or "rem " in line.lower())
+    if not has_quote_mark and not has_rem:
+        return ""
+    if not has_rem and '"' not in line:
+        return line.split("'", 1)[1]
     in_string = False
     index = 0
     while index < len(line):
@@ -924,6 +932,12 @@ def comment_body(line: str) -> str:
 def strip_vbs_comment(line: str) -> str:
     """Drop a VBScript comment, keeping apostrophes that sit inside strings."""
 
+    has_quote_mark = "'" in line
+    has_rem = ("rem " in line or "REM " in line or "Rem " in line or "rem " in line.lower())
+    if not has_quote_mark and not has_rem:
+        return line
+    if not has_rem and '"' not in line:
+        return line.split("'", 1)[0]
     in_string = False
     index = 0
     while index < len(line):
@@ -952,6 +966,18 @@ def logical_lines(text: str) -> list[str]:
     buffer = ""
     for raw in text.splitlines():
         stripped = raw.strip()
+        if not stripped:
+            if buffer:
+                lines.append(buffer)
+                buffer = ""
+            continue
+        if " _" not in stripped:
+            if buffer:
+                lines.append(buffer + stripped)
+                buffer = ""
+            else:
+                lines.append(stripped)
+            continue
         code = strip_vbs_comment(stripped).rstrip()
         if code.endswith(" _"):
             buffer += code[:-2].rstrip() + " "
@@ -968,6 +994,9 @@ def logical_lines(text: str) -> list[str]:
 def split_top_level(line: str, delimiter: str) -> list[str]:
     """Split a VBScript expression on ``delimiter`` outside quotes and parentheses."""
 
+    if delimiter not in line:
+        stripped = line.strip()
+        return [stripped] if stripped else []
     parts: list[str] = []
     buffer: list[str] = []
     in_string = False
@@ -1008,7 +1037,9 @@ def split_colon(line: str) -> list[str]:
 def _mostly_text(line: str) -> bool:
     if not line:
         return False
-    readable = sum(32 <= ord(char) < 127 or char in "\t" for char in line)
+    if line.isascii() and (line.isprintable() or line.replace("\t", "").isprintable()):
+        return True
+    readable = sum(32 <= ord(char) < 127 or char == "\t" for char in line)
     return readable >= len(line) * 0.75
 
 
@@ -1419,6 +1450,11 @@ def parse_script(text: str) -> ScriptInfo:
     return info
 
 
+_COMMENT_CGAME_RE = re.compile(r'(?i)(?<![\w])(?<!if\s)cGameName\s*=\s*"([^"]+)"')
+_COMMENT_GAMENAME_RE = re.compile(r'(?i)\.GameName\s*=\s*"([^"]+)"')
+_COMMENT_ROM_SKIP = frozenset({"rom_name", "romname", "game_name", "gamename"})
+
+
 def commented_rom_names(text: str) -> list[str]:
     """ROM assignments an author left commented out, so a player can switch.
 
@@ -1427,24 +1463,29 @@ def commented_rom_names(text: str) -> list[str]:
     underscore, dot, or hyphen.
     """
 
-    assignment = re.compile(r'(?i)(?<![\w])(?<!if\s)cGameName\s*=\s*"([^"]+)"')
-    game_lit = re.compile(r'(?i)\.GameName\s*=\s*"([^"]+)"')
-    skip = {"rom_name", "romname", "game_name", "gamename"}
+    if "gamename" not in text.lower():
+        return []
     found: list[str] = []
     seen: set[str] = set()
-    for line in logical_lines(text):
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        low = line.lower()
+        if "gamename" not in low or ("'" not in line and "rem " not in low):
+            continue
         if not _mostly_text(line):
             continue
         comment = comment_body(line)
         if not comment:
             continue
-        for pattern in (assignment, game_lit):
+        for pattern in (_COMMENT_CGAME_RE, _COMMENT_GAMENAME_RE):
             for match in pattern.finditer(comment):
                 name = match.group(1).strip()
                 if not ROM_TOKEN_RE.fullmatch(name):
                     continue
                 key = name.casefold()
-                if key in seen or key in skip:
+                if key in seen or key in _COMMENT_ROM_SKIP:
                     continue
                 seen.add(key)
                 found.append(name)
@@ -1607,20 +1648,26 @@ def find_vpxtool(explicit: str | None) -> str | None:
 
 
 class DirCache:
-    """Case-insensitive directory listings. Listing a folder on a USB disk is slow."""
+    """Thread-safe case-insensitive directory listings. Listing a folder on a USB disk is slow."""
 
     def __init__(self) -> None:
         self._entries: dict[str, dict[str, Path]] = {}
+        self._lock = threading.Lock()
 
     def list(self, directory: Path) -> dict[str, Path]:
         key = source_key(directory)
-        cached = self._entries.get(key)
+        with self._lock:
+            cached = self._entries.get(key)
         if cached is None:
-            cached = {}
-            if directory.is_dir():
-                for child in directory.iterdir():
-                    cached.setdefault(child.name.casefold(), child)
-            self._entries[key] = cached
+            fresh: dict[str, Path] = {}
+            try:
+                if directory.is_dir():
+                    for child in directory.iterdir():
+                        fresh.setdefault(child.name.casefold(), child)
+            except OSError:
+                pass
+            with self._lock:
+                cached = self._entries.setdefault(key, fresh)
         return cached
 
     def resolve(self, root: Path, parts: Sequence[str]) -> Path | None:
@@ -4478,6 +4525,28 @@ def _transfer_create_size(transfer: Transfer) -> int:
     return 0
 
 
+def _cached_path_size(
+    path: Path,
+    shared_size_cache: dict[tuple[str, int], int] | None = None,
+    cancel_check: Any = None,
+) -> int:
+    try:
+        st = path.stat()
+    except OSError:
+        return 0
+    if not os.path.isdir(path):
+        return st.st_size
+    cache_key = (source_key(path), st.st_mtime_ns)
+    if shared_size_cache is not None:
+        hit = shared_size_cache.get(cache_key)
+        if hit is not None:
+            return hit
+    measured = path_size(path, cancel_check=cancel_check)
+    if shared_size_cache is not None and not (cancel_check is not None and cancel_check()):
+        shared_size_cache[cache_key] = measured
+    return measured
+
+
 def compute_size_estimates(
     plans: Sequence[TablePlan],
     move: bool = False,
@@ -4486,13 +4555,15 @@ def compute_size_estimates(
     reuse_existing: bool = False,
     progress_cb: Any = None,
     cancel_check: Any = None,
+    shared_size_cache: dict[tuple[str, int], int] | None = None,
+    workers: int = 4,
 ) -> SizeEstimate:
     """Populate per-transfer and per-table byte sizes and compute mode-aware totals.
 
-    Caches ``path_size`` per unique source path so shared directories (such as
-    large PuP-Packs) are only walked once. When ``reuse_existing`` is True,
-    reuses already-measured ``transfer.size_bytes`` values so switching between
-    copy/hardlink/move is instantaneous with zero disk I/O.
+    Caches ``path_size`` per unique source path (and optionally across rescans
+    by ``(path, mtime_ns)`` in ``shared_size_cache``) and measures distinct
+    directories in parallel for faster scans. When ``reuse_existing`` is True,
+    reuses already-measured ``transfer.size_bytes`` values in milliseconds.
     """
 
     mode_label = "hardlink" if hardlink else ("move" if move else "copy")
@@ -4501,10 +4572,47 @@ def compute_size_estimates(
     selected_plans = [plan for plan in plans if plan.selected]
     total_selected = len(selected_plans)
 
+    # Pre-measure unique source paths in parallel when not reusing existing sizes.
+    if not reuse_existing and selected_plans:
+        unique_paths: dict[str, tuple[Path, str]] = {}
+        for plan in selected_plans:
+            for transfer in plan.transfers:
+                if transfer.source is not None:
+                    skey = source_key(transfer.source)
+                    if skey not in unique_paths:
+                        unique_paths[skey] = (transfer.source, plan.stem)
+        total_unique = len(unique_paths)
+        if workers > 1 and total_unique > 8:
+            done_count = 0
+            running_bytes = 0
+            items_list = list(unique_paths.items())
+            with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+                future_map = {
+                    pool.submit(
+                        _cached_path_size, path, shared_size_cache, cancel_check
+                    ): (skey, stem)
+                    for skey, (path, stem) in items_list
+                }
+                for fut in concurrent.futures.as_completed(future_map):
+                    if cancel_check is not None and cancel_check():
+                        for pending in future_map:
+                            pending.cancel()
+                        return estimate
+                    skey, stem = future_map[fut]
+                    try:
+                        sz = fut.result()
+                    except Exception:
+                        sz = 0
+                    size_cache[skey] = sz
+                    running_bytes += sz
+                    done_count += 1
+                    if progress_cb is not None and (done_count % 5 == 0 or done_count == total_unique):
+                        progress_cb(done_count, total_unique, stem, running_bytes)
+
     for idx, plan in enumerate(selected_plans, start=1):
         if cancel_check is not None and cancel_check():
             return estimate
-        if progress_cb is not None:
+        if progress_cb is not None and not size_cache:
             progress_cb(idx, total_selected, plan.stem, estimate.total_bytes)
         table_total = 0
         table_new = 0
@@ -4517,7 +4625,9 @@ def compute_size_estimates(
                 skey = source_key(transfer.source)
                 cached = size_cache.get(skey)
                 if cached is None:
-                    cached = path_size(transfer.source, cancel_check=cancel_check)
+                    cached = _cached_path_size(
+                        transfer.source, shared_size_cache, cancel_check=cancel_check
+                    )
                     if cancel_check is not None and cancel_check():
                         return estimate
                     size_cache[skey] = cached
@@ -5638,16 +5748,33 @@ def run(args: argparse.Namespace) -> int:
             cabinet, args.include_tests, layout.skip_stems, recursive=bool(args.recursive)
         )
         eprint(f"scanning {len(tables)} tables ({skipped} skipped from IgnoreFileScan)")
-        for index, vpx in enumerate(tables, start=1):
-            eprint(f"scan {index}/{len(tables)} {vpx.stem}")
+
+        def _scan_one(vpx_path: Path) -> TablePlan:
             try:
-                plans.append(analyze_table(vpx, cabinet, popper_games))
+                return analyze_table(vpx_path, cabinet, popper_games)
             except Exception as exc:  # keep scanning the rest of the cabinet
-                plan = TablePlan(stem=vpx.stem, vpx=vpx, dest_dir=cabinet.dest / vpx.stem)
+                plan = TablePlan(stem=vpx_path.stem, vpx=vpx_path, dest_dir=cabinet.dest / vpx_path.stem)
                 plan.error = str(exc)
                 plan.warnings.append(f"scan failed: {exc}")
-                plans.append(plan)
                 traceback.print_exc()
+                return plan
+
+        if len(tables) > 4:
+            ordered_plans: list[TablePlan | None] = [None] * len(tables)
+            done = 0
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                fut_map = {pool.submit(_scan_one, vpx): idx for idx, vpx in enumerate(tables)}
+                for fut in concurrent.futures.as_completed(fut_map):
+                    idx = fut_map[fut]
+                    plan = fut.result()
+                    ordered_plans[idx] = plan
+                    done += 1
+                    eprint(f"scan {done}/{len(tables)} {plan.stem}")
+            plans.extend(p for p in ordered_plans if p is not None)
+        else:
+            for index, vpx in enumerate(tables, start=1):
+                eprint(f"scan {index}/{len(tables)} {vpx.stem}")
+                plans.append(_scan_one(vpx))
     downgraded = apply_share_policy(plans, args.move, hardlink=bool(args.hardlink))
     if downgraded:
         eprint(

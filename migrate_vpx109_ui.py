@@ -10,6 +10,7 @@ Browse folder/file dialogs).
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import hashlib
 import html
 import importlib.util
@@ -593,6 +594,7 @@ class MigratorAppState:
         self.last_orphans: list[str] = []
         self.last_report_paths: dict[str, str] = {}
         self.allowed_open_paths: set[str] = set()
+        self.size_cache: dict[tuple[str, int], int] = {}
 
         self.cancel_event = threading.Event()
         self._job_counter = 0
@@ -906,22 +908,52 @@ class MigratorAppState:
                 with self.lock:
                     self.job["total"] = len(tables)
                     self.job["message"] = f"Step 1/2: Scanning {len(tables)} table(s)..."
-                for idx, vpx in enumerate(tables, start=1):
-                    if self.cancel_event.is_set():
-                        with self.lock:
-                            self.job["status"] = "cancelled"
-                            self.job["message"] = "Scan cancelled."
-                        return
-                    with self.lock:
-                        self.job["current"] = idx
-                        self.job["current_item"] = vpx.stem
+
+                def _scan_one_ui(vpx_path: Path) -> core.TablePlan:
                     try:
-                        plans.append(core.analyze_table(vpx, cabinet, popper_games))
+                        return core.analyze_table(vpx_path, cabinet, popper_games)
                     except Exception as exc:
-                        plan = core.TablePlan(stem=vpx.stem, vpx=vpx, dest_dir=cabinet.dest / vpx.stem)
+                        plan = core.TablePlan(
+                            stem=vpx_path.stem, vpx=vpx_path, dest_dir=cabinet.dest / vpx_path.stem
+                        )
                         plan.error = str(exc)
                         plan.warnings.append(f"scan failed: {exc}")
-                        plans.append(plan)
+                        return plan
+
+                if len(tables) > 4:
+                    ordered: list[core.TablePlan | None] = [None] * len(tables)
+                    done_tables = 0
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                        fut_map = {
+                            pool.submit(_scan_one_ui, vpx): idx for idx, vpx in enumerate(tables)
+                        }
+                        for fut in concurrent.futures.as_completed(fut_map):
+                            if self.cancel_event.is_set():
+                                for pending in fut_map:
+                                    pending.cancel()
+                                with self.lock:
+                                    self.job["status"] = "cancelled"
+                                    self.job["message"] = "Scan cancelled."
+                                return
+                            idx = fut_map[fut]
+                            plan = fut.result()
+                            ordered[idx] = plan
+                            done_tables += 1
+                            with self.lock:
+                                self.job["current"] = done_tables
+                                self.job["current_item"] = plan.stem
+                    plans.extend(p for p in ordered if p is not None)
+                else:
+                    for idx, vpx in enumerate(tables, start=1):
+                        if self.cancel_event.is_set():
+                            with self.lock:
+                                self.job["status"] = "cancelled"
+                                self.job["message"] = "Scan cancelled."
+                            return
+                        with self.lock:
+                            self.job["current"] = idx
+                            self.job["current_item"] = vpx.stem
+                        plans.append(_scan_one_ui(vpx))
 
             with self.lock:
                 self.job["current"] = 0
@@ -948,6 +980,7 @@ class MigratorAppState:
                 hardlink=bool(args.hardlink),
                 progress_cb=on_size_progress,
                 cancel_check=self.cancel_event.is_set,
+                shared_size_cache=self.size_cache,
             )
             if self.cancel_event.is_set():
                 with self.lock:
