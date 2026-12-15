@@ -1727,6 +1727,9 @@ class PopperRecord:
     last_run: str = ""
     start_count: int | None = None
     run_time: int | None = None
+    alt_run_mode: str = ""
+    alt_exe: str = ""
+    launch_custom_var: str = ""
 
 
 def _csv_list(value: object) -> list[str]:
@@ -1844,12 +1847,19 @@ def load_popper_games(database: Path | None) -> dict[str, PopperRecord]:
         if not emu_ids:
             return {}
         placeholders = ",".join("?" for _ in emu_ids)
+        game_cols = {
+            str(r[1]).casefold()
+            for r in connection.execute("PRAGMA table_info(Games)").fetchall()
+        }
+        col_altrun = "g.AltRunMode" if "altrunmode" in game_cols else "''"
+        col_altexe = "g.ALTEXE" if "altexe" in game_cols else "''"
+        col_launchvar = "g.LaunchCustomVar" if "launchcustomvar" in game_cols else "''"
         query = f"""
             SELECT g.GameFileName, g.GameDisplay, g.ROM, g.GameYear, g.Manufact,
                    g.Author, g.IPDBNum, g.TAGS, g.DesignedBy, g.CUSTOM2,
                    g.NumPlayers, g.GameType, g.GameTheme, g.GAMEVER,
                    MAX(s.LastPlayed), SUM(s.NumberPlays), SUM(s.TimePlayedSecs),
-                   g.GameName
+                   g.GameName, {col_altrun}, {col_altexe}, {col_launchvar}
             FROM Games g
             LEFT JOIN GamesStats s ON s.GameID = g.GameID
             WHERE g.EMUID IN ({placeholders})
@@ -1877,6 +1887,9 @@ def load_popper_games(database: Path | None) -> dict[str, PopperRecord]:
                 last_run=_popper_time(row[14]),
                 start_count=_positive_int(row[15]),
                 run_time=_positive_int(row[16]),
+                alt_run_mode=_text(row[18]),
+                alt_exe=_text(row[19]),
+                launch_custom_var=_text(row[20]),
             )
             found[filename.casefold()] = record
             base_name = Path(filename.replace("\\", "/")).name.casefold()
@@ -2127,6 +2140,126 @@ def load_b2s_settings(tables_dir: Path) -> set[str]:
         if tag and tag not in global_tags and len(child) > 0:
             roms.add(tag)
     return roms
+
+
+DMDDEVICE_GLOBAL_SECTIONS = {
+    "global",
+    "video",
+    "pinup",
+    "virtualdmd",
+    "pindmd1",
+    "pindmd2",
+    "pindmd3",
+    "pin2dmd",
+    "pixelcade",
+    "networkstream",
+    "browserstream",
+    "vpdbstream",
+    "alphanumeric",
+    "zedmd",
+    "zedmdhd",
+    "zedmdwifi",
+    "zedmdhdwifi",
+    "serum",
+    "vni",
+    "pinballx",
+    "settings",
+}
+
+
+def load_dmddevice_settings(vpinmame_dir: Path) -> dict[str, str]:
+    """Parse ``VPinMAME/DmdDevice.ini`` for per-ROM ``virtualdmd`` / display overrides.
+
+    Returns ``{casefolded_rom: concise_summary}``.
+    """
+
+    ini_path = vpinmame_dir / "DmdDevice.ini"
+    if not ini_path.is_file():
+        return {}
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read_string(read_text(ini_path))
+    except (OSError, configparser.Error):
+        return {}
+    overrides: dict[str, str] = {}
+    for section in parser.sections():
+        key = section.strip().casefold()
+        if not key or key in DMDDEVICE_GLOBAL_SECTIONS:
+            continue
+        items = {k.strip().casefold(): v.strip() for k, v in parser.items(section) if v.strip()}
+        if not items:
+            continue
+        notes: list[str] = []
+        enabled_val = items.get("virtualdmd enabled", "").casefold()
+        if enabled_val in {"false", "0", "no"}:
+            notes.append("virtualdmd disabled")
+        geom_parts: list[str] = []
+        if "virtualdmd left" in items or "virtualdmd top" in items:
+            geom_parts.append(
+                f"pos={items.get('virtualdmd left', '?')},{items.get('virtualdmd top', '?')}"
+            )
+        if "virtualdmd width" in items or "virtualdmd height" in items:
+            geom_parts.append(
+                f"size={items.get('virtualdmd width', '?')}x{items.get('virtualdmd height', '?')}"
+            )
+        if geom_parts:
+            notes.append("custom virtualdmd " + " ".join(geom_parts))
+        if not notes:
+            notes.append(", ".join(sorted(items)[:3]))
+        overrides[key] = "; ".join(notes)
+    return overrides
+
+
+def load_vpinmame_rom_registry() -> dict[str, str]:
+    """On Windows, inspect ``HKCU\\Software\\Freeware\\Visual PinMame\\<rom>`` for notable overrides."""
+
+    if sys.platform != "win32":
+        return {}
+    try:
+        import winreg  # type: ignore[import-not-found]
+    except ImportError:
+        return {}
+    found: dict[str, str] = {}
+    base_path = r"Software\Freeware\Visual PinMame"
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base_path) as root_key:
+            idx = 0
+            while True:
+                try:
+                    sub = winreg.EnumKey(root_key, idx)
+                except OSError:
+                    break
+                idx += 1
+                sub_cf = sub.casefold()
+                if sub_cf in {"globals", "default"}:
+                    continue
+                notes: list[str] = []
+                try:
+                    with winreg.OpenKey(root_key, sub) as rom_key:
+                        for reg_name, label in (
+                            ("rol", "rotated left (rol=1)"),
+                            ("ror", "rotated right (ror=1)"),
+                            ("ignore_rom_crc", "ignore_rom_crc=1"),
+                        ):
+                            try:
+                                val, _ = winreg.QueryValueEx(rom_key, reg_name)
+                                if val:
+                                    notes.append(label)
+                            except OSError:
+                                pass
+                        try:
+                            sm, _ = winreg.QueryValueEx(rom_key, "sound_mode")
+                            if isinstance(sm, int) and sm > 0:
+                                notes.append(f"sound_mode={sm}")
+                        except OSError:
+                            pass
+                except OSError:
+                    continue
+                if notes:
+                    found[sub_cf] = ", ".join(notes)
+    except OSError:
+        return {}
+    return found
 
 
 def discover_windows_registry() -> dict[str, str]:
@@ -2993,6 +3126,46 @@ def _table_file_transfers(
         if rom_keys & cabinet.b2s_settings:
             plan.warnings.append(
                 "has custom per-table overrides in B2STableSettings.xml; review 10.9 B2S settings"
+            )
+
+    if cabinet.dmddevice_settings:
+        for candidate in (plan.rom, plan.base_rom, plan.pup_pack):
+            if candidate and candidate.casefold() in cabinet.dmddevice_settings:
+                summary = cabinet.dmddevice_settings[candidate.casefold()]
+                plan.warnings.append(
+                    f"DmdDevice.ini has per-ROM override ({summary}); review 10.9 ScoreView settings"
+                )
+                break
+
+    if cabinet.vpm_rom_registry:
+        for candidate in (plan.rom, plan.base_rom):
+            if candidate and candidate.casefold() in cabinet.vpm_rom_registry:
+                summary = cabinet.vpm_rom_registry[candidate.casefold()]
+                plan.warnings.append(
+                    f"VPinMAME registry has per-ROM override ({summary}); review 10.9 PinMAME settings"
+                )
+                break
+
+    if any(item.kind == "res" for item in plan.transfers):
+        plan.warnings.append(
+            "has a legacy B2S .res screen-res override; VPX 10.9 BGFX uses Display/ScoreView settings instead"
+        )
+
+    if popper is not None:
+        if popper.alt_run_mode:
+            plan.warnings.append(
+                f"Popper AltRunMode='{popper.alt_run_mode}'; review per-table 10.9 B2S/PuP/AltSound settings"
+            )
+        launch_bits: list[str] = []
+        if popper.alt_exe:
+            launch_bits.append(f"ALTEXE='{popper.alt_exe}'")
+        if popper.launch_custom_var:
+            launch_bits.append(f"LaunchCustomVar='{popper.launch_custom_var}'")
+        if launch_bits:
+            plan.warnings.append(
+                "Popper custom launch override ("
+                + ", ".join(launch_bits)
+                + "); verify compatibility with VPX 10.9 x64"
             )
 
     # Plan music AFTER PuP so audio files living inside the matched PuP-Pack are not flagged missing.
@@ -3909,6 +4082,8 @@ class Cabinet:
     gamelist_families: dict[str, tuple[str, bool]] = field(default_factory=dict)
     zip_member_counts: dict[str, int] = field(default_factory=dict)
     b2s_settings: set[str] = field(default_factory=set)
+    dmddevice_settings: dict[str, str] = field(default_factory=dict)
+    vpm_rom_registry: dict[str, str] = field(default_factory=dict)
     vpreg_storages: dict[str, tuple[str, dict[str, bytes]]] = field(default_factory=dict)
     pup_audio_cache: dict[str, set[str]] = field(default_factory=dict)
     rom_overrides: dict[str, str] = field(default_factory=dict)
@@ -3963,6 +4138,8 @@ class Cabinet:
             clone_parents={} if media_only else load_pinmame_clones(layout.vpinmame),
             gamelist_families={} if media_only else load_gamelist_families(layout.vpinmame),
             b2s_settings=set() if media_only else load_b2s_settings(layout.tables),
+            dmddevice_settings={} if media_only else load_dmddevice_settings(layout.vpinmame),
+            vpm_rom_registry={} if media_only else load_vpinmame_rom_registry(),
             rom_overrides=(
                 dict(args._config_overrides.rom_overrides)
                 if isinstance(getattr(args, "_config_overrides", None), ConfigOverrides)
@@ -4385,6 +4562,17 @@ def write_html_report(
     split_vpreg_tables = sum(
         1 for p in plans if any(t.kind == "vpreg" and "split from" in t.note for t in p.transfers)
     )
+    CONFIG_OVERRIDE_MARKERS = (
+        "DmdDevice.ini",
+        "B2STableSettings.xml",
+        "Popper AltRunMode",
+        "Popper custom launch",
+        "VPinMAME registry",
+        "legacy B2S .res",
+    )
+    config_override_tables = sum(
+        1 for p in plans if any(any(m in w for m in CONFIG_OVERRIDE_MARKERS) for w in p.warnings)
+    )
     error_tables = sum(
         1 for p in plans if p.error or any(t.status == "error" for t in p.transfers)
     )
@@ -4415,6 +4603,8 @@ def write_html_report(
             tags.append("pac")
         if any("PlayMusic" in w for w in plan.warnings):
             tags.append("dyn-music")
+        if any(any(m in w for m in CONFIG_OVERRIDE_MARKERS) for w in plan.warnings):
+            tags.append("config-override")
         vpreg_tr = next((t for t in plan.transfers if t.kind == "vpreg"), None)
         vpreg_badge = "empty"
         if vpreg_tr is not None:
@@ -4577,6 +4767,7 @@ def write_html_report(
   <button class="pill" data-filter="missing-b2s">Missing Backglass ({missing_b2s_tables})</button>
   <button class="pill" data-filter="pac">.pac Colorization ({pac_tables})</button>
   <button class="pill" data-filter="dyn-music">Dynamic Music ({dyn_music_tables})</button>
+  <button class="pill" data-filter="config-override">Config Overrides ({config_override_tables})</button>
   <button class="pill" data-filter="split-vpreg">Split VPReg ({split_vpreg_tables})</button>
   <button class="pill" data-filter="errors">Errors ({error_tables})</button>
 </div>
@@ -5691,6 +5882,20 @@ def run_self_test() -> int:
         zips_poto = zip_index(roms, DirCache())
         poto_zip, poto_chain = resolve_rom("poto", {}, zips_poto)
         assert poto_zip is not None and poto_zip.name == "poto_a32.zip" and poto_chain == []
+
+        # DmdDevice.ini per-ROM parsing (ignoring global sections)
+        dmd_ini = root / "DmdDevice.ini"
+        dmd_ini.write_text(
+            "[global]\nresize = fit\n[virtualdmd]\nenabled = true\n"
+            "[taxi_l4]\nvirtualdmd enabled = false\n"
+            "[pizzatime]\nvirtualdmd left = 6472\nvirtualdmd top = 318\n"
+            "virtualdmd width = 1776\nvirtualdmd height = 444\n",
+            encoding="utf-8",
+        )
+        dmd_overrides = load_dmddevice_settings(root)
+        assert "global" not in dmd_overrides and "virtualdmd" not in dmd_overrides
+        assert dmd_overrides["taxi_l4"] == "virtualdmd disabled", dmd_overrides
+        assert "pos=6472,318" in dmd_overrides["pizzatime"] and "1776x444" in dmd_overrides["pizzatime"]
 
         document = root / "VPReg.stg"
         document.write_bytes(empty_compound_file())
