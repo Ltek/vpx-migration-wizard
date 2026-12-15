@@ -575,8 +575,9 @@ class MigratorAppState:
         self.config_path = str(config_path or Path(core.DEFAULT_CONFIG_NAME))
         self.scan_root = str(scan_root) if scan_root else ""
         self.paths: dict[str, str] = {k: "" for k, _lbl, _kind in core.PATH_CONFIG_KEYS}
-        self.paths["dest_tables"] = core.DEFAULT_DEST_TABLES
+        self.paths["dest_tables"] = ""
         self.paths["report"] = ""
+        self._last_suggested_dest: str = ""
         self.provenance: dict[str, str] = {}
         self.options: dict[str, Any] = _default_options()
         self.exclude: set[str] = set()
@@ -661,8 +662,7 @@ class MigratorAppState:
             scan_root=scan_root, explicit_popper_db=explicit_popper_db
         )
         with self.lock:
-            if scan_root is not None:
-                self.scan_root = str(scan_root)
+            self.scan_root = str(scan_root) if scan_root is not None else ""
             for key, _lbl, _kind in core.PATH_CONFIG_KEYS:
                 item = discovered.get(key)
                 if item is not None and item.path is not None:
@@ -671,6 +671,11 @@ class MigratorAppState:
                 else:
                     self.paths[key] = ""
                     self.provenance[key] = "not found"
+            suggested_dest = core.suggest_dest_tables(discovered, scan_root=scan_root)
+            current_dest = (self.paths.get("dest_tables") or "").strip()
+            if current_dest in {"", core.DEFAULT_DEST_TABLES, self._last_suggested_dest}:
+                self.paths["dest_tables"] = suggested_dest
+            self._last_suggested_dest = suggested_dest
             return {
                 "paths": dict(self.paths),
                 "path_meta": _describe_paths(self.paths, self.provenance),
@@ -2327,9 +2332,12 @@ def render_spa_html(
       const scanRoot = document.getElementById('scan-root').value.trim();
       const res = await api('/api/discover', {{
         method: 'POST',
-        body: JSON.stringify({{ scan_root: scanRoot }}),
+        body: JSON.stringify({{ scan_root: scanRoot, current_dest: document.getElementById('path-dest_tables').value.trim() }}),
       }});
       appState.paths = Object.assign(appState.paths, res.paths);
+      if (res.paths && res.paths.dest_tables) {{
+        document.getElementById('path-dest_tables').value = res.paths.dest_tables;
+      }}
       renderPathFields(res.path_meta, appState.paths, appState.has_browse);
       showBanner('Auto-discovery complete. Review detected paths below and click Scan Cabinet.', 'ok');
     }} catch (err) {{
@@ -2696,6 +2704,10 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                 if path == "/api/discover":
                     sr = (body.get("scan_root") or "").strip()
                     db = (body.get("source_popper_db") or "").strip()
+                    cur_dest = body.get("current_dest")
+                    if isinstance(cur_dest, str):
+                        with state.lock:
+                            state.paths["dest_tables"] = cur_dest.strip()
                     res = state.discover(
                         scan_root=Path(sr) if sr else None,
                         explicit_popper_db=Path(db) if db else None,
@@ -2922,10 +2934,11 @@ def run_ui_self_test() -> int:
                 with urllib.request.urlopen(req) as r:
                     return json.loads(r.read().decode("utf-8"))
 
-            # 3. Discover cabinet under temp root
+            # 3. Discover cabinet under temp root (and auto-suggest sibling destination)
             disc = post_json("/api/discover", {"scan_root": str(root)})
             assert Path(disc["paths"]["source_tables"]) == tables_dir
             assert Path(disc["paths"]["source_roms"]) == roms_dir
+            assert Path(disc["paths"]["dest_tables"]) == root.resolve().parent / "VisualPinball109" / "Tables"
 
             # 4. Save & reload config
             cfg_file = root / "ui_test.ini"

@@ -2644,6 +2644,35 @@ def discover_cabinet(
     return result
 
 
+def suggest_dest_tables(
+    discovered: dict[str, DiscoveredPath], scan_root: Path | None = None
+) -> str:
+    """Choose a sensible default ``dest_tables`` folder matching the scan root or cabinet drive."""
+
+    mount_parents = {"/Volumes", "/mnt", "/media"}
+    if scan_root is not None:
+        try:
+            sr = scan_root.resolve()
+        except OSError:
+            sr = scan_root
+        if sr.parent == sr or str(sr.parent) in mount_parents:
+            return str(sr / "VisualPinball109" / "Tables")
+        return str(sr.parent / "VisualPinball109" / "Tables")
+
+    vpx_item = discovered.get("source_vpx") or discovered.get("source_tables")
+    vpx_path = vpx_item.path if vpx_item is not None else None
+    if sys.platform == "win32":
+        if vpx_path is not None and vpx_path.drive:
+            return f"{vpx_path.drive}\\VisualPinball109\\Tables"
+        return DEFAULT_DEST_TABLES
+    if vpx_path is not None:
+        parent = vpx_path.parent
+        if parent == vpx_path or str(parent) in mount_parents:
+            return str(vpx_path / "VisualPinball109" / "Tables")
+        return str(parent / "VisualPinball109" / "Tables")
+    return str(Path.home() / "VisualPinball109" / "Tables")
+
+
 def render_config_ini(
     discovered: dict[str, DiscoveredPath],
     dest_tables: str = DEFAULT_DEST_TABLES,
@@ -5338,7 +5367,7 @@ def _explicit_cli_dests(parser: argparse.ArgumentParser, argv: Sequence[str]) ->
     return found
 
 
-def run_init(args: argparse.Namespace) -> int:
+def run_init(args: argparse.Namespace, explicit_dests: set[str] | None = None) -> int:
     """Scan the machine (or ``--scan-root``) and write an editable ``migrate_vpx109.ini``."""
 
     out_path = Path(args.init or DEFAULT_CONFIG_NAME)
@@ -5350,10 +5379,15 @@ def run_init(args: argparse.Namespace) -> int:
     explicit_db = Path(args.source_popper_db) if args.source_popper_db else None
     discovered = discover_cabinet(scan_root=scan_root, explicit_popper_db=explicit_db)
     print_discovery_summary(discovered)
+    dest_tables = (
+        args.dest_tables
+        if (explicit_dests and "dest_tables" in explicit_dests)
+        else suggest_dest_tables(discovered, scan_root)
+    )
     mode = "hardlink" if args.hardlink else ("move" if args.move else "copy")
     content = render_config_ini(
         discovered,
-        dest_tables=args.dest_tables,
+        dest_tables=dest_tables,
         mode=mode,
         recursive=bool(args.recursive),
         include_tests=bool(args.include_tests),
@@ -5416,7 +5450,11 @@ def run_interactive(args: argparse.Namespace) -> int:
         scan_root = Path(scan_root_str) if scan_root_str else None
         explicit_db = Path(args.source_popper_db) if args.source_popper_db else None
         discovered = discover_cabinet(scan_root=scan_root, explicit_popper_db=explicit_db)
-        dest_tables = args.dest_tables
+        dest_tables = (
+            args.dest_tables
+            if args.dest_tables != DEFAULT_DEST_TABLES
+            else suggest_dest_tables(discovered, scan_root)
+        )
         mode = "hardlink" if args.hardlink else ("move" if args.move else "copy")
         copy_media = not bool(args.no_media)
 
@@ -6437,6 +6475,8 @@ def run_self_test() -> int:
         assert "Post-Migration Checklist" in rendered_html
         assert classify_warning("DmdDevice.ini has per-ROM override (virtualdmd disabled)") == "action"
         assert classify_warning("parked backglass A.BG was restored as A.directb2s") == "info"
+        suggested = suggest_dest_tables(discovered, scan_root=cabinet_path)
+        assert Path(suggested) == cabinet_path.resolve().parent / "VisualPinball109" / "Tables", suggested
     print("self-test passed")
     return 0
 
@@ -6461,7 +6501,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             open_browser=not bool(args.no_browser),
         )
     if args.init is not None:
-        return run_init(args)
+        return run_init(args, explicit_dests=_explicit_cli_dests(parser, raw_argv))
     if args.interactive or (not raw_argv and sys.stdin.isatty()):
         return run_interactive(args)
     if not args.no_config:
