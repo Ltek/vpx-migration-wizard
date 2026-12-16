@@ -97,7 +97,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.5"
+__version__ = "1.0.6"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -2317,6 +2317,482 @@ def load_screenres_summary(tables_dir: Path) -> str | None:
     return None
 
 
+@dataclass
+class DofCheckResult:
+    """Read-only diagnostic summary of a cabinet's DirectOutput (DOF) setup for VPX 10.9."""
+
+    dof_root: Path
+    display_root: str
+    config_dir: Path | None
+    has_directoutputconfig: bool
+    global_config_path: Path | None
+    ini_files_path: str | None
+    cabinet_config_pattern: str | None
+    ini_file_count: int
+    issues: list[str] = field(default_factory=list)
+    files_to_update: list[str] = field(default_factory=list)
+    junction_cmd: str | None = None
+    recommended_ini_path: str | None = None
+
+
+def _find_child_ci(parent: Path, name: str, want_dir: bool | None = None) -> Path | None:
+    """Find a direct child of ``parent`` matching ``name`` case-insensitively."""
+
+    target = name.casefold()
+    try:
+        for entry in parent.iterdir():
+            if entry.name.casefold() != target:
+                continue
+            if want_dir is True and not entry.is_dir():
+                continue
+            if want_dir is False and not entry.is_file():
+                continue
+            return entry
+    except OSError:
+        return None
+    return None
+
+
+def _looks_like_dof_root(path: Path) -> bool:
+    """Return True if ``path`` looks like a DirectOutput installation folder."""
+
+    if not path.is_dir():
+        return False
+    for marker, want_dir in (
+        ("directoutputconfig", True),
+        ("config", True),
+        ("GlobalConfig_B2SServer.xml", False),
+        ("DirectOutput.dll", False),
+        ("GlobalConfigEditor.exe", False),
+    ):
+        if _find_child_ci(path, marker, want_dir=want_dir) is not None:
+            return True
+    return False
+
+
+def _find_dof_root(vpx_root: Path, scan_root: Path | None = None) -> Path | None:
+    """Locate a cabinet's ``DirectOutput`` folder near VPX or ``scan_root``."""
+
+    parent_candidates: list[Path] = []
+    for cand in (vpx_root.parent, vpx_root.parent.parent):
+        if cand and cand not in parent_candidates:
+            parent_candidates.append(cand)
+    if scan_root is not None:
+        for cand in (scan_root, scan_root / "vPinball"):
+            if cand not in parent_candidates:
+                parent_candidates.append(cand)
+    if sys.platform == "win32":
+        if vpx_root.drive:
+            drv_root = Path(f"{vpx_root.drive}\\")
+            if drv_root not in parent_candidates:
+                parent_candidates.append(drv_root)
+        for win_parent in (Path("C:\\"), Path("C:\\vPinball")):
+            if win_parent not in parent_candidates:
+                parent_candidates.append(win_parent)
+
+    seen: set[str] = set()
+    for parent in parent_candidates:
+        try:
+            if not parent.is_dir():
+                continue
+        except OSError:
+            continue
+        dof_dir = _find_child_ci(parent, "DirectOutput", want_dir=True)
+        if dof_dir is None:
+            continue
+        key = str(dof_dir).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        if _looks_like_dof_root(dof_dir):
+            return dof_dir
+    return None
+
+
+def _dof_path_exists(
+    raw_value: str,
+    dof_root: Path,
+    global_config_dir: Path | None,
+    *,
+    want_dir: bool,
+) -> bool:
+    """Check whether a Windows/DOF path or pattern resolves on disk or relative to ``dof_root``."""
+
+    expanded = raw_value.strip()
+    if not expanded:
+        return False
+    if global_config_dir is not None:
+        expanded = re.sub(
+            r"\{GlobalConfigDir(?:ectory)?\}",
+            lambda _m: str(global_config_dir),
+            expanded,
+            flags=re.IGNORECASE,
+        )
+    expanded = re.sub(
+        r"\{(?:DllDir(?:ectory)?|AssemblyDir(?:ectory)?|InstallDir|BinDir)\}",
+        lambda _m: str(dof_root),
+        expanded,
+        flags=re.IGNORECASE,
+    )
+    if "{" in expanded and "}" in expanded:
+        return True  # Dynamic placeholder (e.g. {TableName}/{RomName}) — cannot verify statically.
+
+    direct = Path(expanded)
+    if (direct.is_dir() if want_dir else direct.is_file()):
+        return True
+    if global_config_dir is not None and not direct.is_absolute():
+        rel_gc = global_config_dir / expanded.replace("\\", os.sep)
+        if (rel_gc.is_dir() if want_dir else rel_gc.is_file()):
+            return True
+
+    # Support dry-runs on macOS/Linux against a Windows backup drive by remapping
+    # paths containing "DirectOutput\" under ``dof_root`` case-insensitively.
+    norm = expanded.replace("\\", "/")
+    m = re.search(r"(?:^|/)directoutput(?:/(.*))?$", norm, flags=re.IGNORECASE)
+    if m:
+        tail = (m.group(1) or "").strip("/")
+        cur = dof_root
+        if not tail:
+            return cur.is_dir() if want_dir else False
+        parts = [p for p in tail.split("/") if p and p != "."]
+        for idx, part in enumerate(parts):
+            is_last = idx == len(parts) - 1
+            child = _find_child_ci(cur, part, want_dir=(want_dir if is_last else True))
+            if child is None:
+                return False
+            cur = child
+        return cur.is_dir() if want_dir else cur.is_file()
+    return False
+
+
+def _infer_dof_display_root(
+    dof_root: Path,
+    cabinet_pattern: str | None,
+    doflinx_path: Path | None,
+) -> str:
+    """Return Windows cabinet path (e.g. ``C:\\DirectOutput``) when inspecting a backup on non-Windows."""
+
+    if sys.platform == "win32":
+        return str(dof_root)
+    samples: list[str] = []
+    if cabinet_pattern:
+        samples.append(cabinet_pattern)
+    if doflinx_path is not None and doflinx_path.is_file():
+        try:
+            for line in read_text(doflinx_path).splitlines():
+                stripped = line.strip()
+                if stripped and not stripped.startswith("#") and "=" in stripped:
+                    samples.append(stripped.split("=", 1)[1].strip())
+        except OSError:
+            pass
+    for sample in samples:
+        m = re.match(r"^([A-Za-z]:\\(?:[^\\]+\\)*DirectOutput)(?:\\|$)", sample, flags=re.IGNORECASE)
+        if m:
+            # Normalize drive letter uppercase for readability.
+            prefix = m.group(1)
+            return prefix[0].upper() + prefix[1:]
+    return str(dof_root)
+
+
+def inspect_dof_config(vpx_root: Path, scan_root: Path | None = None) -> DofCheckResult | None:
+    """Inspect a cabinet's ``DirectOutput`` folder for VPX 10.9 ``libdof`` compatibility issues."""
+
+    dof_root = _find_dof_root(vpx_root, scan_root=scan_root)
+    if dof_root is None:
+        return None
+
+    directoutputconfig_dir = _find_child_ci(dof_root, "directoutputconfig", want_dir=True)
+    legacy_config_dir = _find_child_ci(dof_root, "config", want_dir=True)
+    has_directoutputconfig = directoutputconfig_dir is not None
+
+    # Locate GlobalConfig_B2SServer.xml (case-insensitive) across expected and custom subfolders.
+    global_config_path: Path | None = None
+    search_dirs: list[Path] = []
+    for cand in (directoutputconfig_dir, legacy_config_dir, dof_root):
+        if cand is not None and cand not in search_dirs:
+            search_dirs.append(cand)
+    try:
+        for entry in sorted(dof_root.iterdir(), key=lambda p: p.name.casefold()):
+            if entry.is_dir() and entry not in search_dirs:
+                search_dirs.append(entry)
+    except OSError:
+        pass
+    for folder in search_dirs:
+        found_xml = _find_child_ci(folder, "GlobalConfig_B2SServer.xml", want_dir=False)
+        if found_xml is not None:
+            global_config_path = found_xml
+            break
+
+    # Choose the active config directory.
+    config_dir: Path | None = None
+    if directoutputconfig_dir is not None:
+        config_dir = directoutputconfig_dir
+    elif global_config_path is not None and global_config_path.parent != dof_root:
+        config_dir = global_config_path.parent
+    elif legacy_config_dir is not None:
+        config_dir = legacy_config_dir
+    else:
+        for folder in search_dirs:
+            if folder == dof_root:
+                continue
+            try:
+                if any(
+                    f.is_file()
+                    and f.suffix.casefold() == ".ini"
+                    and (
+                        f.name.casefold().startswith("directoutputconfig")
+                        or f.name.casefold().startswith("ledcontrol")
+                    )
+                    for f in folder.iterdir()
+                ):
+                    config_dir = folder
+                    break
+            except OSError:
+                continue
+
+    ini_dir = config_dir or dof_root
+    ini_file_count = 0
+    try:
+        ini_file_count = sum(
+            1
+            for f in ini_dir.iterdir()
+            if f.is_file()
+            and f.suffix.casefold() == ".ini"
+            and (
+                f.name.casefold().startswith("directoutputconfig")
+                or f.name.casefold().startswith("ledcontrol")
+            )
+        )
+    except OSError:
+        ini_file_count = 0
+
+    ini_files_path: str | None = None
+    cabinet_pattern: str | None = None
+    xml_parse_error: str | None = None
+    if global_config_path is not None:
+        try:
+            tree = ET.parse(global_config_path)
+            root = tree.getroot()
+            for child in root:
+                tag = child.tag.split("}", 1)[-1].casefold()
+                text = (child.text or "").strip()
+                if tag == "inifilespath":
+                    ini_files_path = text
+                elif tag == "cabinetconfigfilepattern":
+                    cabinet_pattern = text
+        except (ET.ParseError, OSError) as exc:
+            xml_parse_error = str(exc)
+
+    doflinx_path = _find_child_ci(dof_root, "DOFLinx.ini", want_dir=False)
+    display_root = _infer_dof_display_root(dof_root, cabinet_pattern, doflinx_path)
+    sep = "\\" if (sys.platform == "win32" or "\\" in display_root) else os.sep
+    display_config_dir = (
+        f"{display_root}{sep}{config_dir.name}" if config_dir is not None else f"{display_root}{sep}directoutputconfig"
+    )
+    display_target_dir = f"{display_root}{sep}directoutputconfig"
+
+    issues: list[str] = []
+    files_to_update: list[str] = []
+    junction_cmd: str | None = None
+    recommended_ini_path: str | None = None
+
+    if not has_directoutputconfig:
+        if config_dir is not None:
+            old_name = config_dir.name
+            junction_cmd = f'mklink /J "{display_target_dir}" "{display_config_dir}"'
+            # Identify every local file referencing the old folder name if the user renames it.
+            if global_config_path is not None:
+                xml_tags = ["<IniFilesPath>"]
+                if cabinet_pattern and re.search(
+                    rf"[\\/]{re.escape(old_name)}(?:[\\/]|$)", cabinet_pattern, flags=re.IGNORECASE
+                ):
+                    xml_tags.append("<CabinetConfigFilePattern>")
+                files_to_update.append(f"{global_config_path.name} ({' & '.join(xml_tags)})")
+            else:
+                files_to_update.append("GlobalConfig_B2SServer.xml (<IniFilesPath> & <CabinetConfigFilePattern>)")
+
+            # Check other GlobalConfig_*.xml files in config_dir.
+            try:
+                for other_xml in sorted(config_dir.iterdir(), key=lambda p: p.name.casefold()):
+                    if not other_xml.is_file() or other_xml == global_config_path:
+                        continue
+                    low_name = other_xml.name.casefold()
+                    if low_name.startswith("globalconfig_") and low_name.endswith(".xml"):
+                        try:
+                            body = read_text(other_xml)
+                        except OSError:
+                            continue
+                        if re.search(rf"[\\/]{re.escape(old_name)}(?:[\\/]|<)", body, flags=re.IGNORECASE):
+                            files_to_update.append(other_xml.name)
+            except OSError:
+                pass
+
+            # Check DOFLinx.ini for DIRECTOUTPUTCONFIG / DIRECTOUTPUTGLOBAL pointing at old folder.
+            if doflinx_path is not None:
+                doflinx_keys: list[str] = []
+                try:
+                    for raw_line in read_text(doflinx_path).splitlines():
+                        line = raw_line.strip()
+                        if not line or line.startswith("#") or "=" not in line:
+                            continue
+                        key, val = line.split("=", 1)
+                        if re.search(rf"[\\/]{re.escape(old_name)}(?:[\\/]|$)", val.strip(), flags=re.IGNORECASE):
+                            doflinx_keys.append(key.strip())
+                except OSError:
+                    pass
+                if doflinx_keys:
+                    files_to_update.append(f"DOFLinx.ini ({', '.join(doflinx_keys[:4])})")
+
+            # Check DirectOutputTesterSettings.xml if it references the old folder.
+            tester_xml = _find_child_ci(config_dir, "DirectOutputTesterSettings.xml", want_dir=False)
+            if tester_xml is not None:
+                try:
+                    body = read_text(tester_xml)
+                    if re.search(rf"[\\/]{re.escape(old_name)}(?:[\\/]|<)", body, flags=re.IGNORECASE):
+                        files_to_update.append(tester_xml.name)
+                except OSError:
+                    pass
+
+            issues.append(
+                f"Config folder is named '{old_name}' instead of 'directoutputconfig' "
+                f"(current VPX 10.9 builds look for '{display_target_dir}{sep}GlobalConfig_B2SServer.xml' "
+                "under DOF Folder / DOFPath; newer libdof PR #113 adds a 'Config' fallback)."
+            )
+        else:
+            issues.append(
+                f"No 'directoutputconfig' folder found under '{display_root}'."
+            )
+
+    if global_config_path is None:
+        issues.append(
+            f"GlobalConfig_B2SServer.xml was not found under '{display_root}' "
+            "(create or save it with GlobalConfigEditor.exe inside 'directoutputconfig')."
+        )
+    elif xml_parse_error is not None:
+        issues.append(
+            f"Could not parse {global_config_path.name} as XML ({xml_parse_error})."
+        )
+    else:
+        recommended_ini_path = display_config_dir
+        if not ini_files_path:
+            issues.append(
+                f"{global_config_path.name} has an empty/unset <IniFilesPath /> — set "
+                f"<IniFilesPath>{display_config_dir}</IniFilesPath> (via GlobalConfigEditor.exe -> Ini Files "
+                "or editing the XML) so VPX 10.9's DOF plugin reliably loads your directoutputconfig*.ini files."
+            )
+        elif not _dof_path_exists(ini_files_path, dof_root, global_config_path.parent, want_dir=True):
+            issues.append(
+                f"{global_config_path.name} <IniFilesPath> points to '{ini_files_path}', which was not found "
+                f"— update it to '{display_config_dir}'."
+            )
+
+        if cabinet_pattern and not _dof_path_exists(
+            cabinet_pattern, dof_root, global_config_path.parent, want_dir=False
+        ):
+            issues.append(
+                f"{global_config_path.name} <CabinetConfigFilePattern> points to '{cabinet_pattern}', "
+                "which was not found — update it to match your Cabinet.xml path."
+            )
+
+    return DofCheckResult(
+        dof_root=dof_root,
+        display_root=display_root,
+        config_dir=config_dir,
+        has_directoutputconfig=has_directoutputconfig,
+        global_config_path=global_config_path,
+        ini_files_path=ini_files_path,
+        cabinet_config_pattern=cabinet_pattern,
+        ini_file_count=ini_file_count,
+        issues=issues,
+        files_to_update=files_to_update,
+        junction_cmd=junction_cmd,
+        recommended_ini_path=recommended_ini_path,
+    )
+
+
+def format_dof_checklist_html(dof_check: DofCheckResult | None) -> str:
+    """Format the Post-Migration Checklist DOF step as HTML (shared by HTML report and Web UI)."""
+
+    esc = html.escape
+    if dof_check is None:
+        return (
+            "Keep DirectOutput (DOF), <code>Cabinet.xml</code>, and <code>directoutputconfig*.ini</code> "
+            "global (usually <code>C:\\DirectOutput</code>), set VPX 10.9's <strong>DOF Folder (DOFPath)</strong> "
+            "to that root, and ensure it has a <code>directoutputconfig</code> folder (or a junction to "
+            "<code>Config</code>) plus an explicit <code>&lt;IniFilesPath&gt;</code> in "
+            "<code>GlobalConfig_B2SServer.xml</code>."
+        )
+
+    if not dof_check.issues:
+        xml_name = dof_check.global_config_path.name if dof_check.global_config_path else "GlobalConfig_B2SServer.xml"
+        return (
+            f"Keep DirectOutput (DOF) global and set VPX 10.9's <strong>DOF Folder (DOFPath)</strong> to "
+            f"<code>{esc(dof_check.display_root)}</code>. "
+            f"<em>(Detected <code>directoutputconfig</code>, <code>{esc(xml_name)}</code>, and "
+            f"{dof_check.ini_file_count} DOF .ini file(s) &mdash; looks ready.)</em>"
+        )
+
+    bullets = "".join(f"<li>{esc(issue)}</li>" for issue in dof_check.issues)
+    fix_bits: list[str] = []
+    if dof_check.junction_cmd:
+        files_str = (
+            ", ".join(f"<code>{esc(f)}</code>" for f in dof_check.files_to_update)
+            if dof_check.files_to_update
+            else "<code>GlobalConfig_B2SServer.xml</code>"
+        )
+        old_name = dof_check.config_dir.name if dof_check.config_dir else "Config"
+        fix_bits.append(
+            f"<strong>Option A (non-breaking &mdash; keeps 10.8 &amp; DOFLinx working):</strong> "
+            f"create a Windows junction: <code>{esc(dof_check.junction_cmd)}</code>"
+        )
+        fix_bits.append(
+            f"<strong>Option B (if you rename <code>{esc(old_name)}</code> &rarr; "
+            f"<code>directoutputconfig</code>):</strong> update paths in {files_str} "
+            "(plus your DOF Config Tool download folder and any 10.8 B2S/DOF shortcuts)."
+        )
+    fix_html = "".join(f"<li>{bit}</li>" for bit in fix_bits)
+    return (
+        f"<strong>DirectOutput (DOF) pre-flight check</strong> "
+        f"<span class='badge b-shared'>DOF action needed</span> &mdash; set VPX 10.9's "
+        f"<strong>DOF Folder (DOFPath)</strong> to <code>{esc(dof_check.display_root)}</code> and fix:"
+        f"<ul style='margin:6px 0 4px 18px;padding:0'>{bullets}{fix_html}</ul>"
+    )
+
+
+def format_dof_checklist_cli(dof_check: DofCheckResult | None) -> str:
+    """Format the Post-Migration Checklist DOF step for CLI output."""
+
+    if dof_check is None:
+        return (
+            "DirectOutput (DOF), Cabinet.xml, and directoutputconfig*.ini stay global.\n"
+            "     Set VPX 10.9's DOF Folder (DOFPath) to your DirectOutput root (e.g.\n"
+            "     C:\\DirectOutput), ensure a 'directoutputconfig' folder (or junction to\n"
+            "     'Config') exists, and set <IniFilesPath> in GlobalConfig_B2SServer.xml."
+        )
+    if not dof_check.issues:
+        xml_name = dof_check.global_config_path.name if dof_check.global_config_path else "GlobalConfig_B2SServer.xml"
+        return (
+            f"DirectOutput (DOF) stays global — set VPX 10.9 DOF Folder (DOFPath) to\n"
+            f"     {dof_check.display_root} (detected directoutputconfig + {xml_name} +\n"
+            f"     {dof_check.ini_file_count} .ini file(s))."
+        )
+    lines = [
+        f"DirectOutput (DOF) stays global — set VPX 10.9 DOF Folder (DOFPath) to {dof_check.display_root}.",
+        "     [DOF ACTION NEEDED]",
+    ]
+    for issue in dof_check.issues:
+        lines.append(f"     - {issue}")
+    if dof_check.junction_cmd:
+        lines.append(f"     - Non-breaking fix (keeps 10.8 & DOFLinx working): {dof_check.junction_cmd}")
+        if dof_check.files_to_update:
+            old_name = dof_check.config_dir.name if dof_check.config_dir else "Config"
+            lines.append(
+                f"     - Or if renaming '{old_name}' -> 'directoutputconfig', update: "
+                + ", ".join(dof_check.files_to_update)
+            )
+    return "\n".join(lines)
+
+
 def load_vpinmame_rom_registry() -> dict[str, str]:
     """On Windows, inspect ``HKCU\\Software\\Freeware\\Visual PinMame\\<rom>`` for notable overrides."""
 
@@ -4222,6 +4698,7 @@ class Cabinet:
     dmddevice_settings: dict[str, str] = field(default_factory=dict)
     dmddevice_global: str | None = None
     screenres_summary: str | None = None
+    dof_check: DofCheckResult | None = None
     vpm_rom_registry: dict[str, str] = field(default_factory=dict)
     vpreg_storages: dict[str, tuple[str, dict[str, bytes]]] = field(default_factory=dict)
     pup_audio_cache: dict[str, set[str]] = field(default_factory=dict)
@@ -4280,6 +4757,14 @@ class Cabinet:
             dmddevice_settings={} if media_only else load_dmddevice_settings(layout.vpinmame),
             dmddevice_global=None if media_only else load_dmddevice_global_geometry(layout.vpinmame),
             screenres_summary=None if media_only else load_screenres_summary(layout.tables),
+            dof_check=(
+                None
+                if media_only
+                else inspect_dof_config(
+                    layout.vpx_root,
+                    scan_root=Path(args.scan_root) if getattr(args, "scan_root", None) else None,
+                )
+            ),
             vpm_rom_registry={} if media_only else load_vpinmame_rom_registry(),
             rom_overrides=(
                 dict(args._config_overrides.rom_overrides)
@@ -4871,6 +5356,7 @@ def write_html_report(
     *,
     dmd_global: str | None = None,
     screenres: str | None = None,
+    dof_check: DofCheckResult | None = None,
     migrated_stems: set[str] | None = None,
     partial_new_counts: dict[str, int] | None = None,
 ) -> None:
@@ -5089,7 +5575,7 @@ def write_html_report(
     checklist_items: list[tuple[str, str, str | None]] = [
         (
             "install-109",
-            f"Install VPX 10.9 x64 (BGFX) into <code>{esc(root_label)}</code> alongside your existing 10.8 install (optional: place an empty <code>VPinballX.ini</code> next to <code>VPinballX_BGFX64.exe</code> for portable local settings).",
+            f"Install VPX 10.9 x64 (BGFX) into <code>{esc(root_label)}</code> alongside your existing 10.8 install. VPX 10.9 automatically isolates its settings in <code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code> (separate from 10.8); to keep settings in a custom local folder instead, pass <code>-PrefPath \"&lt;folder&gt;\"</code> on the command line (do not drop an empty <code>VPinballX.ini</code> next to the exe, as 10.9 still creates <code>%APPDATA%\\VPinballX\\10.9</code> and treats an exe-local ini as the legacy 10.8 layout).",
             None,
         ),
         (
@@ -5104,7 +5590,7 @@ def write_html_report(
         ),
         (
             "dof-global",
-            "Keep DirectOutput (DOF), <code>cabinet.xml</code>, and <code>directoutputconfig*.ini</code> global (usually <code>C:\\DirectOutput\\config</code>) and point VPX 10.9's DOF plugin to it.",
+            format_dof_checklist_html(dof_check),
             None,
         ),
         (
@@ -5523,14 +6009,20 @@ def print_checklist(
     *,
     dmd_global: str | None = None,
     screenres: str | None = None,
+    dof_check: DofCheckResult | None = None,
 ) -> None:
     root = dest.parent
     dmd_line = f"\n     Legacy DmdDevice.ini [virtualdmd]: {dmd_global}" if dmd_global else ""
     sr_line = f"\n     Legacy ScreenRes.txt: {screenres}" if screenres else ""
+    dof_block = format_dof_checklist_cli(dof_check)
     print(
         f"""
 PinUP Popper checklist (this script does not edit PUPDatabase.db)
   1. Install the VPX 10.9 x64 build as {root} and leave {source_vpx} in place.
+     VPX 10.9 automatically isolates its settings in %AppData%\\VPinballX\\10.9\\
+     VPinballX.ini (separate from 10.8). To use a custom local settings folder
+     instead, pass -PrefPath "<folder>" on the command line (do not place an
+     empty VPinballX.ini next to the exe).
   2. Run VPinballX_BGFX64.exe once. Set the Tables folder to {dest} and lay out
      the playfield, backglass, and ScoreView (DMD) once globally via F12 /
      Display Settings (VPX 10.9 renders both PinMAME & FlexDMD via ScoreView
@@ -5543,7 +6035,7 @@ PinUP Popper checklist (this script does not edit PUPDatabase.db)
      both the 10.8 emulator id and the new 10.9 emulator id.
   5. Update PinUpMenu.exe for 10.9 raw keyboard input, or set RawKeyboard=0 in
      the 10.9 VPinballX.ini under %AppData%\\VPinballX\\10.9.
-  6. DirectOutput (DOF), cabinet.xml, and the DOF config files stay global.
+  6. {dof_block}
      Per-table PinMAME cfg files are copied; the binary VPinMAME cfg\\default.cfg
      is not. ROM nvram is copied, so ROM high scores and adjustments come along.
      Tables that call SaveValue or LoadValue get a per-table split of
@@ -6106,6 +6598,7 @@ def run(args: argparse.Namespace) -> int:
             dest_tables=cabinet.dest,
             dmd_global=cabinet.dmddevice_global,
             screenres=cabinet.screenres_summary,
+            dof_check=cabinet.dof_check,
             migrated_stems=already_migrated,
             partial_new_counts=partial_new_counts,
         )
@@ -6123,6 +6616,7 @@ def run(args: argparse.Namespace) -> int:
         cabinet.vpx_root,
         dmd_global=cabinet.dmddevice_global,
         screenres=cabinet.screenres_summary,
+        dof_check=cabinet.dof_check,
     )
     print_summary(plans, dry_run, report, size_estimate=size_estimate, html_report=html_report)
     if dry_run:
@@ -6907,6 +7401,64 @@ def run_self_test() -> int:
         assert load_dmddevice_global_geometry(rom_dir.parent) == "X=1920, Y=1080, Size=1280x320"
         (games / "ScreenRes.txt").write_text("3840\n2160\n1920\n1080\n2\n0\n0\n", encoding="utf-8")
         assert load_screenres_summary(games) == "Playfield 3840x2160, Backglass 1920x1080 at X=0, Y=0"
+
+        # DirectOutput (DOF) pre-flight check tests
+        assert "-PrefPath" in rendered_html and "%APPDATA%\\VPinballX\\10.9\\VPinballX.ini" in rendered_html
+        dof_root = cabinet_path / "DirectOutput"
+        dof_cfg = dof_root / "Config"
+        dof_cfg.mkdir(parents=True)
+        (dof_cfg / "Cabinet.xml").write_text("<Cabinet />", encoding="utf-8")
+        (dof_cfg / "directoutputconfig30.ini").write_text("[Config DOF]\n", encoding="utf-8")
+        (dof_cfg / "GlobalConfig_b2SServer.xml").write_text(
+            "<GlobalConfig><IniFilesPath />"
+            "<CabinetConfigFilePattern>C:\\DirectOutput\\Config\\Cabinet.xml</CabinetConfigFilePattern>"
+            "</GlobalConfig>",
+            encoding="utf-8",
+        )
+        (dof_root / "DOFLinx.ini").write_text(
+            "DIRECTOUTPUTCONFIG=c:\\DirectOutput\\config\\directoutputconfig30.ini\n"
+            "DIRECTOUTPUTGLOBAL=C:\\DirectOutput\\config\\GlobalConfig_b2SServer.xml\n",
+            encoding="utf-8",
+        )
+        dof_res = inspect_dof_config(games.parent, scan_root=cabinet_path)
+        assert dof_res is not None
+        assert not dof_res.has_directoutputconfig
+        assert len(dof_res.issues) == 2, dof_res.issues
+        assert any("named 'Config' instead of 'directoutputconfig'" in i for i in dof_res.issues)
+        assert any("empty/unset <IniFilesPath />" in i for i in dof_res.issues)
+        assert dof_res.junction_cmd and "mklink /J" in dof_res.junction_cmd
+        assert any("GlobalConfig_b2SServer.xml" in f for f in dof_res.files_to_update)
+        assert any("DOFLinx.ini" in f and "DIRECTOUTPUTCONFIG" in f for f in dof_res.files_to_update)
+        dof_html = format_dof_checklist_html(dof_res)
+        assert "DOF action needed" in dof_html and "mklink /J" in dof_html and "DOFLinx.ini" in dof_html
+        dof_cli = format_dof_checklist_cli(dof_res)
+        assert "[DOF ACTION NEEDED]" in dof_cli and "DOFLinx.ini" in dof_cli
+
+        # Rename Config -> directoutputconfig without updating CabinetConfigFilePattern
+        dof_direct = dof_root / "directoutputconfig"
+        dof_cfg.rename(dof_direct)
+        (dof_direct / "GlobalConfig_b2SServer.xml").write_text(
+            "<GlobalConfig>"
+            "<IniFilesPath>C:\\DirectOutput\\directoutputconfig</IniFilesPath>"
+            "<CabinetConfigFilePattern>C:\\DirectOutput\\Config\\Cabinet.xml</CabinetConfigFilePattern>"
+            "</GlobalConfig>",
+            encoding="utf-8",
+        )
+        dof_broken = inspect_dof_config(games.parent, scan_root=cabinet_path)
+        assert dof_broken is not None and dof_broken.has_directoutputconfig
+        assert len(dof_broken.issues) == 1 and "CabinetConfigFilePattern" in dof_broken.issues[0]
+
+        # Fully valid directoutputconfig setup -> zero issues
+        (dof_direct / "GlobalConfig_b2SServer.xml").write_text(
+            "<GlobalConfig>"
+            "<IniFilesPath>C:\\DirectOutput\\directoutputconfig</IniFilesPath>"
+            "<CabinetConfigFilePattern>C:\\DirectOutput\\directoutputconfig\\Cabinet.xml</CabinetConfigFilePattern>"
+            "</GlobalConfig>",
+            encoding="utf-8",
+        )
+        dof_clean = inspect_dof_config(games.parent, scan_root=cabinet_path)
+        assert dof_clean is not None and dof_clean.has_directoutputconfig and not dof_clean.issues
+        assert "looks ready" in format_dof_checklist_html(dof_clean)
     print("self-test passed")
     return 0
 

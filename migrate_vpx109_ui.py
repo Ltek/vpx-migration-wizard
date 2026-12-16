@@ -446,6 +446,7 @@ def _build_checklist(
     *,
     dmd_global: str | None = None,
     screenres: str | None = None,
+    dof_check: core.DofCheckResult | None = None,
 ) -> list[dict[str, Any]]:
     dest_label = str(dest_tables) if dest_tables else core.DEFAULT_DEST_TABLES
     root_label = str(dest_tables.parent) if dest_tables else r"C:\VisualPinball109"
@@ -474,8 +475,12 @@ def _build_checklist(
             "id": "install-109",
             "html": (
                 f"Install VPX 10.9 x64 (BGFX) into <code>{esc(root_label)}</code> alongside your existing "
-                "10.8 install (optional: place an empty <code>VPinballX.ini</code> next to "
-                "<code>VPinballX_BGFX64.exe</code> for portable local settings)."
+                "10.8 install. VPX 10.9 automatically isolates its settings in "
+                "<code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code> (separate from 10.8); to keep "
+                "settings in a custom local folder instead, pass <code>-PrefPath \"&lt;folder&gt;\"</code> "
+                "on the command line (do not drop an empty <code>VPinballX.ini</code> next to the exe, as "
+                "10.9 still creates <code>%APPDATA%\\VPinballX\\10.9</code> and treats an exe-local ini "
+                "as the legacy 10.8 layout)."
             ),
             "jump": None,
         },
@@ -503,10 +508,7 @@ def _build_checklist(
         },
         {
             "id": "dof-global",
-            "html": (
-                "Keep DirectOutput (DOF), <code>cabinet.xml</code>, and <code>directoutputconfig*.ini</code> "
-                "global (usually <code>C:\\DirectOutput\\config</code>) and point VPX 10.9's DOF plugin to it."
-            ),
+            "html": core.format_dof_checklist_html(dof_check),
             "jump": None,
         },
         {
@@ -632,6 +634,7 @@ class MigratorAppState:
         self.last_dest: Path | None = None
         self.last_dmd_global: str | None = None
         self.last_screenres: str | None = None
+        self.last_dof_check: core.DofCheckResult | None = None
         self.last_media_only: bool = False
         self.last_downgraded: bool = False
         self.last_skipped_ignore: int = 0
@@ -681,6 +684,7 @@ class MigratorAppState:
         args.dest_tables = dest_val
         rep_val = (paths.get("report") or "").strip()
         args.report = rep_val or None
+        args.scan_root = self.scan_root or None
 
         mode = str(options.get("mode", "copy")).strip().casefold()
         args.move = mode == "move"
@@ -888,6 +892,7 @@ class MigratorAppState:
                     self.last_dest,
                     dmd_global=self.last_dmd_global,
                     screenres=self.last_screenres,
+                    dof_check=self.last_dof_check,
                 )
             return payload
 
@@ -1098,6 +1103,7 @@ class MigratorAppState:
                 self.last_dest = cabinet.dest
                 self.last_dmd_global = cabinet.dmddevice_global
                 self.last_screenres = cabinet.screenres_summary
+                self.last_dof_check = cabinet.dof_check
                 self.last_media_only = media_only
                 self.last_downgraded = downgraded
                 self.last_skipped_ignore = skipped_ignore
@@ -1167,6 +1173,7 @@ class MigratorAppState:
                     dest_tables=self.last_dest,
                     dmd_global=self.last_dmd_global,
                     screenres=self.last_screenres,
+                    dof_check=self.last_dof_check,
                     migrated_stems=self.migrated_stems,
                     partial_new_counts=self.partial_new_counts,
                 )
@@ -1379,6 +1386,7 @@ class MigratorAppState:
                     dest_tables=self.last_dest,
                     dmd_global=self.last_dmd_global,
                     screenres=self.last_screenres,
+                    dof_check=self.last_dof_check,
                     migrated_stems=self.migrated_stems,
                     partial_new_counts=self.partial_new_counts,
                 )
