@@ -6918,6 +6918,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.self_test:
         return run_self_test()
     if args.web or args.lan:
+        script_dir = str(Path(__file__).resolve().parent)
+        if script_dir not in sys.path:
+            sys.path.insert(0, script_dir)
         import migrate_vpx109_ui
 
         return migrate_vpx109_ui.serve_web_ui(

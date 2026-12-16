@@ -2,8 +2,11 @@
 setlocal
 
 set "SCRIPT=%~dp0migrate_vpx109.py"
+set "BUNDLED_PY=%~dp0python\python.exe"
 set "PY_CMD="
 set "PYTHONUTF8=1"
+
+if exist "%BUNDLED_PY%" goto :run_bundled
 
 where py >nul 2>nul
 if not errorlevel 1 (
@@ -34,11 +37,23 @@ if not errorlevel 1 (
 
 echo.
 echo Python 3.9 or newer was not found on your PATH.
-echo Download Python from https://www.python.org/downloads/ and check
+echo Download the Windows portable ZIP from GitHub Releases (includes Python),
+echo or install Python from https://www.python.org/downloads/ and check
 echo "Add python.exe to PATH" during installation, then run this file again.
 echo.
 pause
 exit /b 1
+
+:run_bundled
+if "%~1"=="" pushd "%~dp0"
+"%BUNDLED_PY%" "%SCRIPT%" %*
+set "EXIT_CODE=%errorlevel%"
+if "%~1"=="" (
+    popd
+    echo.
+    pause
+)
+exit /b %EXIT_CODE%
 
 :run
 if "%~1"=="" pushd "%~dp0"

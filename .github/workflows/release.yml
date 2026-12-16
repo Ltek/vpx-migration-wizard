@@ -1,0 +1,140 @@
+name: Build Windows Portable Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag to attach the Windows portable ZIP to (defaults to latest tag)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-portable:
+    runs-on: windows-latest
+    env:
+      PYTHON_EMBED_VERSION: "3.12.10"
+      PYTHON_EMBED_URL: "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve release tag
+        id: tag
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.release_tag }}"
+          if (-not $tag -and "${{ github.ref_type }}" -eq "tag") {
+            $tag = "${{ github.ref_name }}"
+          }
+          if (-not $tag) {
+            $tag = (git describe --tags --abbrev=0 2>$null)
+          }
+          if (-not $tag) {
+            $tag = "dev"
+          }
+          Write-Host "Using release tag: $tag"
+          "value=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Download official Python embeddable runtime
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path build | Out-Null
+          Invoke-WebRequest -Uri $env:PYTHON_EMBED_URL -OutFile "build\python-embed.zip"
+
+      - name: Assemble Windows portable and scripts-only bundles
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.tag.outputs.value }}"
+          $portableName = "vpx109-migrator-$tag-win64-portable"
+          $portableDir = "build\$portableName"
+          $scriptsName = "vpx109-migrator-$tag"
+          $scriptsDir = "build\$scriptsName"
+
+          $files = @(
+            "migrate_vpx109.py",
+            "migrate_vpx109_ui.py",
+            "run_migrator_ui.bat",
+            "run_migrator.bat",
+            "README.md",
+            "LICENSE"
+          )
+
+          New-Item -ItemType Directory -Force -Path "$portableDir\python" | Out-Null
+          New-Item -ItemType Directory -Force -Path $scriptsDir | Out-Null
+
+          foreach ($f in $files) {
+            Copy-Item $f -Destination $portableDir
+            Copy-Item $f -Destination $scriptsDir
+          }
+
+          Expand-Archive -Path "build\python-embed.zip" -DestinationPath "$portableDir\python" -Force
+
+          # Allow the embedded Python runtime to import sibling modules in the parent folder
+          $pth = Get-ChildItem "$portableDir\python\python*._pth" | Select-Object -First 1
+          if ($pth) {
+            Add-Content -Path $pth.FullName -Value ".."
+          }
+
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path $portableDir -DestinationPath "dist\$portableName.zip" -Force
+          Compress-Archive -Path $scriptsDir -DestinationPath "dist\$scriptsName.zip" -Force
+
+          "portable_dir=$portableDir" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "portable_zip=dist\$portableName.zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "scripts_zip=dist\$scriptsName.zip" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+        id: bundle
+
+      - name: Verify bundled Windows portable package
+        shell: pwsh
+        run: |
+          $dir = "${{ steps.bundle.outputs.portable_dir }}"
+          $py = "$dir\python\python.exe"
+
+          Write-Host "Testing embedded Python directly..."
+          & $py "$dir\migrate_vpx109.py" --version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $py "$dir\migrate_vpx109.py" --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          & $py "$dir\migrate_vpx109_ui.py" --self-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Write-Host "Testing .bat launchers..."
+          cmd /c "`"$dir\run_migrator.bat`" --version"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          cmd /c "`"$dir\run_migrator_ui.bat`" --version"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vpx109-migrator-${{ steps.tag.outputs.value }}-windows
+          path: dist/*.zip
+
+      - name: Attach ZIPs to GitHub Release
+        if: steps.tag.outputs.value != 'dev'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ steps.tag.outputs.value }}"
+          $portableZip = "${{ steps.bundle.outputs.portable_zip }}"
+          $scriptsZip = "${{ steps.bundle.outputs.scripts_zip }}"
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $portableZip $scriptsZip --clobber
+          } else {
+            gh release create $tag $portableZip $scriptsZip --title "VPX 10.9 Cabinet Migrator $tag" --generate-notes
+          }

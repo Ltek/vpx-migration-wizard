@@ -139,7 +139,12 @@ C:\VisualPinball109\
 
 ### Option 1: Local / Remote LAN Web UI (Recommended — Easiest)
 
-On Windows, double-click **`run_migrator_ui.bat`**, or launch from a terminal on Windows/macOS/Linux:
+**Windows (No Python installation required):**
+1. Download **`vpx109-migrator-*-win64-portable.zip`** from the [Releases page](https://github.com/sharkusk/vpx109-migrator/releases/latest) (bundles the official Python.org Windows embeddable runtime).
+2. Extract it anywhere and double-click **`run_migrator_ui.bat`**.
+
+**macOS / Linux / Python 3.9+ already installed:**
+Download the scripts ZIP (or clone this repo) and launch from a terminal:
 
 ```bash
 # Local-only (default: binds to 127.0.0.1)
