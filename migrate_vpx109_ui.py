@@ -503,12 +503,14 @@ def _build_checklist(
             "html": (
                 "<strong>Set ScoreView (DMD) once globally:</strong> VPX 10.9 renders PinMAME, FlexDMD, "
                 "and 3-screen B2S DMDs through its built-in <strong>ScoreView</strong> window (not Freezy's "
-                "<code>DmdDevice.ini</code>). Press <strong>F12</strong> on any table, set ScoreView's "
-                "display, position, 4:1 size (removes top/bottom black bars), and DMD brightness/style, "
-                "and set <strong>Renderer priority</strong> so <strong>B2S Backglass &amp; FullDMD</strong> "
-                "is above <strong>Nixie / ScoreView</strong> (e.g. <code>PUP=30</code>, <code>B2S=20</code>, "
-                "<code>Nixie=10</code> &mdash; B2S automatically falls back to the base DMD on 2-screen tables). "
-                f"<strong>Save globally</strong> to <code>VPinballX.ini</code>.{dmd_note}"
+                "<code>DmdDevice.ini</code>). Launch a B2S table, press <strong>F12</strong> (opening F12 "
+                "while a B2S table is running makes <strong>B2S Backglass &amp; FullDMD</strong> appear in "
+                "the priority list), set ScoreView's display, position, 4:1 size (removes top/bottom black "
+                "bars), and DMD brightness/style, and set <strong>Renderer priority</strong> so "
+                "<strong>B2S Backglass &amp; FullDMD</strong> is above <strong>Nixie / ScoreView</strong> "
+                "(e.g. <code>PUP=30</code>, <code>B2S=20</code>, <code>Nixie=10</code> &mdash; B2S automatically "
+                "falls back to the base DMD on 2-screen tables). <strong>Save globally</strong> to "
+                f"<code>VPinballX.ini</code>.{dmd_note}"
             ),
             "jump": None,
         },
