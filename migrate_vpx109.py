@@ -4980,6 +4980,7 @@ def load_config_ini(path: Path) -> ConfigOverrides:
             elif k in {
                 "recursive",
                 "include_tests",
+                "include_ignored",
                 "copy_media",
                 "skip_menu_media",
                 "empty_vpreg",
@@ -4989,7 +4990,7 @@ def load_config_ini(path: Path) -> ConfigOverrides:
                 "generate_nix",
                 "html_report",
             }:
-                cfg.options[k] = _parse_bool(cleaned, False)
+                cfg.options["include_tests" if k == "include_ignored" else k] = _parse_bool(cleaned, False)
             elif k == "parked_b2s":
                 cfg.options["parked_b2s"] = cleaned
             elif k == "dmd_origin":
@@ -5122,6 +5123,109 @@ def dmd_directories(tables_dir: Path, cache: DirCache) -> dict[str, Path]:
         if name.endswith("dmd"):
             found[name] = path
     return found
+
+
+# Folders that belong to the VPX/VPinMAME install itself and must never be treated as a
+# table's resource folder (case-folded).
+RESERVED_TABLE_SUBDIRS = frozenset(
+    {
+        "music", "user", "scripts", "pov", "vpinmame", "pinmame", "roms", "nvram", "cfg",
+        "altsound", "altcolor", "samples", "pupvideos", "medias", "tables", "cache",
+        "backup", "backups", "docs", "plugins", "assets", "serum", "vni", "b2sserver",
+        "directoutput", "pinupsystem", "__macosx", "$recycle.bin", "system volume information",
+    }
+)
+
+
+def _dir_has_vpx(path: Path) -> bool:
+    """True when ``path`` directly contains a ``.vpx`` (i.e. it is a table folder, not a sidecar)."""
+
+    try:
+        with os.scandir(path) as entries:
+            return any(
+                entry.is_file(follow_symlinks=False) and entry.name.casefold().endswith(".vpx")
+                for entry in entries
+            )
+    except OSError:
+        return False
+
+
+def _sidecar_scan_dirs(vpx_parents: Sequence[Path]) -> list[Path]:
+    dirs: list[Path] = []
+    seen: set[str] = set()
+    for directory in vpx_parents:
+        key = source_key(directory)
+        if key in seen or not directory.is_dir():
+            continue
+        seen.add(key)
+        dirs.append(directory)
+    return dirs
+
+
+def find_sibling_sidecars(
+    plan: "TablePlan", cabinet: "Cabinet", info: "ScriptInfo"
+) -> dict[str, Path]:
+    """Resource folders sitting flat next to a ``.vpx`` that belong to this table.
+
+    A folder is claimed when it is named after the table (``<stem>``, ``<stem>.UltraDMD``,
+    ``<stem>.Flex``, ``<stem>_*``) or when its name appears as a quoted path in the script
+    (e.g. ``"TheATeam"``, ``".\\\\TheATeam.UltraDMD"``). Table folders, install folders and the
+    generic ``UltraDMD``/``FlexDMD`` folders are never claimed.
+    """
+
+    stem_cf = plan.stem.casefold()
+    quoted: set[str] = set()
+    for literal in info.quoted:
+        last = literal.replace("\\", "/").rstrip("/").split("/")[-1].strip().casefold()
+        if last:
+            quoted.add(last)
+    found: dict[str, Path] = {}
+    for directory in _sidecar_scan_dirs([plan.vpx.parent, cabinet.tables]):
+        for name, path in cabinet.cache.list(directory).items():
+            if not path.is_dir() or name in GENERIC_DMD_NAMES or name in RESERVED_TABLE_SUBDIRS:
+                continue
+            by_stem = name == stem_cf or (
+                name.startswith(stem_cf) and name[len(stem_cf) : len(stem_cf) + 1] in {".", "_"}
+            )
+            if not (by_stem or name in quoted):
+                continue
+            if _dir_has_vpx(path):
+                continue
+            found[source_key(path)] = path
+    return found
+
+
+def find_orphan_sidecar_dirs(plans: Sequence["TablePlan"], cabinet: "Cabinet") -> list[str]:
+    """Folders next to the scanned ``.vpx`` files that no table claimed (for review)."""
+
+    claimed = {
+        source_key(tr.source)
+        for plan in plans
+        for tr in plan.transfers
+        if tr.kind in {"dmd", "sidecar"} and tr.source is not None
+    }
+    parents = [plan.vpx.parent for plan in plans] + [cabinet.tables]
+    orphans: dict[str, str] = {}
+    for directory in _sidecar_scan_dirs(parents):
+        for name, path in cabinet.cache.list(directory).items():
+            if not path.is_dir() or name in GENERIC_DMD_NAMES or name in RESERVED_TABLE_SUBDIRS:
+                continue
+            if source_key(path) in claimed or _dir_has_vpx(path):
+                continue
+            orphans[source_key(path)] = path.name
+    return sorted(orphans.values(), key=str.casefold)
+
+
+def format_orphan_sidecars_html(orphans: Sequence[str], limit: int = 60) -> str | None:
+    if not orphans:
+        return None
+    shown = ", ".join(f"<code>{html.escape(n)}</code>" for n in orphans[:limit])
+    more = f" and {len(orphans) - limit} more" if len(orphans) > limit else ""
+    return (
+        f"<strong>Review {len(orphans)} unclaimed folder(s) next to your 10.8 <code>.vpx</code> files:</strong> "
+        "no table's name or script referenced these (UltraDMD/FlexDMD/resource folders?), so they were "
+        f"not migrated. Copy any you need into the matching table folder by hand: {shown}{more}."
+    )
 
 
 def lookup_named_dir(index: dict[str, Path], *names: str) -> Path | None:
@@ -6764,6 +6868,11 @@ def _plan_dmd(plan: TablePlan, cabinet: "Cabinet", info: ScriptInfo, script_text
             wanted[source_key(path)] = path
     for path in wanted.values():
         _add(plan, "COPY", path, plan.dest_dir / path.name, "dmd")
+    for key, path in find_sibling_sidecars(plan, cabinet, info).items():
+        if key in wanted:
+            continue
+        kind = "dmd" if path.name.casefold().endswith(("dmd", ".flex")) else "sidecar"
+        _add(plan, "COPY", path, plan.dest_dir / path.name, kind, "folder next to .vpx")
 
 
 def _plan_user_files(plan: TablePlan, cabinet: "Cabinet", info: ScriptInfo) -> None:
@@ -7951,6 +8060,7 @@ def write_html_report(
     vpx109_ini_check: Vpx109IniCheckResult | None = None,
     migrated_stems: set[str] | None = None,
     partial_new_counts: dict[str, int] | None = None,
+    orphans: Sequence[str] | None = None,
 ) -> None:
     """Write a self-contained, offline HTML report with Action vs Info separation and checklist."""
 
@@ -8228,6 +8338,9 @@ def write_html_report(
         ),
     ])
     nix_tables = sum(1 for p in plans if any(t.kind == "nix" for t in p.transfers))
+    orphan_html = format_orphan_sidecars_html(orphans or [])
+    if orphan_html:
+        checklist_items.append(("orphan-sidecars", orphan_html, None))
     if nix_tables:
         checklist_items.append(
             (
@@ -8705,7 +8818,7 @@ PinUP Popper checklist (this script does not edit PUPDatabase.db)
      shared registry otherwise. Pass --empty-vpreg for an empty registry.
   7. Launch each table from 10.9 by itself before adding it to Popper.
   8. Tables named in the Popper emulator IgnoreFileScan list are skipped
-     unless you pass --include-tests. With no database, nothing is skipped.{ini_block}
+     unless you pass --include-ignored. With no database, nothing is skipped.{ini_block}
 """
     )
 
@@ -8839,7 +8952,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--execute", action="store_true", help="Apply the copy/move/hardlink plan")
     parser.add_argument("--only", action="append", default=[], help="Exact table name to apply. Repeatable. The share scan still covers every table")
     parser.add_argument("--recursive", action="store_true", help="Also scan subfolders under --source-tables for .vpx files")
-    parser.add_argument("--include-tests", action="store_true", help="Also migrate tables named in the Popper IgnoreFileScan list")
+    parser.add_argument(
+        "--include-ignored",
+        "--include-tests",
+        dest="include_tests",
+        action="store_true",
+        help="Also migrate tables named in Popper's IgnoreFileScan list (--include-tests is the old name)",
+    )
     parser.add_argument("--no-media", action="store_true", help="Skip copying Popper media into each table's medias/ folder (useful when Popper keeps reading POPMedia)")
     parser.add_argument("--media-only", action="store_true", help="Sync only Popper media into already-migrated folders under --dest-tables (fast; works even after --move)")
     parser.add_argument("--skip-menu-media", action="store_true", help="Skip Popper's Menu media folder instead of copying per-table Menu videos")
@@ -9319,6 +9438,7 @@ def run(args: argparse.Namespace) -> int:
                     display_ids_by_origin=cabinet.vpx109_display_ids,
                 )
     report = layout_for(args).report
+    orphans = find_orphan_sidecar_dirs(plans, cabinet)
     reported = [plan for plan in plans if plan.selected] if args.only else list(plans)
     archived_csv = archive_existing_report(report)
     if archived_csv is not None:
@@ -9342,16 +9462,13 @@ def run(args: argparse.Namespace) -> int:
             vpx109_ini_check=cabinet.vpx109_ini_check,
             migrated_stems=already_migrated,
             partial_new_counts=partial_new_counts,
+            orphans=orphans,
         )
-    claimed = {
-        source_key(transfer.source)
-        for plan in plans
-        for transfer in plan.transfers
-        if transfer.kind == "dmd" and transfer.source is not None
-    }
-    orphans = [path.name for path in cabinet.dmd_dirs.values() if source_key(path) not in claimed]
     if orphans:
-        print("DMD folders no table script referenced: " + ", ".join(sorted(orphans)))
+        print(
+            f"Folders next to your .vpx files that no table claimed ({len(orphans)}); "
+            "review and copy by hand if needed: " + ", ".join(orphans)
+        )
     print_checklist(
         cabinet.dest,
         cabinet.vpx_root,
@@ -10794,6 +10911,42 @@ def run_self_test() -> int:
         assert im_disp_tr is not None and im_disp_tr.dest == pup_dest_dir / "pupvideos" / "im_lotb" / "displays.pup"
         assert execute_transfer(im_disp_tr, dry_run=False) == "created"
         assert json.loads(im_disp_tr.dest.read_text(encoding="utf-8"))["Displays"][0]["W"] == 1776
+
+        # Sibling sidecar folders next to the .vpx (UltraDMD/Flex/named/quoted) move with their table
+        sc_tables = cabinet_path / "sidecar_tables"
+        for folder in ("Taxi (Williams 1988).UltraDMD", "Taxi (Williams 1988).Flex", "TheATeam", "Stray Folder", "Music"):
+            (sc_tables / folder).mkdir(parents=True)
+            (sc_tables / folder / "asset.png").write_bytes(b"png")
+        (sc_tables / "Taxi (Williams 1988).vpx").write_bytes(b"vpx")
+        sc_cab = Cabinet(
+            vpx_root=cabinet_path, vpinmame=cabinet_path, tables=sc_tables, music=cabinet_path,
+            pov_dir=cabinet_path, scripts_dir=cabinet_path, user_dir=cabinet_path,
+            media_root=cabinet_path, pup_root=cabinet_path, dest=cabinet_path / "sc_dest",
+            vpxtool=None, cache=DirCache(), aliases={}, zips={}, nvram={}, cfg={}, altsound={},
+            altcolor={}, pupvideos={}, povs={}, scripts={}, user_files={}, dmd_dirs={}, media={},
+            media_labels={}, music_by_name={}, empty_vpreg=False, parked_b2s=("off", ()),
+            split_parents=False,
+        )
+        sc_plan = TablePlan(
+            stem="Taxi (Williams 1988)", vpx=sc_tables / "Taxi (Williams 1988).vpx",
+            dest_dir=cabinet_path / "sc_dest" / "Taxi (Williams 1988)",
+        )
+        sc_info = ScriptInfo(quoted=[".\\\\TheATeam", "asset.png"])
+        _plan_dmd(sc_plan, sc_cab, sc_info, "")
+        sc_names = {tr.dest.name for tr in sc_plan.transfers if tr.kind in {"dmd", "sidecar"}}
+        assert sc_names == {"Taxi (Williams 1988).UltraDMD", "Taxi (Williams 1988).Flex", "TheATeam"}, sc_names
+        sc_orphans = find_orphan_sidecar_dirs([sc_plan], sc_cab)
+        assert sc_orphans == ["Stray Folder"], sc_orphans
+        assert "Stray Folder" in (format_orphan_sidecars_html(sc_orphans) or "")
+        apply_share_policy([sc_plan], True)
+        assert all(
+            tr.action == "MOVE" for tr in sc_plan.transfers if tr.kind in {"dmd", "sidecar"}
+        ), [(tr.dest.name, tr.action) for tr in sc_plan.transfers]
+        cfg_ini = cabinet_path / "include_ignored.ini"
+        cfg_ini.write_text("[options]\ninclude_ignored = true\n", encoding="utf-8")
+        assert load_config_ini(cfg_ini).options.get("include_tests") is True
+        assert build_parser().parse_args(["--include-ignored"]).include_tests is True
+        assert build_parser().parse_args(["--include-tests"]).include_tests is True
 
         # Empty and placeholder-only PUPVideos folders: skip on fresh runs, remove on subsequent runs
         pup_src = cabinet_path / "pup_test_src"

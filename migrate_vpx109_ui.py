@@ -459,6 +459,7 @@ def _build_checklist(
     dmd_global: str | None = None,
     screenres: str | None = None,
     dof_check: core.DofCheckResult | None = None,
+    orphans: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     dest_label = str(dest_tables) if dest_tables else core.DEFAULT_DEST_TABLES
     root_label = str(dest_tables.parent) if dest_tables else r"C:\VisualPinball109"
@@ -548,6 +549,9 @@ def _build_checklist(
         },
     ]
     nix_tables = sum(1 for p in plans if any(t.kind == "nix" for t in p.transfers))
+    orphan_html = core.format_orphan_sidecars_html(orphans or [])
+    if orphan_html:
+        items.append({"id": "orphan-sidecars", "html": orphan_html, "jump": None})
     if nix_tables:
         items.append(
             {
@@ -944,6 +948,7 @@ class MigratorAppState:
                     dmd_global=self.last_dmd_global,
                     screenres=self.last_screenres,
                     dof_check=self.last_dof_check,
+                    orphans=self.last_orphans,
                 )
             return payload
 
@@ -1124,15 +1129,7 @@ class MigratorAppState:
                     self.job["status"] = "cancelled"
                     self.job["message"] = "Scan cancelled."
                 return
-            claimed = {
-                core.source_key(tr.source)
-                for p in plans
-                for tr in p.transfers
-                if tr.kind == "dmd" and tr.source is not None
-            }
-            orphans = sorted(
-                path.name for path in cabinet.dmd_dirs.values() if core.source_key(path) not in claimed
-            )
+            orphans = core.find_orphan_sidecar_dirs(plans, cabinet)
 
             # Detect tables already present in the destination VPX 10.9 Tables folder
             existing_migrated, partial_new_counts = core.detect_existing_migrations(
@@ -1231,6 +1228,7 @@ class MigratorAppState:
                     vpx109_ini_check=self.last_vpx109_ini_check,
                     migrated_stems=self.migrated_stems,
                     partial_new_counts=self.partial_new_counts,
+                    orphans=self.last_orphans,
                 )
                 out["html_path"] = str(report_html.resolve())
                 self.allowed_open_paths.add(str(report_html.resolve()))
@@ -1519,6 +1517,7 @@ class MigratorAppState:
                     vpx109_ini_check=self.last_vpx109_ini_check,
                     migrated_stems=self.migrated_stems,
                     partial_new_counts=self.partial_new_counts,
+                    orphans=self.last_orphans,
                 )
                 report_paths["html_path"] = str(report_html.resolve())
 
