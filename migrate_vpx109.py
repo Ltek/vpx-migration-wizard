@@ -2234,7 +2234,7 @@ class DmdDeviceOverride:
 
 @dataclass(frozen=True)
 class DisplayMonitor:
-    """Physical screen rectangle detected from Windows ``EnumDisplayMonitors``."""
+    """Physical screen rectangle detected from Windows ``EnumDisplayMonitors`` or ``PinUpPlayer.ini``."""
 
     name: str
     left: int
@@ -2242,6 +2242,7 @@ class DisplayMonitor:
     width: int
     height: int
     is_primary: bool = False
+    role: str = ""  # Playfield, Backglass, FullDMD, DMD, Topper, or ""
 
 
 @dataclass(frozen=True)
@@ -2350,6 +2351,194 @@ def detect_windows_monitors() -> list[DisplayMonitor]:
         return monitors
     except Exception:
         return []
+
+
+def _rect_contains_rect(outer: DisplayMonitor, inner_l: int, inner_t: int, inner_w: int, inner_h: int) -> bool:
+    return (
+        outer.left <= inner_l
+        and outer.top <= inner_t
+        and (inner_l + inner_w) <= (outer.left + outer.width)
+        and (inner_t + inner_h) <= (outer.top + outer.height)
+    )
+
+
+def _find_pinup_player_ini(
+    *,
+    pup_root: Path | None = None,
+    media_root: Path | None = None,
+    vpx_root: Path | None = None,
+    scan_root: Path | None = None,
+) -> Path | None:
+    """Locate ``PinUPSystem/PinUpPlayer.ini`` (ignoring ``PuPDefaultDisplays`` templates)."""
+
+    candidate_dirs: list[Path] = []
+    if pup_root is not None:
+        candidate_dirs.extend([pup_root.parent, pup_root])
+    if media_root is not None:
+        candidate_dirs.extend([media_root.parent.parent, media_root.parent])
+    if scan_root is not None:
+        candidate_dirs.extend([scan_root / "PinUPSystem", scan_root / "vPinball" / "PinUPSystem", scan_root])
+    if vpx_root is not None:
+        candidate_dirs.extend(
+            [vpx_root.parent / "PinUPSystem", vpx_root.parent.parent / "PinUPSystem"]
+        )
+    if sys.platform == "win32":
+        candidate_dirs.extend([Path(r"C:\PinUPSystem"), Path(r"C:\vPinball\PinUPSystem")])
+
+    seen: set[str] = set()
+    for folder in candidate_dirs:
+        key = str(folder).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if not folder.is_dir():
+                continue
+        except OSError:
+            continue
+        found = _find_child_ci(folder, "PinUpPlayer.ini", want_dir=False)
+        if found is not None and found.parent.name.casefold() != "pupdefaultdisplays":
+            return found
+    return None
+
+
+def load_pinup_monitors(
+    *,
+    pup_root: Path | None = None,
+    media_root: Path | None = None,
+    vpx_root: Path | None = None,
+    scan_root: Path | None = None,
+    ini_path: Path | None = None,
+) -> tuple[list[DisplayMonitor], tuple[int, int, int, int] | None]:
+    """Read physical monitor rects and DMD screen rect from ``PinUPSystem/PinUpPlayer.ini``.
+
+    Returns ``(monitors, dmd_rect)`` where ``dmd_rect`` is ``(left, top, width, height)``
+    from ``[INFO1]`` (DMD) or ``[INFO5]`` (FullDMD), used to identify which physical monitor
+    acts as the cabinet's DMD display.
+    """
+
+    path = ini_path or _find_pinup_player_ini(
+        pup_root=pup_root, media_root=media_root, vpx_root=vpx_root, scan_root=scan_root
+    )
+    if path is None or not path.is_file():
+        return [], None
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read_string(read_text(path))
+    except (OSError, configparser.Error):
+        return [], None
+
+    sec_map = {s.strip().casefold(): s for s in parser.sections()}
+    # PinUP Player screen index roles (ordered full-screen monitors first, overlays after)
+    role_specs = (
+        ("info3", "Playfield"),
+        ("info2", "Backglass"),
+        ("info5", "FullDMD"),
+        ("info4", "FullDMD"),
+        ("info", "Topper"),
+        ("info1", "DMD"),
+    )
+    parsed_rects: dict[str, tuple[int, int, int, int]] = {}
+    for sec_cf, _role in role_specs:
+        sec = sec_map.get(sec_cf)
+        if not sec:
+            continue
+        items = {k.strip().casefold(): v.strip() for k, v in parser.items(sec)}
+        x = _parse_ini_int(items.get("screenxpos"))
+        y = _parse_ini_int(items.get("screenypos"))
+        w = _parse_ini_int(items.get("screenwidth"))
+        h = _parse_ini_int(items.get("screenheight"))
+        if x is not None and y is not None and w is not None and h is not None and w > 0 and h > 0:
+            parsed_rects[sec_cf] = (x, y, w, h)
+
+    dmd_rect = parsed_rects.get("info1") or parsed_rects.get("info5") or parsed_rects.get("info4")
+
+    # Build deduplicated physical monitor list (skip overlays strictly contained inside a larger screen).
+    monitors: list[DisplayMonitor] = []
+    for sec_cf, role in role_specs:
+        rect = parsed_rects.get(sec_cf)
+        if rect is None:
+            continue
+        x, y, w, h = rect
+        if any(_rect_contains_rect(existing, x, y, w, h) for existing in monitors):
+            continue
+        # If this larger screen contains a previously added smaller rect, replace it.
+        monitors = [
+            m
+            for m in monitors
+            if not (x <= m.left and y <= m.top and (m.left + m.width) <= (x + w) and (m.top + m.height) <= (y + h))
+        ]
+        monitors.append(
+            DisplayMonitor(
+                name=f"PinUP {role}",
+                left=x,
+                top=y,
+                width=w,
+                height=h,
+                is_primary=(role == "Playfield" or (x == 0 and y == 0)),
+                role=role,
+            )
+        )
+    return monitors, dmd_rect
+
+
+def resolve_cabinet_monitors(
+    win_monitors: Sequence[DisplayMonitor],
+    pinup_monitors: Sequence[DisplayMonitor],
+    pinup_dmd_rect: tuple[int, int, int, int] | None = None,
+    global_override: DmdDeviceOverride | None = None,
+) -> tuple[list[DisplayMonitor], DisplayMonitor | None]:
+    """Cross-check live Windows monitors with ``PinUpPlayer.ini`` roles to find physical bounds + DMD display.
+
+    - When ``win_monitors`` is non-empty (Windows), its OS bounds stay authoritative while
+      ``PinUpPlayer.ini`` attaches cabinet roles (``Playfield``, ``Backglass``, ``FullDMD``, ``Topper``)
+      and identifies which monitor is the cabinet's DMD screen.
+    - When ``win_monitors`` is empty (macOS/Linux or offline backup scan), ``pinup_monitors``
+      provides the full multi-monitor layout automatically.
+    """
+
+    if win_monitors:
+        labeled: list[DisplayMonitor] = []
+        for wm in win_monitors:
+            matched_role = wm.role
+            for pm in pinup_monitors:
+                cx = pm.left + pm.width // 2
+                cy = pm.top + pm.height // 2
+                if wm.left <= cx < wm.left + wm.width and wm.top <= cy < wm.top + wm.height:
+                    matched_role = pm.role
+                    break
+            labeled.append(
+                DisplayMonitor(
+                    name=wm.name,
+                    left=wm.left,
+                    top=wm.top,
+                    width=wm.width,
+                    height=wm.height,
+                    is_primary=wm.is_primary,
+                    role=matched_role,
+                )
+            )
+        monitors = labeled
+    else:
+        monitors = list(pinup_monitors)
+
+    default_dmd_mon: DisplayMonitor | None = None
+    if monitors and pinup_dmd_rect is not None:
+        dx, dy, dw, dh = pinup_dmd_rect
+        default_dmd_mon = _find_containing_monitor(monitors, dx, dy, dw, dh)
+    if default_dmd_mon is None and monitors:
+        default_dmd_mon = next((m for m in monitors if m.role in {"FullDMD", "DMD"}), None)
+    if (
+        default_dmd_mon is None
+        and monitors
+        and global_override is not None
+        and global_override.left is not None
+        and global_override.top is not None
+    ):
+        default_dmd_mon = _find_containing_monitor(
+            monitors, global_override.left, global_override.top, global_override.width, global_override.height
+        )
+    return monitors, default_dmd_mon
 
 
 def load_vpx109_display_origins(
@@ -2557,6 +2746,7 @@ def build_scoreview_override(
     *,
     global_override: DmdDeviceOverride | None = None,
     monitors: Sequence[DisplayMonitor] = (),
+    default_dmd_monitor: DisplayMonitor | None = None,
     dmd_origin: tuple[int, int] | None = None,
     display_ids_by_origin: dict[tuple[int, int], str] | None = None,
 ) -> ScoreViewMigrationPlan:
@@ -2622,8 +2812,13 @@ def build_scoreview_override(
             )
         rel_x = max(0, eff_left - mon.left)
         rel_y = max(0, eff_top - mon.top)
-        global_mon: DisplayMonitor | None = None
-        if global_override is not None and global_override.left is not None and global_override.top is not None:
+        global_mon: DisplayMonitor | None = default_dmd_monitor
+        if (
+            global_mon is None
+            and global_override is not None
+            and global_override.left is not None
+            and global_override.top is not None
+        ):
             global_mon = _find_containing_monitor(
                 monitors, global_override.left, global_override.top, global_override.width, global_override.height
             )
@@ -2647,11 +2842,13 @@ def build_scoreview_override(
                     settings=settings,
                     description=f"{desc} on {matched_id}",
                 )
+            mon_label = f"{mon.role} monitor" if mon.role else "monitor"
+            dmd_label = f"{global_mon.role} display" if global_mon.role else "global DMD display"
             return ScoreViewMigrationPlan(
                 status="migrated_diff_display",
                 settings=settings,
                 description=desc,
-                note=f"monitor origin ({mon.left},{mon.top}) differs from global DMD display ({global_mon.left},{global_mon.top})",
+                note=f"{mon_label} ({mon.left},{mon.top}) differs from {dmd_label} ({global_mon.left},{global_mon.top})",
             )
         return ScoreViewMigrationPlan(status="migrated", settings=settings, description=desc)
 
@@ -2800,9 +2997,13 @@ def ini_section_matches(path: Path, section: str, expected: dict[str, str]) -> b
 
 
 def load_screenres_summary(tables_dir: Path) -> str | None:
-    """Summarize playfield & backglass dimensions from legacy B2S ``ScreenRes.txt``."""
+    """Summarize playfield, backglass, and optional B2S DMD dimensions from legacy ``ScreenRes.txt``."""
 
-    for candidate in (tables_dir / "ScreenRes.txt", tables_dir.parent / "ScreenRes.txt"):
+    for candidate in (
+        tables_dir / "ScreenRes.txt",
+        tables_dir.parent / "B2SServer" / "ScreenRes.txt",
+        tables_dir.parent / "ScreenRes.txt",
+    ):
         if not candidate.is_file():
             continue
         vals: list[str] = []
@@ -2812,7 +3013,7 @@ def load_screenres_summary(tables_dir: Path) -> str | None:
                 if not stripped or stripped.startswith("#"):
                     continue
                 vals.append(stripped)
-                if len(vals) >= 7:
+                if len(vals) >= 12:
                     break
         except OSError:
             continue
@@ -2821,7 +3022,16 @@ def load_screenres_summary(tables_dir: Path) -> str | None:
             bg = f"Backglass {vals[2]}x{vals[3]}"
             if len(vals) >= 7 and vals[5].lstrip("-").isdigit() and vals[6].lstrip("-").isdigit():
                 bg += f" at X={vals[5]}, Y={vals[6]}"
-            return f"{pf}, {bg}"
+            parts = [pf, bg]
+            if (
+                len(vals) >= 9
+                and vals[7].isdigit()
+                and vals[8].isdigit()
+                and int(vals[7]) > 0
+                and int(vals[8]) > 0
+            ):
+                parts.append(f"DMD {vals[7]}x{vals[8]}")
+            return ", ".join(parts)
     return None
 
 
@@ -4285,6 +4495,7 @@ def _table_file_transfers(
                     ov,
                     global_override=cabinet.dmddevice_global_override,
                     monitors=cabinet.display_monitors,
+                    default_dmd_monitor=cabinet.default_dmd_monitor,
                     dmd_origin=cabinet.dmd_origin,
                     display_ids_by_origin=cabinet.vpx109_display_ids,
                 )
@@ -5338,6 +5549,7 @@ class Cabinet:
     force_dmd_ini: bool = False
     dmd_origin: tuple[int, int] | None = None
     display_monitors: list[DisplayMonitor] = field(default_factory=list)
+    default_dmd_monitor: DisplayMonitor | None = None
     vpx109_display_ids: dict[tuple[int, int], str] = field(default_factory=dict)
     screenres_summary: str | None = None
     dof_check: DofCheckResult | None = None
@@ -5387,14 +5599,26 @@ class Cabinet:
                 gh = str(dmd_global_ov.height) if dmd_global_ov.height is not None else "?"
                 g_parts.append(f"Size={gw}x{gh}")
             dmd_global_str = ", ".join(g_parts) if g_parts else None
-        win_monitors: list[DisplayMonitor] = []
+        resolved_monitors: list[DisplayMonitor] = []
+        default_dmd_mon: DisplayMonitor | None = None
         sv_origin: tuple[int, int] | None = explicit_dmd_origin
         vpx_display_ids: dict[tuple[int, int], str] = {}
         if migrate_dmd and not media_only:
             win_monitors = detect_windows_monitors()
+            pinup_monitors, pinup_dmd_rect = load_pinup_monitors(
+                pup_root=layout.pup_root,
+                media_root=layout.media_root,
+                vpx_root=layout.vpx_root,
+                scan_root=Path(args.scan_root) if getattr(args, "scan_root", None) else None,
+            )
+            resolved_monitors, default_dmd_mon = resolve_cabinet_monitors(
+                win_monitors, pinup_monitors, pinup_dmd_rect, dmd_global_ov
+            )
             ini_sv_origin, vpx_display_ids = load_vpx109_display_origins(layout.dest)
             if sv_origin is None:
                 sv_origin = ini_sv_origin
+                if sv_origin is None and default_dmd_mon is not None:
+                    sv_origin = (default_dmd_mon.left, default_dmd_mon.top)
         cabinet = cls(
             vpx_root=layout.vpx_root,
             vpinmame=layout.vpinmame,
@@ -5436,7 +5660,8 @@ class Cabinet:
             migrate_dmd_positions=migrate_dmd,
             force_dmd_ini=force_dmd,
             dmd_origin=sv_origin,
-            display_monitors=win_monitors,
+            display_monitors=resolved_monitors,
+            default_dmd_monitor=default_dmd_mon,
             vpx109_display_ids=vpx_display_ids,
             screenres_summary=None if media_only else load_screenres_summary(layout.tables),
             dof_check=(
@@ -8365,6 +8590,30 @@ def run_self_test() -> int:
         assert after_tr.action == "CREATE"
         mig_after, part_after = detect_existing_migrations([p_atk_after])
         assert "Attack" in mig_after and "Attack" not in part_after
+
+        # PinUpPlayer.ini monitor extraction + Windows cross-check tests
+        pup_ini = cabinet_path / "PinUPSystem" / "PinUpPlayer.ini"
+        pup_ini.parent.mkdir(parents=True, exist_ok=True)
+        pup_ini.write_text(
+            "[INFO]\nScreenXPos=6636\nScreenYPos=50\nScreenWidth=1460\nScreenHeight=365\n"
+            "[INFO1]\nScreenXPos=6468\nScreenYPos=588\nScreenWidth=1776\nScreenHeight=445\n"
+            "[INFO2]\nScreenXPos=3840\nScreenYPos=0\nScreenWidth=2560\nScreenHeight=1440\n"
+            "[INFO3]\nScreenXPos=0\nScreenYPos=0\nScreenWidth=3840\nScreenHeight=2160\n"
+            "[INFO5]\nScreenXPos=6400\nScreenYPos=0\nScreenWidth=1920\nScreenHeight=1080\n",
+            encoding="utf-8",
+        )
+        pmons, pdmd = load_pinup_monitors(ini_path=pup_ini)
+        assert len(pmons) == 3 and pdmd == (6468, 588, 1776, 445)
+        assert [m.role for m in pmons] == ["Playfield", "Backglass", "FullDMD"]
+        # Cross-checking live Windows monitors attaches roles and identifies FullDMD as default DMD
+        merged_mons, def_dmd = resolve_cabinet_monitors(fake_mons, pmons, pdmd, None)
+        assert [m.role for m in merged_mons] == ["Playfield", "Backglass", "FullDMD"]
+        assert def_dmd is not None and def_dmd.role == "FullDMD" and (def_dmd.left, def_dmd.top) == (6400, 0)
+        sv_diner_labeled = build_scoreview_override(
+            ovs["diner_l4"], global_override=None, monitors=merged_mons, default_dmd_monitor=def_dmd
+        )
+        assert sv_diner_labeled.status == "migrated_diff_display"
+        assert "Backglass monitor" in sv_diner_labeled.note and "FullDMD display" in sv_diner_labeled.note
     print("self-test passed")
     return 0
 
