@@ -501,12 +501,14 @@ def _build_checklist(
         {
             "id": "configure-scoreview",
             "html": (
-                "<strong>Set ScoreView (DMD) once globally:</strong> VPX 10.9 renders both PinMAME and "
-                "FlexDMD through its built-in <strong>ScoreView</strong> window (not Freezy's "
+                "<strong>Set ScoreView (DMD) once globally:</strong> VPX 10.9 renders PinMAME, FlexDMD, "
+                "and 3-screen B2S DMDs through its built-in <strong>ScoreView</strong> window (not Freezy's "
                 "<code>DmdDevice.ini</code>). Press <strong>F12</strong> on any table, set ScoreView's "
                 "display, position, 4:1 size (removes top/bottom black bars), and DMD brightness/style, "
-                "and <strong>save globally</strong> to <code>VPinballX.ini</code> &mdash; this fixes every "
-                f"table at once so you do not need to reconfigure tables individually.{dmd_note}"
+                "and set <strong>Renderer priority</strong> so <strong>B2S Backglass &amp; FullDMD</strong> "
+                "is above <strong>Nixie / ScoreView</strong> (e.g. <code>PUP=30</code>, <code>B2S=20</code>, "
+                "<code>Nixie=10</code> &mdash; B2S automatically falls back to the base DMD on 2-screen tables). "
+                f"<strong>Save globally</strong> to <code>VPinballX.ini</code>.{dmd_note}"
             ),
             "jump": None,
         },

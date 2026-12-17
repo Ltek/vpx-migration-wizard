@@ -2741,6 +2741,36 @@ def _find_containing_monitor(
     return None
 
 
+def directb2s_has_dmd(path: Path) -> bool:
+    """Return True if a ``.directb2s`` file defines a 3rd-screen DMD image or DMD illuminations.
+
+    Matches VPX 10.9 ``B2SRenderer::RenderScoreView()`` (which renders when either
+    ``<DMDImage Value="...">`` is non-empty or ``Parent="DMD"`` bulbs exist).
+    """
+
+    if not path.is_file():
+        return False
+    dmd_img_re = re.compile(rb'<DMDImage\b[^>]*\bValue\s*=\s*"[^"]+"')
+    chunk_size = 262144
+    overlap = 512
+    tail = b""
+    try:
+        with path.open("rb") as fh:
+            while True:
+                chunk = fh.read(chunk_size)
+                if not chunk:
+                    break
+                buf = tail + chunk
+                if b'Parent="DMD"' in buf or b"Parent='DMD'" in buf:
+                    return True
+                if b"<DMDImage" in buf and dmd_img_re.search(buf):
+                    return True
+                tail = buf[-overlap:] if len(buf) > overlap else buf
+    except OSError:
+        return False
+    return False
+
+
 def build_scoreview_override(
     override: DmdDeviceOverride,
     *,
@@ -2749,10 +2779,17 @@ def build_scoreview_override(
     default_dmd_monitor: DisplayMonitor | None = None,
     dmd_origin: tuple[int, int] | None = None,
     display_ids_by_origin: dict[tuple[int, int], str] | None = None,
+    b2s_has_dmd: bool = False,
 ) -> ScoreViewMigrationPlan:
     """Translate a legacy ``DmdDevice.ini`` entry into VPX 10.9 ``[ScoreView]`` table INI keys."""
 
     if override.enabled is False:
+        if b2s_has_dmd:
+            return ScoreViewMigrationPlan(
+                status="migrated",
+                settings={"Priority.B2S": "20"},
+                description="Priority.B2S=20 (3-screen B2S DMD)",
+            )
         return ScoreViewMigrationPlan(
             status="migrated",
             settings={"ScoreViewOutput": "0"},
@@ -4478,6 +4515,83 @@ def _table_file_transfers(
                 "has custom per-table overrides in B2STableSettings.xml; review 10.9 B2S settings"
             )
 
+    b2s_tr = next((tr for tr in plan.transfers if tr.kind == "directb2s" and tr.source is not None), None)
+    b2s_has_3rd_dmd = (
+        directb2s_has_dmd(b2s_tr.source)
+        if (cabinet.migrate_dmd_positions and b2s_tr is not None and b2s_tr.source is not None)
+        else False
+    )
+
+    def _apply_scoreview_ini(
+        sv_settings: dict[str, str], sv_desc: str, header_comment: str, origin_label: str
+    ) -> None:
+        ini_dest = dest / f"{plan.stem}.ini"
+        existing_idx = next(
+            (
+                idx
+                for idx, tr in enumerate(plan.transfers)
+                if tr.kind == "ini" and tr.dest == ini_dest
+            ),
+            None,
+        )
+        existing_text: str | None = None
+        src_label = ""
+        if existing_idx is not None:
+            existing_tr = plan.transfers[existing_idx]
+            if existing_tr.source is not None and existing_tr.source.is_file():
+                try:
+                    existing_text = read_text(existing_tr.source)
+                    src_label = existing_tr.source.name
+                except OSError:
+                    existing_text = None
+        if cabinet.force_dmd_ini and ini_dest.is_file() and not ini_section_matches(
+            ini_dest, "ScoreView", sv_settings
+        ):
+            try:
+                dest_text = read_text(ini_dest)
+            except OSError:
+                dest_text = existing_text
+            merged_ini = merge_ini_section(
+                dest_text,
+                "ScoreView",
+                sv_settings,
+                header_comment=header_comment,
+            )
+            new_tr = Transfer(
+                "UPDATE",
+                None,
+                ini_dest,
+                "ini",
+                f"update [ScoreView] in existing {plan.stem}.ini ({sv_desc})",
+                payload=merged_ini.encode("utf-8"),
+                merge_section=("ScoreView", dict(sv_settings), header_comment),
+            )
+        else:
+            merged_ini = merge_ini_section(
+                existing_text,
+                "ScoreView",
+                sv_settings,
+                header_comment=header_comment,
+            )
+            note_text = (
+                f"merged {src_label} + {origin_label} [ScoreView] ({sv_desc})"
+                if src_label
+                else f"from {origin_label} [ScoreView] ({sv_desc})"
+            )
+            new_tr = Transfer(
+                "CREATE",
+                None,
+                ini_dest,
+                "ini",
+                note_text,
+                payload=merged_ini.encode("utf-8"),
+            )
+        if existing_idx is not None:
+            plan.transfers[existing_idx] = new_tr
+        else:
+            plan.transfers.append(new_tr)
+
+    dmd_ini_handled = False
     if cabinet.dmddevice_overrides or cabinet.dmddevice_settings:
         matched_key: str | None = None
         for candidate in (plan.rom, plan.base_rom, plan.pup_pack, plan.stem):
@@ -4498,74 +4612,16 @@ def _table_file_transfers(
                     default_dmd_monitor=cabinet.default_dmd_monitor,
                     dmd_origin=cabinet.dmd_origin,
                     display_ids_by_origin=cabinet.vpx109_display_ids,
+                    b2s_has_dmd=b2s_has_3rd_dmd,
                 )
                 if sv.status in {"migrated", "migrated_diff_display"} and sv.settings:
-                    ini_dest = dest / f"{plan.stem}.ini"
-                    existing_idx = next(
-                        (
-                            idx
-                            for idx, tr in enumerate(plan.transfers)
-                            if tr.kind == "ini" and tr.dest == ini_dest
-                        ),
-                        None,
+                    dmd_ini_handled = True
+                    _apply_scoreview_ini(
+                        sv.settings,
+                        sv.description,
+                        f"Migrated from VPinMAME/DmdDevice.ini [{ov.section}]",
+                        "DmdDevice.ini",
                     )
-                    existing_text: str | None = None
-                    src_label = ""
-                    if existing_idx is not None:
-                        existing_tr = plan.transfers[existing_idx]
-                        if existing_tr.source is not None and existing_tr.source.is_file():
-                            try:
-                                existing_text = read_text(existing_tr.source)
-                                src_label = existing_tr.source.name
-                            except OSError:
-                                existing_text = None
-                    header_comment = f"Migrated from VPinMAME/DmdDevice.ini [{ov.section}]"
-                    if cabinet.force_dmd_ini and ini_dest.is_file() and not ini_section_matches(
-                        ini_dest, "ScoreView", sv.settings
-                    ):
-                        try:
-                            dest_text = read_text(ini_dest)
-                        except OSError:
-                            dest_text = existing_text
-                        merged_ini = merge_ini_section(
-                            dest_text,
-                            "ScoreView",
-                            sv.settings,
-                            header_comment=header_comment,
-                        )
-                        new_tr = Transfer(
-                            "UPDATE",
-                            None,
-                            ini_dest,
-                            "ini",
-                            f"update [ScoreView] in existing {plan.stem}.ini ({sv.description})",
-                            payload=merged_ini.encode("utf-8"),
-                            merge_section=("ScoreView", dict(sv.settings), header_comment),
-                        )
-                    else:
-                        merged_ini = merge_ini_section(
-                            existing_text,
-                            "ScoreView",
-                            sv.settings,
-                            header_comment=header_comment,
-                        )
-                        note_text = (
-                            f"merged {src_label} + DmdDevice.ini [ScoreView] ({sv.description})"
-                            if src_label
-                            else f"from DmdDevice.ini [ScoreView] ({sv.description})"
-                        )
-                        new_tr = Transfer(
-                            "CREATE",
-                            None,
-                            ini_dest,
-                            "ini",
-                            note_text,
-                            payload=merged_ini.encode("utf-8"),
-                        )
-                    if existing_idx is not None:
-                        plan.transfers[existing_idx] = new_tr
-                    else:
-                        plan.transfers.append(new_tr)
                     if sv.status == "migrated":
                         plan.warnings.append(
                             f"migrated DmdDevice.ini [{ov.section}] override to {plan.stem}.ini [ScoreView] ({sv.description})"
@@ -4575,9 +4631,21 @@ def _table_file_transfers(
                             f"DmdDevice.ini override needs display check: wrote {plan.stem}.ini [ScoreView] ({sv.description}), but {sv.note}"
                         )
                 elif sv.status == "matches_global":
-                    plan.warnings.append(
-                        f"DmdDevice.ini [{ov.section}] matches global [virtualdmd]; covered by global ScoreView settings"
-                    )
+                    if b2s_has_3rd_dmd:
+                        dmd_ini_handled = True
+                        _apply_scoreview_ini(
+                            {"Priority.B2S": "20"},
+                            "Priority.B2S=20 (3-screen B2S DMD)",
+                            "Prioritize 3-screen B2S DMD on ScoreView",
+                            "3-screen B2S",
+                        )
+                        plan.warnings.append(
+                            f"detected 3-screen B2S DMD: set Priority.B2S=20 in {plan.stem}.ini [ScoreView]"
+                        )
+                    else:
+                        plan.warnings.append(
+                            f"DmdDevice.ini [{ov.section}] matches global [virtualdmd]; covered by global ScoreView settings"
+                        )
                 elif sv.status == "needs_origin":
                     plan.warnings.append(
                         f"DmdDevice.ini has per-ROM override ({summary}); {sv.note}"
@@ -4594,6 +4662,17 @@ def _table_file_transfers(
                 plan.warnings.append(
                     f"DmdDevice.ini has per-ROM override ({summary}); review 10.9 ScoreView settings"
                 )
+
+    if cabinet.migrate_dmd_positions and b2s_has_3rd_dmd and not dmd_ini_handled:
+        _apply_scoreview_ini(
+            {"Priority.B2S": "20"},
+            "Priority.B2S=20 (3-screen B2S DMD)",
+            "Prioritize 3-screen B2S DMD on ScoreView",
+            "3-screen B2S",
+        )
+        plan.warnings.append(
+            f"detected 3-screen B2S DMD: set Priority.B2S=20 in {plan.stem}.ini [ScoreView]"
+        )
 
     if cabinet.vpm_rom_registry:
         for candidate in (plan.rom, plan.base_rom):
@@ -6515,7 +6594,7 @@ def write_html_report(
         ),
         (
             "configure-scoreview",
-            f"<strong>Set ScoreView (DMD) once globally:</strong> VPX 10.9 renders both PinMAME and FlexDMD through its built-in <strong>ScoreView</strong> window (not Freezy's <code>DmdDevice.ini</code>). Press <strong>F12</strong> on any table, set ScoreView's display, position, 4:1 size (removes top/bottom black bars), and DMD brightness/style, and <strong>save globally</strong> to <code>VPinballX.ini</code> &mdash; this fixes every table at once so you do not need to reconfigure tables individually.{dmd_note}",
+            f"<strong>Set ScoreView (DMD) once globally:</strong> VPX 10.9 renders PinMAME, FlexDMD, and 3-screen B2S DMDs through its built-in <strong>ScoreView</strong> window (not Freezy's <code>DmdDevice.ini</code>). Press <strong>F12</strong> on any table, set ScoreView's display, position, 4:1 size (removes top/bottom black bars), and DMD brightness/style, and set <strong>Renderer priority</strong> so <strong>B2S Backglass &amp; FullDMD</strong> is above <strong>Nixie / ScoreView</strong> (e.g. <code>PUP=30</code>, <code>B2S=20</code>, <code>Nixie=10</code> &mdash; B2S automatically falls back to the base DMD on 2-screen tables). <strong>Save globally</strong> to <code>VPinballX.ini</code>.{dmd_note}",
             None,
         ),
         (
@@ -6963,9 +7042,12 @@ PinUP Popper checklist (this script does not edit PUPDatabase.db)
      empty VPinballX.ini next to the exe).
   2. Run VPinballX_BGFX64.exe once. Set the Tables folder to {dest} and lay out
      the playfield, backglass, and ScoreView (DMD) once globally via F12 /
-     Display Settings (VPX 10.9 renders both PinMAME & FlexDMD via ScoreView
-     instead of DmdDevice.ini; one global setup fixes position, 4:1 aspect
-     ratio, and brightness for all tables). ScreenRes.txt is not copied.{sr_line}{dmd_line}
+     Display Settings (VPX 10.9 renders PinMAME, FlexDMD, and 3-screen B2S DMDs
+     via ScoreView instead of DmdDevice.ini). In ScoreView -> Renderer priority,
+     set B2S Backglass & FullDMD higher than Nixie/ScoreView (e.g. PUP=30,
+     B2S=20, Nixie=10) and save globally so 3-screen B2S tables show their 3rd
+     screen while 2-screen tables fall back to the base DMD. ScreenRes.txt is
+     not copied.{sr_line}{dmd_line}
   3. In Popper, add a new emulator. Point it at {root}. Do not reuse
      Scripts\\vpx_launch.bat. Launch VPinballX_BGFX64.exe with -play "[GAMEFULLNAME]".
      Turn on subfolder scanning when you import tables.
@@ -8614,6 +8696,30 @@ def run_self_test() -> int:
         )
         assert sv_diner_labeled.status == "migrated_diff_display"
         assert "Backglass monitor" in sv_diner_labeled.note and "FullDMD display" in sv_diner_labeled.note
+
+        # 3-screen B2S DMD detection + Priority.B2S=20 instead of disabling ScoreView
+        b2s_3scr = games / "Taxi3.directb2s"
+        b2s_3scr.write_text(
+            '<DirectB2SData><Images><DMDImage Value="AAAA" /></Images></DirectB2SData>',
+            encoding="utf-8",
+        )
+        b2s_2scr = games / "Drac2.directb2s"
+        b2s_2scr.write_text(
+            '<DirectB2SData><Images><BackglassImage Value="BBBB" /></Images></DirectB2SData>',
+            encoding="utf-8",
+        )
+        assert directb2s_has_dmd(b2s_3scr) is True
+        assert directb2s_has_dmd(b2s_2scr) is False
+        sv_taxi_3scr = build_scoreview_override(ovs["taxi_l4"], global_override=g_ov, b2s_has_dmd=True)
+        assert sv_taxi_3scr.status == "migrated" and sv_taxi_3scr.settings == {"Priority.B2S": "20"}
+        taxi3_vpx = games / "Taxi3.vpx"
+        taxi3_vpx.write_bytes(b"fake")
+        sv_cab_force.cache = DirCache()
+        sv_cab_force.rom_overrides["taxi3"] = "taxi_l4"
+        p_taxi3 = analyze_table(taxi3_vpx, sv_cab_force, {})
+        t3_ini = next(tr for tr in p_taxi3.transfers if tr.kind == "ini")
+        assert t3_ini.payload is not None and b"Priority.B2S = 20" in t3_ini.payload
+        assert b"ScoreViewOutput = 0" not in t3_ini.payload
     print("self-test passed")
     return 0
 
