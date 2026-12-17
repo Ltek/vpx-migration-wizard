@@ -6594,7 +6594,7 @@ def write_html_report(
         ),
         (
             "configure-scoreview",
-            f"<strong>Set ScoreView (DMD) once globally:</strong> VPX 10.9 renders PinMAME, FlexDMD, and 3-screen B2S DMDs through its built-in <strong>ScoreView</strong> window (not Freezy's <code>DmdDevice.ini</code>). Launch a B2S table, press <strong>F12</strong> (opening F12 while a B2S table is running makes <strong>B2S Backglass &amp; FullDMD</strong> appear in the priority list), set ScoreView's display, position, 4:1 size (removes top/bottom black bars), and DMD brightness/style, and set <strong>Renderer priority</strong> so <strong>B2S Backglass &amp; FullDMD</strong> is above <strong>Nixie / ScoreView</strong> (e.g. <code>PUP=30</code>, <code>B2S=20</code>, <code>Nixie=10</code> &mdash; B2S automatically falls back to the base DMD on 2-screen tables). <strong>Save globally</strong> to <code>VPinballX.ini</code>.{dmd_note}",
+            f"<strong>Set ScoreView (DMD) once globally:</strong> VPX 10.9 renders PinMAME, FlexDMD, and 3-screen B2S DMDs through its built-in <strong>ScoreView</strong> window (not Freezy's <code>DmdDevice.ini</code>). Launch a B2S table, press <strong>F12</strong> (opening F12 while a B2S table is running makes <strong>B2S Backglass &amp; FullDMD</strong> appear in the priority list), set ScoreView's display, position, 4:1 size (removes top/bottom black bars), and DMD brightness/style, and set <strong>Renderer priority</strong> to <code>PinUp Player = 30</code>, <code>B2S Backglass &amp; FullDMD = 20</code>, <code>Nixie = 10</code>, <code>Frontend = 0</code> (B2S automatically falls back to Nixie on 2-screen tables). <strong>Save globally</strong> to <code>VPinballX.ini</code>.{dmd_note}",
             None,
         ),
         (
@@ -7044,10 +7044,10 @@ PinUP Popper checklist (this script does not edit PUPDatabase.db)
      the playfield, backglass, and ScoreView (DMD) once globally via F12 /
      Display Settings (VPX 10.9 renders PinMAME, FlexDMD, and 3-screen B2S DMDs
      via ScoreView instead of DmdDevice.ini). While a B2S table is running, open
-     F12 -> Display Settings -> ScoreView -> Renderer priority, set B2S Backglass
-     & FullDMD higher than Nixie/ScoreView (e.g. PUP=30, B2S=20, Nixie=10), and
-     save globally so 3-screen B2S tables show their 3rd screen while 2-screen
-     tables fall back to the base DMD. ScreenRes.txt is not copied.{sr_line}{dmd_line}
+     F12 -> Display Settings -> ScoreView -> Renderer priority, set PinUp Player
+     = 30, B2S Backglass & FullDMD = 20, Nixie = 10, Frontend = 0, and save
+     globally so 3-screen B2S tables show their 3rd screen while 2-screen tables
+     fall back to Nixie. ScreenRes.txt is not copied.{sr_line}{dmd_line}
   3. In Popper, add a new emulator. Point it at {root}. Do not reuse
      Scripts\\vpx_launch.bat. Launch VPinballX_BGFX64.exe with -play "[GAMEFULLNAME]".
      Turn on subfolder scanning when you import tables.
