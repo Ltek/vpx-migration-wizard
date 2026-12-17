@@ -37,7 +37,7 @@ python3 migrate_vpx109.py
 - **`DmdDevice.ini` → `[ScoreView]` Migration:** Auto-converts DMD overrides using Windows monitors + `PinUpPlayer.ini`.
 - **Safe In-Place Updates:** Merge `[ScoreView]` and `.nix` layouts into already-migrated 10.9 folders without overwriting settings.
 - **Dual-Mode Nixie `.nix` Layouts:** Static FullDMD PNG on direct launch, DMD-only over Popper's `.mp4` via Popper.
-- **3-Screen B2S Detection:** Automatically sets `Priority.B2S = 30` on 3-screen `.directb2s` tables instead of disabling ScoreView.
+- **3-Screen B2S Detection:** Automatically sets `Priority.B2S = 40` on self-contained 3-screen `.directb2s` tables while keeping frame-only DMD tables on `Nixie`.
 - **DirectOutput (DOF) Pre-Flight Check:** Flags `Config` vs `directoutputconfig` and missing `<IniFilesPath>` before you launch.
 - **Smarter Incremental Re-Scans:** Highlights `NEW` files at the top and excludes existing 10.9 files from `Est. New Space`.
 
@@ -101,7 +101,7 @@ At a glance, the migrator handles every piece of a legacy cabinet — click any 
   - Cross-checks live Windows `EnumDisplayMonitors` rectangles with `PinUPSystem\PinUpPlayer.ini` roles (`Playfield`, `Backglass`, `FullDMD`, `Topper`) — and falls back to `PinUpPlayer.ini` automatically when scanning a backup off-cabinet (or accepts `--dmd-origin X,Y`).
   - Converts custom virtual-desktop coordinates into monitor-relative `ScoreViewWndX/Y/Width/Height` in `<TableName>.ini` (merging safely with any legacy `.ini`).
   - Pass **`--force-dmd-ini`** to safely merge `[ScoreView]` into already-migrated 10.9 `.ini` files without clobbering other 10.9 table settings.
-- **3-Screen B2S Protection:** Inspects each table's `.directb2s` for `<DMDImage>` / `Parent="DMD"` art. On 3-screen B2S tables (e.g. *Taxi*, *FunHouse*, *BK2K*), writes `Priority.B2S = 30` instead of `ScoreViewOutput = 0` so the 3rd screen stays active.
+- **3-Screen B2S Protection:** Distinguishes self-contained 3-screen `.directb2s` tables (with `<Score Parent="DMD">` digits like *Taxi*, *FunHouse*, *BK2K*, or `virtualdmd enabled = false` like *Centaur*) from frame-only 3-screen B2S speaker panels (like *Fish Tales*, *Big Bang Bar*, *Popeye* that expect PinMAME's DMD on top). Writes per-table `Priority.B2S = 40` only on self-contained 3-screen B2S tables, leaving frame-only tables on global `Nixie`.
 - **Dual-Mode Nixie `.nix` FullDMD Layouts (`--generate-nix`):**
   - Reads Popper's `Emulators.KeepDisplays` & `Games.GKeepDisplays` (e.g. screen `5` → `Menu`, skipping browsing-only `DMD` attract videos and `GKeepDisplays = NONE`), and extracts a static PNG frame from `.mp4` into `medias/(ScoreView) <Table>.png` via `tools\ffmpeg.exe`, `PATH`, or `PinUPSystem\Recordings\ffmpeg.exe`.
   - Writes `<TableName>.nix` containing **both** a 16:9 FullDMD section (static PNG + DMD cutout) and 4:1/8:1/3:1 DMD-only sections, and puts per-table windowed cutouts into `<TableName>_Popper.ini`.
@@ -272,7 +272,7 @@ This tool leaves `PUPDatabase.db`, DirectOutput, and your 10.8 install intact so
 
 1. **Install VPX 10.9 x64 (BGFX)** alongside 10.8. VPX 10.9 automatically isolates its settings in `%APPDATA%\VPinballX\10.9\VPinballX.ini` (pass `-PrefPath "<folder>"` if you want a custom local settings folder; do not drop an empty `VPinballX.ini` next to the exe).
 2. **Configure ScoreView (DMD) once globally (Windowed mode):** Launch a B2S table, press **F12 → Display Settings → ScoreView Display**, set ScoreView to **Windowed** mode with your display/position/size/style, and set **Renderer priority**:
-   - `B2S Backglass & FullDMD = 30` · `Nixie = 20` · `PinUp Player = 10` · `Frontend = 0`
-   - *(Opening F12 while a B2S table is running makes `B2S Backglass & FullDMD` appear in the list; keeping Nixie above PinUp Player & Frontend ensures your DMD is never hidden.)* **Save globally.**
+   - `Nixie = 30` · `B2S Backglass & FullDMD = 20` · `PinUp Player = 10` · `Frontend = 0`
+   - *(Opening F12 while a B2S table is running makes `B2S Backglass & FullDMD` appear in the list; keeping `Nixie` highest ensures PinMAME/FlexDMD DMDs are never hidden behind frame-only 3-screen B2S panels or PinUp Player, while self-contained 3-screen B2S tables like Taxi get per-table `Priority.B2S = 40`.)* **Save globally.**
 3. **Check DirectOutput (DOF):** Point VPX 10.9's **DOF Folder (`DOFPath`)** at `C:\DirectOutput` and review any DOF Pre-Flight warnings in your migration report (`directoutputconfig` junction & `<IniFilesPath>`).
 4. **Add a VPX 10.9 emulator in PinUP Popper** launching `VPinballX_BGFX64.exe -play "[GAMEFULLNAME]"` with **subfolder scanning** enabled (or `-Ini "%APPDATA%\VPinballX\10.9\VPinballX_Popper.ini"` if using dual-mode `.nix` + Popper `.mp4` backgrounds), and widen your playlist SQL to include both 10.8 and 10.9 while testing.

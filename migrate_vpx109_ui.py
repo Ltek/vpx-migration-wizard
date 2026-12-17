@@ -514,9 +514,10 @@ def _build_checklist(
                 "F12 while a B2S table is running makes <strong>B2S Backglass &amp; FullDMD</strong> appear in "
                 "the priority list), set ScoreView to <strong>Windowed</strong> mode with your display, position, "
                 "4:1 size, and DMD brightness/style, and set <strong>Renderer priority</strong> to "
-                "<code>B2S Backglass &amp; FullDMD = 30</code>, <code>Nixie = 20</code>, "
-                "<code>PinUp Player = 10</code>, <code>Frontend = 0</code> (keeps Nixie DMD visible above PinUp "
-                "Player &amp; Frontend while letting 3-screen B2S win when present). <strong>Save globally</strong> "
+                "<code>Nixie = 30</code>, <code>B2S Backglass &amp; FullDMD = 20</code>, "
+                "<code>PinUp Player = 10</code>, <code>Frontend = 0</code> (keeps PinMAME/FlexDMD DMDs visible "
+                "on 2-screen and frame-only 3-screen B2S tables; self-contained 3-screen B2S tables like Taxi "
+                "get per-table <code>Priority.B2S = 40</code>). <strong>Save globally</strong> "
                 f"to <code>VPinballX.ini</code>.{dmd_note}"
             ),
             "jump": None,

@@ -97,7 +97,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.7-rc3"
+__version__ = "1.0.7-rc4"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -2755,19 +2755,28 @@ def _find_containing_monitor(
     return None
 
 
-def directb2s_has_dmd(path: Path) -> bool:
-    """Return True if a ``.directb2s`` file defines a 3rd-screen DMD image or DMD illuminations.
+def directb2s_dmd_info(path: Path) -> tuple[bool, bool]:
+    """Inspect a ``.directb2s`` file for 3rd-screen DMD art and self-contained B2S scores/overlays.
 
-    Matches VPX 10.9 ``B2SRenderer::RenderScoreView()`` (which renders when either
-    ``<DMDImage Value="...">`` is non-empty or ``Parent="DMD"`` bulbs exist).
+    Returns ``(has_dmd, self_contained)``:
+    - ``has_dmd``: True when ``<DMDImage Value="...">`` is non-empty or ``Parent="DMD"`` bulbs exist
+      (matching VPX 10.9 ``B2SRenderer::RenderScoreView()``).
+    - ``self_contained``: True when ``<Score ... Parent="DMD">`` digits (Type A: Taxi/FunHouse/BK2K)
+      or a VPX 10.9 ``<DMD ... Target="ScoreView">`` overlay are embedded in the ``.directb2s``.
+      Type B ``.directb2s`` files (speaker-panel frames with ``has_dmd=True`` and ``self_contained=False``,
+      like Fish Tales or Big Bang Bar) expect PinMAME's DMD on top and should stay on ``Nixie``.
     """
 
     if not path.is_file():
-        return False
+        return False, False
     dmd_img_re = re.compile(rb'<DMDImage\b[^>]*\bValue\s*=\s*"[^"]+"')
+    dmd_score_re = re.compile(rb'<Score\b[^>]*\bParent\s*=\s*["\']DMD["\']')
+    sv_overlay_re = re.compile(rb'<DMD\b[^>]*\bTarget\s*=\s*["\']ScoreView["\']')
     chunk_size = 262144
     overlap = 512
     tail = b""
+    has_dmd = False
+    self_contained = False
     try:
         with path.open("rb") as fh:
             while True:
@@ -2775,14 +2784,30 @@ def directb2s_has_dmd(path: Path) -> bool:
                 if not chunk:
                     break
                 buf = tail + chunk
-                if b'Parent="DMD"' in buf or b"Parent='DMD'" in buf:
-                    return True
-                if b"<DMDImage" in buf and dmd_img_re.search(buf):
-                    return True
+                if not has_dmd:
+                    if b'Parent="DMD"' in buf or b"Parent='DMD'" in buf:
+                        has_dmd = True
+                    elif b"<DMDImage" in buf and dmd_img_re.search(buf):
+                        has_dmd = True
+                if not self_contained:
+                    if b"<Score" in buf and dmd_score_re.search(buf):
+                        self_contained = True
+                        has_dmd = True
+                    elif b"ScoreView" in buf and sv_overlay_re.search(buf):
+                        self_contained = True
+                        has_dmd = True
+                if has_dmd and self_contained:
+                    return True, True
                 tail = buf[-overlap:] if len(buf) > overlap else buf
     except OSError:
-        return False
-    return False
+        return False, False
+    return has_dmd, self_contained
+
+
+def directb2s_has_dmd(path: Path) -> bool:
+    """Return True if a ``.directb2s`` file defines a 3rd-screen DMD image or DMD illuminations."""
+
+    return directb2s_dmd_info(path)[0]
 
 
 def find_ffmpeg(
@@ -3054,8 +3079,8 @@ def build_scoreview_override(
         if b2s_has_dmd:
             return ScoreViewMigrationPlan(
                 status="migrated",
-                settings={"Priority.B2S": "30"},
-                description="Priority.B2S=30 (3-screen B2S DMD)",
+                settings={"Priority.B2S": "40"},
+                description="Priority.B2S=40 (3-screen B2S DMD)",
             )
         return ScoreViewMigrationPlan(
             status="migrated",
@@ -4787,10 +4812,10 @@ def _table_file_transfers(
             )
 
     b2s_tr = next((tr for tr in plan.transfers if tr.kind == "directb2s" and tr.source is not None), None)
-    b2s_has_3rd_dmd = (
-        directb2s_has_dmd(b2s_tr.source)
+    b2s_has_3rd_dmd, b2s_self_contained_dmd = (
+        directb2s_dmd_info(b2s_tr.source)
         if ((cabinet.migrate_dmd_positions or cabinet.generate_nix) and b2s_tr is not None and b2s_tr.source is not None)
-        else False
+        else (False, False)
     )
 
     def _find_dmd_bg_media() -> tuple[Path | None, Path | None, str | None]:
@@ -4966,9 +4991,16 @@ def _table_file_transfers(
                     b2s_has_dmd=b2s_has_3rd_dmd,
                 )
 
+    # B2S owns the ScoreView window ONLY for Type A (self-contained B2S scores/overlay) or when
+    # DmdDevice.ini explicitly disabled virtualdmd alongside a 3-screen B2S (e.g. Centaur).
+    # Type B 3-screen frames (DMDImage without B2S scores, e.g. Fish Tales / Big Bang Bar) stay on Nixie!
+    use_b2s_scoreview = b2s_has_3rd_dmd and (
+        b2s_self_contained_dmd or (matched_dmd_ov is not None and matched_dmd_ov.enabled is False)
+    )
+
     # Plan optional dual-mode Nixie .nix FullDMD layout (static PNG on direct launch, DMD-only on Popper)
     nix_planned = False
-    if cabinet.generate_nix and not b2s_has_3rd_dmd and not (matched_dmd_ov and matched_dmd_ov.enabled is False):
+    if cabinet.generate_nix and not use_b2s_scoreview and not (matched_dmd_ov and matched_dmd_ov.enabled is False):
         static_img, video_bg, existing_bg_rel = _find_dmd_bg_media()
         nix_bg_rel: str | None = existing_bg_rel
         if static_img is not None:
@@ -5106,16 +5138,16 @@ def _table_file_transfers(
                         f"DmdDevice.ini override needs display check: wrote {target_ini} [ScoreView] ({sv.description}), but {sv.note}"
                     )
             elif sv.status == "matches_global":
-                if b2s_has_3rd_dmd:
+                if use_b2s_scoreview:
                     dmd_ini_handled = True
                     _apply_scoreview_ini(
-                        {"Priority.B2S": "30"},
-                        "Priority.B2S=30 (3-screen B2S DMD)",
+                        {"Priority.B2S": "40"},
+                        "Priority.B2S=40 (3-screen B2S DMD)",
                         "Prioritize 3-screen B2S DMD on ScoreView",
                         "3-screen B2S",
                     )
                     plan.warnings.append(
-                        f"detected 3-screen B2S DMD: set Priority.B2S=30 in {plan.stem}.ini [ScoreView]"
+                        f"detected 3-screen B2S DMD: set Priority.B2S=40 in {plan.stem}.ini [ScoreView]"
                     )
                 else:
                     plan.warnings.append(
@@ -5138,15 +5170,15 @@ def _table_file_transfers(
                 f"DmdDevice.ini has per-ROM override ({summary}); review 10.9 ScoreView settings"
             )
 
-    if cabinet.migrate_dmd_positions and b2s_has_3rd_dmd and not dmd_ini_handled:
+    if cabinet.migrate_dmd_positions and use_b2s_scoreview and not dmd_ini_handled:
         _apply_scoreview_ini(
-            {"Priority.B2S": "30"},
-            "Priority.B2S=30 (3-screen B2S DMD)",
+            {"Priority.B2S": "40"},
+            "Priority.B2S=40 (3-screen B2S DMD)",
             "Prioritize 3-screen B2S DMD on ScoreView",
             "3-screen B2S",
         )
         plan.warnings.append(
-            f"detected 3-screen B2S DMD: set Priority.B2S=30 in {plan.stem}.ini [ScoreView]"
+            f"detected 3-screen B2S DMD: set Priority.B2S=40 in {plan.stem}.ini [ScoreView]"
         )
 
     if cabinet.vpm_rom_registry:
@@ -7141,7 +7173,7 @@ def write_html_report(
         ),
         (
             "configure-scoreview",
-            f"<strong>Set ScoreView (DMD) once globally (Windowed mode):</strong> VPX 10.9 renders PinMAME, FlexDMD, and 3-screen B2S DMDs through its built-in <strong>ScoreView</strong> window (not Freezy's <code>DmdDevice.ini</code>). Launch a B2S table, press <strong>F12</strong> (opening F12 while a B2S table is running makes <strong>B2S Backglass &amp; FullDMD</strong> appear in the priority list), set ScoreView to <strong>Windowed</strong> mode with your display, position, 4:1 size, and DMD brightness/style, and set <strong>Renderer priority</strong> to <code>B2S Backglass &amp; FullDMD = 30</code>, <code>Nixie = 20</code>, <code>PinUp Player = 10</code>, <code>Frontend = 0</code> (keeps Nixie DMD visible above PinUp Player &amp; Frontend while letting 3-screen B2S win when present). <strong>Save globally</strong> to <code>VPinballX.ini</code>.{dmd_note}",
+            f"<strong>Set ScoreView (DMD) once globally (Windowed mode):</strong> VPX 10.9 renders PinMAME, FlexDMD, and 3-screen B2S DMDs through its built-in <strong>ScoreView</strong> window (not Freezy's <code>DmdDevice.ini</code>). Launch a B2S table, press <strong>F12</strong> (opening F12 while a B2S table is running makes <strong>B2S Backglass &amp; FullDMD</strong> appear in the priority list), set ScoreView to <strong>Windowed</strong> mode with your display, position, 4:1 size, and DMD brightness/style, and set <strong>Renderer priority</strong> to <code>Nixie = 30</code>, <code>B2S Backglass &amp; FullDMD = 20</code>, <code>PinUp Player = 10</code>, <code>Frontend = 0</code> (keeps PinMAME/FlexDMD DMDs visible on 2-screen and frame-only 3-screen B2S tables; self-contained 3-screen B2S tables like Taxi get per-table <code>Priority.B2S = 40</code>). <strong>Save globally</strong> to <code>VPinballX.ini</code>.{dmd_note}",
             None,
         ),
         (
@@ -7606,10 +7638,10 @@ PinUP Popper checklist (this script does not edit PUPDatabase.db)
      the playfield, backglass, and ScoreView (DMD) once globally via F12 /
      Display Settings (keep ScoreView in Windowed mode). While a B2S table is
      running, open F12 -> Display Settings -> ScoreView -> Renderer priority,
-     set B2S Backglass & FullDMD = 30, Nixie = 20, PinUp Player = 10,
-     Frontend = 0, and save globally so Nixie DMDs stay visible above PinUp
-     Player/Frontend while 3-screen B2S tables show their 3rd screen.
-     ScreenRes.txt is not copied.{sr_line}{dmd_line}
+     set Nixie = 30, B2S Backglass & FullDMD = 20, PinUp Player = 10,
+     Frontend = 0, and save globally (keeps PinMAME/FlexDMD DMDs visible on
+     frame-only 3-screen B2S tables, while self-contained 3-screen B2S tables
+     like Taxi use per-table Priority.B2S = 40). ScreenRes.txt is not copied.{sr_line}{dmd_line}
   3. In Popper, add a new emulator. Point it at {root}. Do not reuse
      Scripts\\vpx_launch.bat. Launch VPinballX_BGFX64.exe with -play "[GAMEFULLNAME]".
      Turn on subfolder scanning when you import tables.
@@ -9271,10 +9303,16 @@ def run_self_test() -> int:
         assert sv_diner_labeled.status == "migrated_diff_display"
         assert "Backglass monitor" in sv_diner_labeled.note and "FullDMD display" in sv_diner_labeled.note
 
-        # 3-screen B2S DMD detection + Priority.B2S=20 instead of disabling ScoreView
+        # 3-screen B2S DMD detection: Type A (with B2S scores) vs Type B (frame-only expecting PinMAME DMD)
         b2s_3scr = games / "Taxi3.directb2s"
         b2s_3scr.write_text(
-            '<DirectB2SData><Images><DMDImage Value="AAAA" /></Images></DirectB2SData>',
+            '<DirectB2SData><Scores><Score Parent="DMD" ID="1" /></Scores>'
+            '<Images><DMDImage Value="AAAA" /></Images></DirectB2SData>',
+            encoding="utf-8",
+        )
+        b2s_type_b = games / "FishFrame.directb2s"
+        b2s_type_b.write_text(
+            '<DirectB2SData><Images><DMDImage Value="CCCC" /></Images></DirectB2SData>',
             encoding="utf-8",
         )
         b2s_2scr = games / "Drac2.directb2s"
@@ -9282,18 +9320,24 @@ def run_self_test() -> int:
             '<DirectB2SData><Images><BackglassImage Value="BBBB" /></Images></DirectB2SData>',
             encoding="utf-8",
         )
-        assert directb2s_has_dmd(b2s_3scr) is True
-        assert directb2s_has_dmd(b2s_2scr) is False
+        assert directb2s_dmd_info(b2s_3scr) == (True, True)
+        assert directb2s_dmd_info(b2s_type_b) == (True, False)
+        assert directb2s_dmd_info(b2s_2scr) == (False, False)
         sv_taxi_3scr = build_scoreview_override(ovs["taxi_l4"], global_override=g_ov, b2s_has_dmd=True)
-        assert sv_taxi_3scr.status == "migrated" and sv_taxi_3scr.settings == {"Priority.B2S": "30"}
+        assert sv_taxi_3scr.status == "migrated" and sv_taxi_3scr.settings == {"Priority.B2S": "40"}
         taxi3_vpx = games / "Taxi3.vpx"
         taxi3_vpx.write_bytes(b"fake")
+        fish_vpx = games / "FishFrame.vpx"
+        fish_vpx.write_bytes(b"fake")
         sv_cab_force.cache = DirCache()
         sv_cab_force.rom_overrides["taxi3"] = "taxi_l4"
         p_taxi3 = analyze_table(taxi3_vpx, sv_cab_force, {})
         t3_ini = next(tr for tr in p_taxi3.transfers if tr.kind == "ini")
-        assert t3_ini.payload is not None and b"Priority.B2S = 30" in t3_ini.payload
+        assert t3_ini.payload is not None and b"Priority.B2S = 40" in t3_ini.payload
         assert b"ScoreViewOutput = 0" not in t3_ini.payload
+        # Type B frame-only 3-screen B2S (no B2S scores, virtualdmd not disabled) stays on Nixie!
+        p_fish = analyze_table(fish_vpx, sv_cab_force, {})
+        assert not any(tr.kind == "ini" and tr.payload and b"Priority.B2S" in tr.payload for tr in p_fish.transfers)
 
         # KeepDisplays mapping tests (Popper screen 5 = Menu, GKeepDisplays=NONE skips .nix)
         assert keep_displays_media_folders("", "5") == ["menu"]
