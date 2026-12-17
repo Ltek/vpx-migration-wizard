@@ -55,10 +55,10 @@ PRIMARY_PATH_KEYS: tuple[str, ...] = (
 CONFIG_OVERRIDE_MARKERS: tuple[str, ...] = (
     "DmdDevice.ini has",
     "DmdDevice.ini override needs",
-    "B2STableSettings.xml",
+    "B2STableSettings.xml; review",
     "Popper AltRunMode",
     "Popper custom launch",
-    "VPinMAME registry",
+    "VPinMAME registry has",
     "legacy B2S .res",
 )
 
@@ -671,6 +671,9 @@ class MigratorAppState:
         self.last_dmd_global: str | None = None
         self.last_screenres: str | None = None
         self.last_dof_check: core.DofCheckResult | None = None
+        self.last_vpx109_ini_check: core.Vpx109IniCheckResult | None = None
+        self.last_dmd_monitor: core.DisplayMonitor | None = None
+        self.last_vpx109_display_ids: dict[tuple[int, int], str] = {}
         self.last_media_only: bool = False
         self.last_downgraded: bool = False
         self.last_skipped_ignore: int = 0
@@ -907,6 +910,7 @@ class MigratorAppState:
             "orphans": list(self.last_orphans),
             "report_paths": dict(self.last_report_paths),
             "hardlink_issue": self._hardlink_issue(),
+            "vpx109_ini_check": core.vpx109_ini_check_to_dict(self.last_vpx109_ini_check),
         }
 
     def get_state_payload(self, include_tables: bool = True) -> dict[str, Any]:
@@ -1150,6 +1154,9 @@ class MigratorAppState:
                 self.last_dmd_global = cabinet.dmddevice_global
                 self.last_screenres = cabinet.screenres_summary
                 self.last_dof_check = cabinet.dof_check
+                self.last_vpx109_ini_check = cabinet.vpx109_ini_check
+                self.last_dmd_monitor = cabinet.default_dmd_monitor
+                self.last_vpx109_display_ids = dict(cabinet.vpx109_display_ids)
                 self.last_media_only = media_only
                 self.last_downgraded = downgraded
                 self.last_skipped_ignore = skipped_ignore
@@ -1220,6 +1227,7 @@ class MigratorAppState:
                     dmd_global=self.last_dmd_global,
                     screenres=self.last_screenres,
                     dof_check=self.last_dof_check,
+                    vpx109_ini_check=self.last_vpx109_ini_check,
                     migrated_stems=self.migrated_stems,
                     partial_new_counts=self.partial_new_counts,
                 )
@@ -1227,6 +1235,75 @@ class MigratorAppState:
                 self.allowed_open_paths.add(str(report_html.resolve()))
             self.last_report_paths = dict(out)
             return out
+
+    def check_vpx109_ini(self, ini_path_str: str = "") -> dict[str, Any]:
+        """Inspect VPX 10.9 global ``VPinballX.ini`` (auto-detected or explicit path)."""
+
+        with self.lock:
+            dest_tables = self.last_dest or (
+                Path(self.paths["dest_tables"]) if self.paths.get("dest_tables") else None
+            )
+            explicit = Path(ini_path_str.strip()) if ini_path_str.strip() else None
+            ini_path = core.find_vpx109_ini(explicit, dest_tables)
+            check = core.inspect_vpx109_ini(
+                ini_path,
+                dest_tables=dest_tables,
+                dof_check=self.last_dof_check,
+                default_dmd_monitor=self.last_dmd_monitor,
+                display_ids_by_origin=self.last_vpx109_display_ids,
+            )
+            self.last_vpx109_ini_check = check
+            return {"vpx109_ini_check": core.vpx109_ini_check_to_dict(check)}
+
+    def apply_vpx109_ini_fixes(
+        self, fix_ids: list[str], ini_path_str: str = ""
+    ) -> dict[str, Any]:
+        """Create a timestamped backup and apply selected fixes to VPX 10.9 ``VPinballX.ini``."""
+
+        wanted = {str(fid).strip() for fid in fix_ids if str(fid).strip()}
+        if not wanted:
+            raise ValueError("No fixes selected.")
+        with self.lock:
+            dest_tables = self.last_dest or (
+                Path(self.paths["dest_tables"]) if self.paths.get("dest_tables") else None
+            )
+            explicit = Path(ini_path_str.strip()) if ini_path_str.strip() else None
+            ini_path = explicit or (
+                self.last_vpx109_ini_check.ini_path
+                if self.last_vpx109_ini_check is not None
+                else None
+            ) or core.find_vpx109_ini(None, dest_tables)
+            if ini_path is None or not ini_path.is_file():
+                raise ValueError("VPinballX.ini not found. Specify its path first.")
+            current_check = core.inspect_vpx109_ini(
+                ini_path,
+                dest_tables=dest_tables,
+                dof_check=self.last_dof_check,
+                default_dmd_monitor=self.last_dmd_monitor,
+                display_ids_by_origin=self.last_vpx109_display_ids,
+            )
+            selected = [fx for fx in current_check.fixes if fx.id in wanted]
+            if not selected:
+                raise ValueError("Selected fix IDs are no longer applicable.")
+            backup_path, keys_updated = core.apply_vpx109_ini_fixes(ini_path, selected)
+            refreshed = core.inspect_vpx109_ini(
+                ini_path,
+                dest_tables=dest_tables,
+                dof_check=self.last_dof_check,
+                default_dmd_monitor=self.last_dmd_monitor,
+                display_ids_by_origin=self.last_vpx109_display_ids,
+            )
+            self.last_vpx109_ini_check = refreshed
+            return {
+                "backup_path": str(backup_path),
+                "backup_name": backup_path.name,
+                "keys_updated": keys_updated,
+                "message": (
+                    f"Updated {keys_updated} setting(s) in {ini_path.name} "
+                    f"(backup saved as {backup_path.name})."
+                ),
+                "vpx109_ini_check": core.vpx109_ini_check_to_dict(refreshed),
+            }
 
     def set_transfer_mode(self, mode: str) -> dict[str, Any]:
         """Re-apply copy/hardlink/move policy on already-scanned plans instantaneously (no disk I/O)."""
@@ -1433,6 +1510,7 @@ class MigratorAppState:
                     dmd_global=self.last_dmd_global,
                     screenres=self.last_screenres,
                     dof_check=self.last_dof_check,
+                    vpx109_ini_check=self.last_vpx109_ini_check,
                     migrated_stems=self.migrated_stems,
                     partial_new_counts=self.partial_new_counts,
                 )
@@ -1798,6 +1876,22 @@ def render_spa_html(
   </div>
 
   <div id="summary-cards" class="cards"></div>
+
+  <details id="vpx109-ini-box" class="checklist-box" style="display:none; margin-bottom:12px;">
+    <summary>VPX 10.9 <code>VPinballX.ini</code> Health Check <span id="vpx109-ini-badge" class="badge b-empty" style="margin-left:6px;"></span></summary>
+    <div style="padding:10px 14px 12px 14px;">
+      <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+        <div class="row" style="gap:6px; flex:1; min-width:260px;">
+          <span class="muted" style="font-size:12px;">File:</span>
+          <input id="vpx109-ini-path" type="text" placeholder="%APPDATA%\VPinballX\10.9\VPinballX.ini" style="flex:1; min-width:220px; font-size:12px;">
+          <button id="btn-recheck-vpx109-ini" type="button" class="btn-sm">Re-check</button>
+        </div>
+        <button id="btn-apply-vpx109-ini" type="button" class="btn-primary btn-sm">Apply Selected Fixes (creates backup)</button>
+      </div>
+      <div id="vpx109-ini-status" class="muted" style="font-size:12px; margin-bottom:8px;"></div>
+      <div id="vpx109-ini-fixes" class="chk-list" style="padding:0;"></div>
+    </div>
+  </details>
 
   <details id="checklist-box" class="checklist-box">
     <summary>Post-Migration Checklist <span class="chk-progress" id="chk-progress">(0/0 completed)</span></summary>
@@ -2240,6 +2334,82 @@ def render_spa_html(
     document.getElementById('progress-item').textContent = job.current_item || '';
   }}
 
+  function renderVpx109IniCheck(chk) {{
+    const box = document.getElementById('vpx109-ini-box');
+    const badge = document.getElementById('vpx109-ini-badge');
+    const pathEl = document.getElementById('vpx109-ini-path');
+    const statusEl = document.getElementById('vpx109-ini-status');
+    const listEl = document.getElementById('vpx109-ini-fixes');
+    const btnApply = document.getElementById('btn-apply-vpx109-ini');
+    if (!box) return;
+    if (!chk || (!chk.exists && !chk.ini_path)) {{
+      box.style.display = 'none';
+      return;
+    }}
+    box.style.display = 'block';
+    pathEl.value = chk.ini_path || '';
+    if (!chk.exists) {{
+      badge.className = 'badge b-empty';
+      badge.textContent = 'Not found';
+      statusEl.textContent = 'VPinballX.ini not found at that path. Enter a custom -PrefPath VPinballX.ini path and click Re-check.';
+      listEl.innerHTML = '';
+      btnApply.disabled = true;
+      return;
+    }}
+    if (chk.error) {{
+      badge.className = 'badge b-err';
+      badge.textContent = 'Read error';
+      statusEl.textContent = chk.error;
+      listEl.innerHTML = '';
+      btnApply.disabled = true;
+      return;
+    }}
+    const pendingT1 = Number(chk.pending_tier1 || 0);
+    if (pendingT1 > 0) {{
+      badge.className = 'badge b-shared';
+      badge.textContent = `${{pendingT1}} recommended fix(es)`;
+      box.open = true;
+    }} else {{
+      badge.className = 'badge b-split';
+      badge.textContent = 'Recommended settings OK';
+    }}
+    statusEl.innerHTML = 'Applying fixes always saves a timestamped backup (<code>VPinballX.ini.bak-YYYYMMDD-HHMMSS</code>) next to the file first and leaves all other settings untouched.';
+    const fixes = chk.fixes || [];
+    listEl.innerHTML = fixes.map(fx => {{
+      const isOk = !fx.needs_fix;
+      const checked = fx.needs_fix && fx.tier === 1 ? 'checked' : '';
+      const disabled = isOk ? 'disabled' : '';
+      const tierBadge = isOk
+        ? `<span class="badge b-split" style="margin-left:6px;">OK</span>`
+        : (fx.tier === 1
+          ? `<span class="badge b-shared" style="margin-left:6px;">Recommended</span>`
+          : `<span class="badge b-empty" style="margin-left:6px;">Optional</span>`);
+      const diffs = Object.entries(fx.updates || {{}}).map(([k, v]) => {{
+        const cur = (fx.current && fx.current[k]) || '(unset)';
+        if (cur.toLowerCase() === String(v).toLowerCase()) {{
+          return `<code>${{esc(k)}} = ${{esc(v)}}</code>`;
+        }}
+        return `<code>${{esc(k)}}: ${{esc(cur)}} &rarr; ${{esc(v)}}</code>`;
+      }}).join(' &middot; ');
+      return `
+        <label class="chk-row ${{isOk ? 'done' : ''}}" style="align-items:flex-start;">
+          <input type="checkbox" class="vpx109-fix-chk" data-fix-id="${{esc(fx.id)}}" ${{checked}} ${{disabled}}>
+          <span>
+            <strong>${{esc(fx.title)}}</strong>${{tierBadge}}
+            <div class="muted" style="font-size:12px; margin-top:2px;">[${{esc(fx.section)}}] ${{diffs}}</div>
+            <div class="muted" style="font-size:11px; margin-top:2px;">${{esc(fx.reason)}}</div>
+          </span>
+        </label>
+      `;
+    }}).join('');
+    function syncApplyBtn() {{
+      const anyChecked = Array.from(listEl.querySelectorAll('.vpx109-fix-chk:checked:not(:disabled)')).length > 0;
+      btnApply.disabled = !anyChecked;
+    }}
+    listEl.querySelectorAll('.vpx109-fix-chk').forEach(el => el.addEventListener('change', syncApplyBtn));
+    syncApplyBtn();
+  }}
+
   function renderChecklist(items) {{
     const box = document.getElementById('checklist-box');
     const list = document.getElementById('chk-list');
@@ -2330,6 +2500,7 @@ def render_spa_html(
     }}
 
     if (checklist !== null) renderChecklist(checklist || []);
+    renderVpx109IniCheck(summary && summary.vpx109_ini_check ? summary.vpx109_ini_check : null);
     renderSummaryAndPills(summary);
     renderTableRows();
     updateSelectionSummary();
@@ -2664,6 +2835,39 @@ def render_spa_html(
   document.getElementById('opt-generate_nix').addEventListener('change', syncDependentScanOptions);
   document.getElementById('btn-unlock-paths').addEventListener('click', unlockForRescan);
   document.getElementById('btn-unlock-scan').addEventListener('click', unlockForRescan);
+  document.getElementById('btn-recheck-vpx109-ini').addEventListener('click', async () => {{
+    hideBanner();
+    try {{
+      const iniPath = document.getElementById('vpx109-ini-path').value.trim();
+      const res = await api('/api/check-vpx109-ini', {{
+        method: 'POST',
+        body: JSON.stringify({{ ini_path: iniPath }}),
+      }});
+      if (appState.scan_summary) appState.scan_summary.vpx109_ini_check = res.vpx109_ini_check;
+      renderVpx109IniCheck(res.vpx109_ini_check);
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+    }}
+  }});
+  document.getElementById('btn-apply-vpx109-ini').addEventListener('click', async () => {{
+    hideBanner();
+    const checkedIds = Array.from(
+      document.querySelectorAll('#vpx109-ini-fixes .vpx109-fix-chk:checked:not(:disabled)')
+    ).map(el => el.dataset.fixId);
+    if (!checkedIds.length) return;
+    try {{
+      const iniPath = document.getElementById('vpx109-ini-path').value.trim();
+      const res = await api('/api/fix-vpx109-ini', {{
+        method: 'POST',
+        body: JSON.stringify({{ ini_path: iniPath, fix_ids: checkedIds }}),
+      }});
+      if (appState.scan_summary) appState.scan_summary.vpx109_ini_check = res.vpx109_ini_check;
+      renderVpx109IniCheck(res.vpx109_ini_check);
+      showBanner(res.message || 'Updated VPinballX.ini.', 'ok');
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+    }}
+  }});
   document.querySelectorAll('input[name="mode"]').forEach(r => r.addEventListener('change', async () => {{
     document.querySelectorAll('.mode-card').forEach(c => c.classList.toggle('active', c.querySelector('input').checked));
     if (!tables.length) return;
@@ -3132,6 +3336,20 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     state.cancel_job()
                     self._send_json({"ok": True})
                     return
+                if path == "/api/check-vpx109-ini":
+                    res = state.check_vpx109_ini(str(body.get("ini_path") or ""))
+                    self._send_json(res)
+                    return
+                if path == "/api/fix-vpx109-ini":
+                    fix_ids = body.get("fix_ids") or []
+                    if not isinstance(fix_ids, list):
+                        raise ValueError("fix_ids must be a list.")
+                    res = state.apply_vpx109_ini_fixes(
+                        [str(x) for x in fix_ids],
+                        ini_path_str=str(body.get("ini_path") or ""),
+                    )
+                    self._send_json(res)
+                    return
                 if path == "/api/export":
                     stems = body.get("stems")
                     res = state.export_reports(stems=stems if isinstance(stems, list) else None)
@@ -3424,6 +3642,26 @@ def run_ui_self_test() -> int:
                 time.sleep(0.05)
             assert job_data["job"]["status"] == "done", job_data
             assert all(t["migrated"] is True and t["selected"] is False for t in job_data["tables"]), job_data["tables"]
+
+            # 8d. VPX 10.9 VPinballX.ini Health Check & Optional Fixer API
+            test_vpx_ini = root / "VPinballX_test_ui.ini"
+            test_vpx_ini.write_text(
+                "[ScoreView]\nScoreViewOutput = 1\nScoreViewFullScreen = 1\nPriority.B2S = 30\n",
+                encoding="utf-8",
+            )
+            chk_res = post_json("/api/check-vpx109-ini", {"ini_path": str(test_vpx_ini)})
+            assert chk_res["vpx109_ini_check"]["exists"] is True
+            assert chk_res["vpx109_ini_check"]["pending_tier1"] >= 2, chk_res
+            fix_res = post_json(
+                "/api/fix-vpx109-ini",
+                {
+                    "ini_path": str(test_vpx_ini),
+                    "fix_ids": ["scoreview_priorities", "scoreview_windowed"],
+                },
+            )
+            assert Path(fix_res["backup_path"]).is_file(), fix_res
+            fixed_txt = test_vpx_ini.read_text(encoding="utf-8")
+            assert "Priority.Nixie = 30" in fixed_txt and "ScoreViewFullScreen = 0" in fixed_txt
         finally:
             httpd.shutdown()
             httpd.server_close()

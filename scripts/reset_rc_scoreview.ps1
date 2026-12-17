@@ -44,7 +44,10 @@ Write-Host "Target: $TablesDir"
 Write-Host ""
 
 $nixFiles = @(Get-ChildItem -LiteralPath $TablesDir -Recurse -File -Filter "*.nix")
-$svMedia  = @(Get-ChildItem -LiteralPath $TablesDir -Recurse -File -Filter "(ScoreView) *")
+$svMedia  = @(
+    Get-ChildItem -LiteralPath $TablesDir -Recurse -File -Filter "(ScoreView) *"
+    Get-ChildItem -LiteralPath $TablesDir -Recurse -File -Filter "(Nixie) *"
+)
 
 $popperInis = @(
     Get-ChildItem -LiteralPath $TablesDir -Recurse -File -Filter "*_Popper.ini" | Where-Object {

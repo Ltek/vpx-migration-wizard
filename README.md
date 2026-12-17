@@ -34,11 +34,10 @@ python3 migrate_vpx109.py
 ## ✨ New & Improved
 
 - **Windows Portable ZIPs:** Ready-to-run builds (slim `11 MB` or bundled with `ffmpeg.exe`) — no Python install needed.
-- **`DmdDevice.ini` → `[ScoreView]` Migration:** Auto-converts DMD overrides using Windows monitors + `PinUpPlayer.ini`.
-- **Safe In-Place Updates:** Merge `[ScoreView]` and `.nix` layouts into already-migrated 10.9 folders without overwriting settings.
-- **Dual-Mode Nixie `.nix` Layouts:** Static FullDMD PNG on direct launch, DMD-only over Popper's `.mp4` via Popper.
-- **3-Screen B2S Detection:** Automatically sets `Priority.B2S = 40` on self-contained 3-screen `.directb2s` tables while keeping frame-only DMD tables on `Nixie`.
-- **DirectOutput (DOF) Pre-Flight Check:** Flags `Config` vs `directoutputconfig` and missing `<IniFilesPath>` before you launch.
+- **`VPinballX.ini` Health Check & Fixer:** Checks `%APPDATA%\VPinballX\10.9\VPinballX.ini` (ScoreView priorities, Windowed mode, DOFPath, Frontend folder) and applies selected fixes with a timestamped backup.
+- **`DmdDevice.ini`, `B2STableSettings.xml` & PinMAME Overrides:** Auto-migrates `[ScoreView]`, `[Plugin.B2S]`, and `[Plugin.PinMAME] Cheat=1` into per-table `.ini` files (preserving existing 10.9 tweaks).
+- **Frontend `(ScoreView)` Videos & Dual-Mode `.nix` Layouts:** Maps Popper's browsing DMD videos to `(ScoreView)` for VPX 10.9's Mini Frontend while keeping `.nix` in-game backgrounds separate as `(Nixie)`.
+- **3-Screen B2S & DOF Pre-Flight Checks:** Sets `Priority.B2S = 40` only on self-contained 3-screen B2S tables (leaving frame-only DMDs on `Nixie`), and checks DirectOutput before you launch.
 - **Smarter Incremental Re-Scans:** Highlights `NEW` files at the top and excludes existing 10.9 files from `Est. New Space`.
 
 ---
@@ -250,9 +249,10 @@ Then copy `VisualPinball109\Tables` onto your cabinet PC (on macOS, you can stri
 | `--dry-run` / `--execute` | Preview only (default) vs apply transfers. |
 | `--hardlink` / `--move` | Hardlink immutable files on the same NTFS volume, or move single-table files (shared files stay copied). |
 | `--only "Table Name"` | Apply to specific table(s) (repeatable; exact stem without `.vpx`). |
-| `--migrate-dmd-positions` | Convert `VPinMAME/DmdDevice.ini` overrides into per-table `[ScoreView]` `.ini` settings (and set `Priority.B2S = 20` on 3-screen B2S tables). |
-| `--force-dmd-ini` | Also merge `[ScoreView]` into already-existing 10.9 `.ini` files and refresh `.nix` layouts (preserves other 10.9 settings). |
-| `--generate-nix` | Generate dual-mode `<TableName>.nix` FullDMD layouts from Popper DMD media (uses `ffmpeg` / `PinUPSystem\Recordings\ffmpeg.exe` for `.mp4` frame extraction). |
+| `--migrate-dmd-positions` | Convert `VPinMAME/DmdDevice.ini` overrides into per-table `[ScoreView]` `.ini` settings (and set `Priority.B2S = 40` on self-contained 3-screen B2S tables). |
+| `--force-dmd-ini` | Also merge `[ScoreView]`/`[Plugin.B2S]`/`[Plugin.PinMAME]` into already-existing 10.9 `.ini` files and refresh `.nix` layouts (preserves other 10.9 settings). |
+| `--generate-nix` | Generate dual-mode `<TableName>.nix` FullDMD layouts from Popper `KeepDisplays` media (saves static PNG as `(Nixie)` via `ffmpeg`). |
+| `--vpx109-ini FILE` / `--fix-vpx109-ini` | Inspect a specific `VPinballX.ini` (auto-detected on Windows) and apply recommended Tier 1 fixes with a timestamped `.bak-*` backup. |
 | `--dmd-origin X,Y` | Optional DMD monitor origin override (e.g. `6400,0`) when scanning off-cabinet without `PinUpPlayer.ini`. |
 | `--no-media` / `--media-only` / `--skip-menu-media` | Skip copying Popper media, sync media later into existing 10.9 folders, or skip Popper's `Menu` folder. |
 | `--recursive` / `--include-tests` | Scan subfolders under Tables, or include Popper `IgnoreFileScan` tables. |

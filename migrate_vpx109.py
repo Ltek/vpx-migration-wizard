@@ -97,7 +97,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.7-rc4"
+__version__ = "1.0.7-rc5"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -179,6 +179,7 @@ MEDIA_TYPES = {
     "backglass": "Backglass",
     "playfield": "Playfield",
     "wheel": "Wheel",
+    "scoreview": "ScoreView",
     "dmd": "DMD",
     "fulldmd": "FullDMD",
     "audio": "Audio",
@@ -189,6 +190,9 @@ MEDIA_TYPES = {
     "menu": "Menu",
     "topper": "Topper",
 }
+
+# Priority order of Popper media folders mapped to VPX 10.9 Frontend's `(ScoreView)` browsing slot.
+SCOREVIEW_BROWSING_FOLDERS = ("scoreview", "dmd", "fulldmd", "menu")
 
 SIDECAR_SUFFIXES = {".directb2s", ".ini", ".res", ".info", ".vbs", ".pdf", ".png", ".txt", ".jpg"}
 AUDIO_EXT = {".mp3", ".ogg", ".wav", ".wma", ".flac"}
@@ -284,7 +288,7 @@ class Transfer:
     note: str = ""
     shared: bool = False
     payload: bytes | None = None
-    merge_section: tuple[str, dict[str, str], str] | None = None
+    merge_sections: list[tuple[str, dict[str, str], str]] = field(default_factory=list)
     already_exists: bool = False
     status: str = ""
     size_bytes: int = 0
@@ -2171,12 +2175,14 @@ def split_set_parents(
     return parents
 
 
-def load_b2s_settings(tables_dir: Path) -> set[str]:
-    """Return case-folded ROM names that have per-table entries in ``B2STableSettings.xml``."""
+def parse_b2s_table_settings_xml(xml_text: str) -> dict[str, dict[str, str]]:
+    """Parse ``B2STableSettings.xml`` and return case-folded ROM -> VPX 10.9 ``[Plugin.B2S]`` overrides.
 
-    xml_path = tables_dir / "B2STableSettings.xml"
-    if not xml_path.is_file():
-        return set()
+    Boilerplate per-table blocks that B2S Server writes automatically with only default values
+    (e.g. ``HideGrill=2``, ``UsedLEDType=0``, empty ``<Animations />``) are omitted so they do not
+    trigger false-positive warnings or unnecessary ``.ini`` files.
+    """
+
     global_tags = {
         "arepluginson",
         "defaultstartmode",
@@ -2196,15 +2202,76 @@ def load_b2s_settings(tables_dir: Path) -> set[str]:
         "formnodisplay",
     }
     try:
-        root = ET.fromstring(read_text(xml_path))
-    except (OSError, ET.ParseError):
-        return set()
-    roms: set[str] = set()
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return {}
+    overrides: dict[str, dict[str, str]] = {}
     for child in root:
         tag = child.tag.strip().casefold()
-        if tag and tag not in global_tags and len(child) > 0:
-            roms.add(tag)
-    return roms
+        if not tag or tag in global_tags or len(child) == 0:
+            continue
+        settings: dict[str, str] = {}
+        child_map = {sub.tag.strip().casefold(): sub for sub in child}
+        # HideGrill: 0 = Visible (ShowGrill=1), 1 = Hidden (ShowGrill=0), 2 = Default (skip)
+        hg = child_map.get("hidegrill")
+        if hg is not None and hg.text:
+            hg_val = hg.text.strip()
+            if hg_val == "0":
+                settings["ShowGrill"] = "1"
+            elif hg_val == "1":
+                settings["ShowGrill"] = "0"
+        # DualMode: 0 = NotSet, 1 = Authentic, 2 = Fantasy (same enum in VPX 10.9 [Plugin.B2S])
+        dm = child_map.get("dualmode")
+        if dm is not None and dm.text:
+            dm_val = dm.text.strip()
+            if dm_val in {"1", "2"}:
+                settings["DualMode"] = dm_val
+        # UsedLEDType: 0 = Undefined/Auto, 1 = Rendered, 2 = Dream7 (same enum in VPX 10.9 [Plugin.B2S])
+        led = child_map.get("usedledtype")
+        if led is not None and led.text:
+            led_val = led.text.strip()
+            if led_val in {"1", "2"}:
+                settings["UsedLEDType"] = led_val
+        # <Animations>: <AllAnimations SlowDown="N" /> and <Animation Name="X" SlowDown="N" />
+        anims = child_map.get("animations")
+        if anims is not None and len(anims) > 0:
+            anim_pairs: list[str] = []
+            for anim in anims:
+                atag = anim.tag.strip().casefold()
+                if atag == "allanimations":
+                    raw_sd = (anim.attrib.get("SlowDown") or anim.attrib.get("slowdown") or "").strip()
+                    try:
+                        sd = int(raw_sd)
+                    except ValueError:
+                        sd = 0
+                    if sd > 1:
+                        settings["AllAnimationSlowDown"] = str(min(sd, 100))
+                elif atag == "animation":
+                    aname = (anim.attrib.get("Name") or anim.attrib.get("name") or "").strip()
+                    raw_sd = (anim.attrib.get("SlowDown") or anim.attrib.get("slowdown") or "").strip()
+                    try:
+                        sd = int(raw_sd)
+                    except ValueError:
+                        sd = 0
+                    if aname and sd > 1:
+                        anim_pairs.append(f"{aname}={sd}")
+            if anim_pairs:
+                settings["AnimationSlowDowns"] = ";".join(anim_pairs)
+        if settings:
+            overrides[tag] = settings
+    return overrides
+
+
+def load_b2s_settings(tables_dir: Path) -> dict[str, dict[str, str]]:
+    """Load non-default per-ROM B2S overrides from ``B2STableSettings.xml``."""
+
+    xml_path = tables_dir / "B2STableSettings.xml"
+    if not xml_path.is_file():
+        return {}
+    try:
+        return parse_b2s_table_settings_xml(read_text(xml_path))
+    except OSError:
+        return {}
 
 
 DMDDEVICE_GLOBAL_SECTIONS = {
@@ -3840,8 +3907,381 @@ def format_dof_checklist_cli(dof_check: DofCheckResult | None) -> str:
     return "\n".join(lines)
 
 
-def load_vpinmame_rom_registry() -> dict[str, str]:
-    """On Windows, inspect ``HKCU\\Software\\Freeware\\Visual PinMame\\<rom>`` for notable overrides."""
+@dataclass
+class Vpx109IniFix:
+    """One checkable / auto-fixable setting group in VPX 10.9's global ``VPinballX.ini``."""
+
+    id: str
+    title: str
+    tier: int  # 1 = recommended (checked by default), 2 = optional (unchecked by default)
+    section: str
+    updates: dict[str, str]
+    current: dict[str, str]
+    reason: str
+    needs_fix: bool = True
+
+
+@dataclass
+class Vpx109IniCheckResult:
+    """Inspection result for VPX 10.9's global ``VPinballX.ini``."""
+
+    ini_path: Path | None
+    exists: bool
+    fixes: list[Vpx109IniFix] = field(default_factory=list)
+    error: str = ""
+
+    @property
+    def pending_tier1_count(self) -> int:
+        return sum(1 for fx in self.fixes if fx.tier == 1 and fx.needs_fix)
+
+    @property
+    def pending_total_count(self) -> int:
+        return sum(1 for fx in self.fixes if fx.needs_fix)
+
+
+def find_vpx109_ini(
+    explicit: Path | None = None,
+    dest_tables: Path | None = None,
+) -> Path | None:
+    """Locate VPX 10.9's global ``VPinballX.ini`` (explicit path, ``%APPDATA%\\VPinballX\\10.9``, or dest parent)."""
+
+    if explicit is not None:
+        return explicit
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        cand = Path(appdata) / "VPinballX" / "10.9" / "VPinballX.ini"
+        if cand.is_file():
+            return cand
+    if dest_tables is not None:
+        cand = dest_tables.parent / "VPinballX.ini"
+        if cand.is_file():
+            return cand
+    return None
+
+
+def read_ini_values(path: Path) -> dict[str, dict[str, str]]:
+    """Read an INI file into ``{section_lower: {key_lower: raw_value}}`` without configparser quirks."""
+
+    sections: dict[str, dict[str, str]] = {}
+    cur = ""
+    for raw in read_text(path).splitlines():
+        line = raw.strip()
+        if not line or line.startswith((";", "#")):
+            continue
+        if line.startswith("[") and line.endswith("]"):
+            cur = line[1:-1].strip().casefold()
+            sections.setdefault(cur, {})
+            continue
+        if "=" in line:
+            k, v = line.split("=", 1)
+            sections.setdefault(cur, {})[k.strip().casefold()] = v.strip()
+    return sections
+
+
+def _norm_win_path_key(raw: str) -> str:
+    return raw.strip().strip('"').rstrip("\\/").replace("/", "\\").casefold()
+
+
+def inspect_vpx109_ini(
+    ini_path: Path | None,
+    *,
+    dest_tables: Path | None = None,
+    dof_check: DofCheckResult | None = None,
+    default_dmd_monitor: DisplayMonitor | None = None,
+    display_ids_by_origin: dict[tuple[int, int], str] | None = None,
+) -> Vpx109IniCheckResult:
+    """Inspect VPX 10.9's global ``VPinballX.ini`` for common cabinet misconfigurations."""
+
+    if ini_path is None:
+        return Vpx109IniCheckResult(ini_path=None, exists=False)
+    if not ini_path.is_file():
+        return Vpx109IniCheckResult(ini_path=ini_path, exists=False)
+    try:
+        ini = read_ini_values(ini_path)
+    except OSError as exc:
+        return Vpx109IniCheckResult(ini_path=ini_path, exists=True, error=str(exc))
+
+    def _get(sec: str, key: str) -> str:
+        return ini.get(sec.casefold(), {}).get(key.casefold(), "")
+
+    def _make_fix(
+        fix_id: str,
+        title: str,
+        tier: int,
+        section: str,
+        updates: dict[str, str],
+        reason: str,
+        *,
+        needs_fix_override: bool | None = None,
+    ) -> Vpx109IniFix:
+        current = {k: (_get(section, k) or "(unset)") for k in updates}
+        if needs_fix_override is not None:
+            needs = needs_fix_override
+        else:
+            needs = any(_get(section, k).casefold() != v.casefold() for k, v in updates.items())
+        return Vpx109IniFix(
+            id=fix_id,
+            title=title,
+            tier=tier,
+            section=section,
+            updates=updates,
+            current=current,
+            reason=reason,
+            needs_fix=needs,
+        )
+
+    fixes: list[Vpx109IniFix] = []
+
+    # Tier 1: [ScoreView] Renderer priorities
+    fixes.append(
+        _make_fix(
+            "scoreview_priorities",
+            "ScoreView Renderer Priorities (Nixie=30, B2S=20, PUP=10, Frontend=0)",
+            1,
+            "ScoreView",
+            {
+                "Priority.Nixie": "30",
+                "Priority.B2S": "20",
+                "Priority.PUP": "10",
+                "Priority.VPX.Frontend": "0",
+            },
+            "Keeps PinMAME/FlexDMD DMDs visible on 2-screen and frame-only 3-screen B2S tables; "
+            "self-contained 3-screen B2S tables (like Taxi) override with per-table Priority.B2S = 40.",
+        )
+    )
+
+    # Tier 1: [ScoreView] Windowed Floating mode
+    fixes.append(
+        _make_fix(
+            "scoreview_windowed",
+            "ScoreView Windowed Floating Mode (ScoreViewOutput=1, ScoreViewFullScreen=0)",
+            1,
+            "ScoreView",
+            {
+                "ScoreViewOutput": "1",
+                "ScoreViewFullScreen": "0",
+            },
+            "Windowed floating mode lets ScoreView coexist cleanly with PinUP Popper overlays "
+            "and dual-mode .nix layouts (Borderless Fullscreen blocks overlays and steals focus).",
+        )
+    )
+
+    # Tier 1: [Plugin.DOF] DOFPath (when DirectOutput was detected)
+    if dof_check is not None and dof_check.display_root:
+        cur_dof = _get("Plugin.DOF", "DOFPath")
+        cur_dof_ok = bool(cur_dof) and (
+            _norm_win_path_key(cur_dof) == _norm_win_path_key(dof_check.display_root)
+            or Path(cur_dof).is_dir()
+        )
+        fixes.append(
+            _make_fix(
+                "dof_path",
+                f"DirectOutput Folder ([Plugin.DOF] DOFPath = {dof_check.display_root})",
+                1,
+                "Plugin.DOF",
+                {"DOFPath": dof_check.display_root},
+                "Points VPX 10.9's built-in DOF plugin at your global DirectOutput folder.",
+                needs_fix_override=not cur_dof_ok,
+            )
+        )
+
+    # Tier 1: [Frontend] TableFolders (ensure migrated 10.9 Tables folder is included)
+    if dest_tables is not None:
+        dest_str = str(dest_tables)
+        cur_folders = _get("Frontend", "TableFolders")
+        existing_parts = [p.strip() for p in cur_folders.split(";") if p.strip()]
+        dest_norm = _norm_win_path_key(dest_str)
+        already_listed = any(_norm_win_path_key(p) == dest_norm for p in existing_parts)
+        new_folders = cur_folders if already_listed else (
+            f"{cur_folders};{dest_str}" if existing_parts else dest_str
+        )
+        fixes.append(
+            _make_fix(
+                "frontend_tables",
+                "VPX 10.9 Frontend Table Folder ([Frontend] TableFolders)",
+                1,
+                "Frontend",
+                {"TableFolders": new_folders},
+                "Lets VPX 10.9's built-in Mini Frontend discover your migrated 10.9 tables.",
+                needs_fix_override=not already_listed,
+            )
+        )
+
+    # Tier 2: [ScoreView] initial FullDMD monitor & full-monitor Windowed geometry (ONLY if unset/disabled)
+    cur_sv_disp = _get("ScoreView", "ScoreViewDisplay")
+    cur_sv_out = _get("ScoreView", "ScoreViewOutput")
+    if default_dmd_monitor is not None and (not cur_sv_disp or cur_sv_out in {"", "0"}):
+        geom_updates: dict[str, str] = {
+            "ScoreViewWndX": "0",
+            "ScoreViewWndY": "0",
+            "ScoreViewWidth": str(default_dmd_monitor.width),
+            "ScoreViewHeight": str(default_dmd_monitor.height),
+        }
+        disp_id = (display_ids_by_origin or {}).get(
+            (default_dmd_monitor.left, default_dmd_monitor.top)
+        )
+        if disp_id:
+            geom_updates["ScoreViewDisplay"] = disp_id
+        fixes.append(
+            _make_fix(
+                "scoreview_geometry",
+                f"Initial FullDMD Windowed Geometry (0,0 {default_dmd_monitor.width}x{default_dmd_monitor.height})",
+                2,
+                "ScoreView",
+                geom_updates,
+                "Optional: initializes ScoreView to fill your DMD display in Windowed mode "
+                "(fixes oversized top-left DMD on fresh 10.9 installs).",
+            )
+        )
+
+    # Tier 2: [Input] RawKeyboard = 0 (optional for older PinUpMenu.exe builds)
+    fixes.append(
+        _make_fix(
+            "raw_keyboard",
+            "Disable Raw Keyboard Input ([Input] RawKeyboard = 0)",
+            2,
+            "Input",
+            {"RawKeyboard": "0"},
+            "Optional: only enable if an older PinUpMenu.exe fails to send exit/pause keys to VPX 10.9.",
+        )
+    )
+
+    return Vpx109IniCheckResult(ini_path=ini_path, exists=True, fixes=fixes)
+
+
+def apply_vpx109_ini_fixes(
+    ini_path: Path,
+    selected_fixes: Sequence[Vpx109IniFix],
+) -> tuple[Path, int]:
+    """Back up ``VPinballX.ini`` with a timestamp and merge selected fixes in place.
+
+    Returns ``(backup_path, keys_updated)``.
+    """
+
+    if not ini_path.is_file():
+        raise FileNotFoundError(f"VPinballX.ini not found: {ini_path}")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup_path = ini_path.with_name(f"{ini_path.name}.bak-{stamp}")
+    counter = 1
+    while backup_path.exists():
+        backup_path = ini_path.with_name(f"{ini_path.name}.bak-{stamp}-{counter}")
+        counter += 1
+    shutil.copy2(ini_path, backup_path)
+
+    text: str | None = read_text(ini_path)
+    by_section: dict[str, dict[str, str]] = {}
+    keys_updated = 0
+    for fx in selected_fixes:
+        sec_map = by_section.setdefault(fx.section, {})
+        for k, v in fx.updates.items():
+            sec_map[k] = v
+            keys_updated += 1
+    for sec, updates in by_section.items():
+        text = merge_ini_section(text, sec, updates)
+    _atomic_write_bytes(ini_path, (text or "").encode("utf-8"))
+    return backup_path, keys_updated
+
+
+def vpx109_ini_check_to_dict(check: Vpx109IniCheckResult | None) -> dict[str, Any] | None:
+    """Serialize ``Vpx109IniCheckResult`` for the Web UI JSON payload."""
+
+    if check is None:
+        return None
+    return {
+        "ini_path": str(check.ini_path) if check.ini_path is not None else "",
+        "exists": check.exists,
+        "error": check.error,
+        "pending_tier1": check.pending_tier1_count,
+        "pending_total": check.pending_total_count,
+        "fixes": [
+            {
+                "id": fx.id,
+                "title": fx.title,
+                "tier": fx.tier,
+                "section": fx.section,
+                "updates": dict(fx.updates),
+                "current": dict(fx.current),
+                "reason": fx.reason,
+                "needs_fix": fx.needs_fix,
+            }
+            for fx in check.fixes
+        ],
+    }
+
+
+def format_vpx109_ini_checklist_html(check: Vpx109IniCheckResult | None) -> str | None:
+    """Format a read-only ``VPinballX.ini`` health summary item for the HTML report."""
+
+    if check is None or not check.exists or check.ini_path is None:
+        return None
+    esc = html.escape
+    pending = [fx for fx in check.fixes if fx.tier == 1 and fx.needs_fix]
+    if not pending:
+        return (
+            f"<strong>VPX 10.9 <code>VPinballX.ini</code> health check</strong> "
+            f"<span class='badge b-split'>OK</span> &mdash; "
+            f"<code>{esc(str(check.ini_path))}</code> already has the recommended "
+            f"ScoreView priorities, Windowed mode, DOF path, and Frontend folder."
+        )
+    items_html: list[str] = []
+    for fx in pending:
+        diffs = ", ".join(
+            f"<code>{esc(k)}: {esc(fx.current.get(k, '(unset)'))} &rarr; {esc(v)}</code>"
+            for k, v in fx.updates.items()
+            if fx.current.get(k, "(unset)").casefold() != v.casefold()
+        )
+        items_html.append(f"<li><strong>{esc(fx.title)}:</strong> {diffs}</li>")
+    return (
+        f"<strong>VPX 10.9 <code>VPinballX.ini</code> health check</strong> "
+        f"<span class='badge b-shared'>{len(pending)} recommended fix(es)</span> &mdash; "
+        f"inspected <code>{esc(str(check.ini_path))}</code> (re-run with <code>--fix-vpx109-ini</code> "
+        f"or click <strong>Apply Selected Fixes</strong> in the Web UI to update with an automatic backup):"
+        f"<ul style='margin:6px 0 4px 18px;padding:0'>{''.join(items_html)}</ul>"
+    )
+
+
+def format_vpx109_ini_checklist_cli(check: Vpx109IniCheckResult | None) -> str | None:
+    """Format a read-only ``VPinballX.ini`` health summary block for CLI output."""
+
+    if check is None or not check.exists or check.ini_path is None:
+        return None
+    pending = [fx for fx in check.fixes if fx.tier == 1 and fx.needs_fix]
+    if not pending:
+        return (
+            f"VPX 10.9 VPinballX.ini health check ({check.ini_path}): "
+            "all recommended ScoreView / DOF / Frontend settings look good."
+        )
+    lines = [
+        f"VPX 10.9 VPinballX.ini health check ({check.ini_path}) [RECOMMENDED FIXES: {len(pending)}]:"
+    ]
+    for fx in pending:
+        diffs = ", ".join(
+            f"{k}: {fx.current.get(k, '(unset)')} -> {v}"
+            for k, v in fx.updates.items()
+            if fx.current.get(k, "(unset)").casefold() != v.casefold()
+        )
+        lines.append(f"     - [{fx.section}] {diffs}")
+    lines.append("     Pass --fix-vpx109-ini (with --execute) to apply with an automatic timestamped backup.")
+    return "\n".join(lines)
+
+
+@dataclass
+class VpmRegistryOverride:
+    """Actionable per-ROM settings from Windows ``HKCU\\Software\\Freeware\\Visual PinMame\\<rom>``.
+
+    Note: ``rol``, ``ror``, and ``ignore_rom_crc`` are deprecated/unused in VPX 10.9's PinMAME
+    plugin (``libpinmame``), and ``sound_mode=1`` (AltSound) activates automatically whenever an
+    ``altsound/<rom>`` folder exists beside the table. Only ``cheat=1`` (migratable to
+    ``[Plugin.PinMAME] Cheat = 1``) and ``sound_mode >= 2`` (PinSound Studio/hardware) matter.
+    """
+
+    rom: str
+    cheat: bool = False
+    pinsound_mode: int = 0
+
+
+def load_vpinmame_rom_registry() -> dict[str, VpmRegistryOverride]:
+    """On Windows, inspect ``HKCU\\Software\\Freeware\\Visual PinMame\\<rom>`` for 10.9-relevant overrides."""
 
     if sys.platform != "win32":
         return {}
@@ -3849,7 +4289,7 @@ def load_vpinmame_rom_registry() -> dict[str, str]:
         import winreg  # type: ignore[import-not-found]
     except ImportError:
         return {}
-    found: dict[str, str] = {}
+    found: dict[str, VpmRegistryOverride] = {}
     base_path = r"Software\Freeware\Visual PinMame"
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, base_path) as root_key:
@@ -3863,30 +4303,30 @@ def load_vpinmame_rom_registry() -> dict[str, str]:
                 sub_cf = sub.casefold()
                 if sub_cf in {"globals", "default"}:
                     continue
-                notes: list[str] = []
+                cheat = False
+                pinsound_mode = 0
                 try:
                     with winreg.OpenKey(root_key, sub) as rom_key:
-                        for reg_name, label in (
-                            ("rol", "rotated left (rol=1)"),
-                            ("ror", "rotated right (ror=1)"),
-                            ("ignore_rom_crc", "ignore_rom_crc=1"),
-                        ):
-                            try:
-                                val, _ = winreg.QueryValueEx(rom_key, reg_name)
-                                if val:
-                                    notes.append(label)
-                            except OSError:
-                                pass
+                        try:
+                            val, _ = winreg.QueryValueEx(rom_key, "cheat")
+                            if val:
+                                cheat = True
+                        except OSError:
+                            pass
                         try:
                             sm, _ = winreg.QueryValueEx(rom_key, "sound_mode")
-                            if isinstance(sm, int) and sm > 0:
-                                notes.append(f"sound_mode={sm}")
+                            if isinstance(sm, int) and sm >= 2:
+                                pinsound_mode = sm
                         except OSError:
                             pass
                 except OSError:
                     continue
-                if notes:
-                    found[sub_cf] = ", ".join(notes)
+                if cheat or pinsound_mode >= 2:
+                    found[sub_cf] = VpmRegistryOverride(
+                        rom=sub,
+                        cheat=cheat,
+                        pinsound_mode=pinsound_mode,
+                    )
     except OSError:
         return {}
     return found
@@ -4804,12 +5244,12 @@ def _table_file_transfers(
         if sample is not None:
             _add(plan, "COPY", sample, dest / "pinmame" / "samples" / sample.name, "sample")
 
+    b2s_rom_override: dict[str, str] | None = None
     if cabinet.b2s_settings:
-        rom_keys = {name.casefold() for name in (plan.rom, plan.base_rom) if name}
-        if rom_keys & cabinet.b2s_settings:
-            plan.warnings.append(
-                "has custom per-table overrides in B2STableSettings.xml; review 10.9 B2S settings"
-            )
+        for candidate in (plan.rom, plan.base_rom):
+            if candidate and candidate.casefold() in cabinet.b2s_settings:
+                b2s_rom_override = cabinet.b2s_settings[candidate.casefold()]
+                break
 
     b2s_tr = next((tr for tr in plan.transfers if tr.kind == "directb2s" and tr.source is not None), None)
     b2s_has_3rd_dmd, b2s_self_contained_dmd = (
@@ -4859,7 +5299,7 @@ def _table_file_transfers(
         medias_dir = dest / "medias"
         allowed_prefixes = tuple(
             f"({MEDIA_TYPES.get(fk, fk).casefold()})" for fk in folder_order
-        ) + ("(scoreview)",)
+        ) + ("(nixie)",)
         if static_src is None and medias_dir.is_dir():
             try:
                 for entry in sorted(medias_dir.iterdir(), key=lambda p: p.name.casefold()):
@@ -4876,9 +5316,10 @@ def _table_file_transfers(
                 pass
         return static_src, video_src, existing_rel
 
-    def _apply_scoreview_ini(
-        sv_settings: dict[str, str],
-        sv_desc: str,
+    def _apply_table_ini_section(
+        section_name: str,
+        section_settings: dict[str, str],
+        desc: str,
         header_comment: str,
         origin_label: str,
         *,
@@ -4906,52 +5347,74 @@ def _table_file_transfers(
         )
         existing_text: str | None = None
         src_label = ""
+        prior_merges: list[tuple[str, dict[str, str], str]] = []
+        prior_was_update = False
         if base_ini_tr is not None:
-            if base_ini_tr.source is not None and base_ini_tr.source.is_file():
+            if existing_idx is not None:
+                prior_merges = list(base_ini_tr.merge_sections)
+                prior_was_update = base_ini_tr.action == "UPDATE"
+            if base_ini_tr.payload is not None:
+                try:
+                    existing_text = base_ini_tr.payload.decode("utf-8", errors="replace")
+                except Exception:
+                    existing_text = None
+            elif base_ini_tr.source is not None and base_ini_tr.source.is_file():
                 try:
                     existing_text = read_text(base_ini_tr.source)
                     src_label = base_ini_tr.source.name
                 except OSError:
                     existing_text = None
-            elif base_ini_tr.payload is not None and existing_idx is None:
+        needs_force_update = (
+            cabinet.force_dmd_ini
+            and ini_dest.is_file()
+            and (prior_was_update or not ini_section_matches(ini_dest, section_name, section_settings))
+        )
+        if needs_force_update:
+            if existing_text is not None and prior_was_update:
+                dest_text: str | None = existing_text
+            else:
                 try:
-                    existing_text = base_ini_tr.payload.decode("utf-8", errors="replace")
-                except Exception:
-                    existing_text = None
-        if cabinet.force_dmd_ini and ini_dest.is_file() and not ini_section_matches(
-            ini_dest, "ScoreView", sv_settings
-        ):
-            try:
-                dest_text = read_text(ini_dest)
-            except OSError:
-                dest_text = existing_text
+                    dest_text = read_text(ini_dest)
+                except OSError:
+                    dest_text = existing_text
+                for prev_sec, prev_vals, prev_comment in prior_merges:
+                    dest_text = merge_ini_section(
+                        dest_text, prev_sec, prev_vals, header_comment=prev_comment
+                    )
             merged_ini = merge_ini_section(
                 dest_text,
-                "ScoreView",
-                sv_settings,
+                section_name,
+                section_settings,
                 header_comment=header_comment,
+            )
+            all_merges = [*prior_merges, (section_name, dict(section_settings), header_comment)]
+            note_text = (
+                f"{base_ini_tr.note}; update [{section_name}] ({desc})"
+                if (base_ini_tr is not None and existing_idx is not None and base_ini_tr.note and prior_was_update)
+                else f"update [{section_name}] in existing {target_name} ({desc})"
             )
             new_tr = Transfer(
                 "UPDATE",
                 None,
                 ini_dest,
                 "ini",
-                f"update [ScoreView] in existing {target_name} ({sv_desc})",
+                note_text,
                 payload=merged_ini.encode("utf-8"),
-                merge_section=("ScoreView", dict(sv_settings), header_comment),
+                merge_sections=all_merges,
             )
         else:
             merged_ini = merge_ini_section(
                 existing_text,
-                "ScoreView",
-                sv_settings,
+                section_name,
+                section_settings,
                 header_comment=header_comment,
             )
-            note_text = (
-                f"merged {src_label} + {origin_label} [ScoreView] ({sv_desc})"
-                if src_label
-                else f"from {origin_label} [ScoreView] ({sv_desc})"
-            )
+            if base_ini_tr is not None and existing_idx is not None and base_ini_tr.payload is not None and base_ini_tr.note:
+                note_text = f"{base_ini_tr.note}; + {origin_label} [{section_name}] ({desc})"
+            elif src_label:
+                note_text = f"merged {src_label} + {origin_label} [{section_name}] ({desc})"
+            else:
+                note_text = f"from {origin_label} [{section_name}] ({desc})"
             new_tr = Transfer(
                 "CREATE",
                 None,
@@ -4959,11 +5422,29 @@ def _table_file_transfers(
                 "ini",
                 note_text,
                 payload=merged_ini.encode("utf-8"),
+                merge_sections=[*prior_merges, (section_name, dict(section_settings), header_comment)],
             )
         if existing_idx is not None:
             plan.transfers[existing_idx] = new_tr
         else:
             plan.transfers.append(new_tr)
+
+    def _apply_scoreview_ini(
+        sv_settings: dict[str, str],
+        sv_desc: str,
+        header_comment: str,
+        origin_label: str,
+        *,
+        ini_filename: str | None = None,
+    ) -> None:
+        _apply_table_ini_section(
+            "ScoreView",
+            sv_settings,
+            sv_desc,
+            header_comment,
+            origin_label,
+            ini_filename=ini_filename,
+        )
 
     dmd_ini_handled = False
     matched_dmd_ov: DmdDeviceOverride | None = None
@@ -5012,12 +5493,12 @@ def _table_file_transfers(
             if existing_media_tr is not None:
                 nix_bg_rel = f"./medias/{existing_media_tr.dest.name}"
             else:
-                img_dest_name = f"(ScoreView) {plan.stem}{static_img.suffix}"
+                img_dest_name = f"(Nixie) {plan.stem}{static_img.suffix}"
                 _add(plan, "COPY", static_img, dest / "medias" / img_dest_name, "nix_bg", "static FullDMD background for .nix")
                 nix_bg_rel = f"./medias/{img_dest_name}"
         elif nix_bg_rel is None and video_bg is not None:
             if cabinet.ffmpeg_path:
-                png_dest = dest / "medias" / f"(ScoreView) {plan.stem}.png"
+                png_dest = dest / "medias" / f"(Nixie) {plan.stem}.png"
                 plan.transfers.append(
                     Transfer(
                         "EXTRACT",
@@ -5181,13 +5662,43 @@ def _table_file_transfers(
             f"detected 3-screen B2S DMD: set Priority.B2S=40 in {plan.stem}.ini [ScoreView]"
         )
 
+    if b2s_rom_override:
+        b2s_desc = ", ".join(f"{k}={v}" for k, v in b2s_rom_override.items())
+        _apply_table_ini_section(
+            "Plugin.B2S",
+            b2s_rom_override,
+            b2s_desc,
+            "Migrated from B2STableSettings.xml",
+            "B2STableSettings.xml",
+        )
+        plan.warnings.append(
+            f"migrated B2STableSettings.xml overrides to {plan.stem}.ini [Plugin.B2S] ({b2s_desc})"
+        )
+
     if cabinet.vpm_rom_registry:
         for candidate in (plan.rom, plan.base_rom):
             if candidate and candidate.casefold() in cabinet.vpm_rom_registry:
-                summary = cabinet.vpm_rom_registry[candidate.casefold()]
-                plan.warnings.append(
-                    f"VPinMAME registry has per-ROM override ({summary}); review 10.9 PinMAME settings"
-                )
+                reg_ov = cabinet.vpm_rom_registry[candidate.casefold()]
+                if isinstance(reg_ov, VpmRegistryOverride):
+                    if reg_ov.cheat:
+                        _apply_table_ini_section(
+                            "Plugin.PinMAME",
+                            {"Cheat": "1"},
+                            "Cheat=1",
+                            "Migrated from VPinMAME registry",
+                            "VPinMAME registry",
+                        )
+                        plan.warnings.append(
+                            f"migrated VPinMAME registry cheat=1 to {plan.stem}.ini [Plugin.PinMAME]"
+                        )
+                    if reg_ov.pinsound_mode >= 2:
+                        plan.warnings.append(
+                            f"VPinMAME registry has per-ROM override (sound_mode={reg_ov.pinsound_mode} PinSound); review 10.9 audio/PinSound settings"
+                        )
+                else:
+                    plan.warnings.append(
+                        f"VPinMAME registry has per-ROM override ({reg_ov}); review 10.9 PinMAME settings"
+                    )
                 break
 
     if any(item.kind == "res" for item in plan.transfers):
@@ -5815,16 +6326,32 @@ def _plan_media(plan: TablePlan, cabinet: "Cabinet", popper: PopperRecord | None
     stem_keys = [plan.stem.casefold()]
     if popper and popper.game_name and popper.game_name.casefold() not in stem_keys:
         stem_keys.append(popper.game_name.casefold())
+
+    def _matches_for(files: dict[str, list[Path]]) -> list[Path]:
+        for skey in stem_keys:
+            found = files.get(skey, [])
+            if found:
+                return found
+        return []
+
+    # VPX 10.9 Frontend displays `(ScoreView) <TableName>.*` on the ScoreView window while browsing
+    # (never in-game). Pick the highest-priority Popper DMD/FullDMD/Menu folder that has media for
+    # this table and promote it to `(ScoreView)` without duplicating the file.
+    scoreview_source_folder: str | None = None
+    for candidate_folder in SCOREVIEW_BROWSING_FOLDERS:
+        files = cabinet.media.get(candidate_folder)
+        if files and _matches_for(files):
+            scoreview_source_folder = candidate_folder
+            break
+
     found_types: set[str] = set()
     for folder_key, files in cabinet.media.items():
         label = cabinet.media_labels.get(folder_key)
         if not label:
             continue
-        matches: list[Path] = []
-        for skey in stem_keys:
-            matches = files.get(skey, [])
-            if matches:
-                break
+        if folder_key == scoreview_source_folder:
+            label = "ScoreView"
+        matches = _matches_for(files)
         for path in matches:
             # Preserve any multi-file suffix (e.g., `Table(2).mp4` -> `(Backglass) Table(2).mp4`).
             matched_stem = path.stem
@@ -6128,7 +6655,7 @@ class Cabinet:
     clone_parents: dict[str, str] = field(default_factory=dict)
     gamelist_families: dict[str, tuple[str, bool]] = field(default_factory=dict)
     zip_member_counts: dict[str, int] = field(default_factory=dict)
-    b2s_settings: set[str] = field(default_factory=set)
+    b2s_settings: dict[str, dict[str, str]] = field(default_factory=dict)
     dmddevice_settings: dict[str, str] = field(default_factory=dict)
     dmddevice_overrides: dict[str, DmdDeviceOverride] = field(default_factory=dict)
     dmddevice_global_override: DmdDeviceOverride | None = None
@@ -6146,7 +6673,8 @@ class Cabinet:
     vpx109_display_ids: dict[tuple[int, int], str] = field(default_factory=dict)
     screenres_summary: str | None = None
     dof_check: DofCheckResult | None = None
-    vpm_rom_registry: dict[str, str] = field(default_factory=dict)
+    vpx109_ini_check: Vpx109IniCheckResult | None = None
+    vpm_rom_registry: dict[str, VpmRegistryOverride] = field(default_factory=dict)
     vpreg_storages: dict[str, tuple[str, dict[str, bytes]]] = field(default_factory=dict)
     pup_audio_cache: dict[str, set[str]] = field(default_factory=dict)
     rom_overrides: dict[str, str] = field(default_factory=dict)
@@ -6199,7 +6727,10 @@ class Cabinet:
         sv_origin: tuple[int, int] | None = explicit_dmd_origin
         vpx_display_ids: dict[tuple[int, int], str] = {}
         ffmpeg_bin: str | None = None
-        if (migrate_dmd or gen_nix) and not media_only:
+        raw_vpx109_ini = getattr(args, "vpx109_ini", None)
+        explicit_vpx109_ini = Path(str(raw_vpx109_ini)) if raw_vpx109_ini else None
+        detected_vpx109_ini = None if media_only else find_vpx109_ini(explicit_vpx109_ini, layout.dest)
+        if (migrate_dmd or gen_nix or detected_vpx109_ini is not None) and not media_only:
             win_monitors = detect_windows_monitors()
             pinup_monitors, pinup_dmd_rect = load_pinup_monitors(
                 pup_root=layout.pup_root,
@@ -6224,6 +6755,25 @@ class Cabinet:
             )
         default_cutout = resolve_default_dmd_cutout(
             default_dmd_mon, dmd_global_ov, pinup_dmd_rect, sv_origin
+        )
+        dof_check_res = (
+            None
+            if media_only
+            else inspect_dof_config(
+                layout.vpx_root,
+                scan_root=Path(args.scan_root) if getattr(args, "scan_root", None) else None,
+            )
+        )
+        vpx109_ini_res = (
+            None
+            if media_only
+            else inspect_vpx109_ini(
+                detected_vpx109_ini,
+                dest_tables=layout.dest,
+                dof_check=dof_check_res,
+                default_dmd_monitor=default_dmd_mon,
+                display_ids_by_origin=vpx_display_ids,
+            )
         )
         cabinet = cls(
             vpx_root=layout.vpx_root,
@@ -6258,7 +6808,7 @@ class Cabinet:
             samples={} if (media_only or not layout.samples.is_dir()) else zip_index(layout.samples, cache),
             clone_parents={} if media_only else load_pinmame_clones(layout.vpinmame),
             gamelist_families={} if media_only else load_gamelist_families(layout.vpinmame),
-            b2s_settings=set() if media_only else load_b2s_settings(layout.tables),
+            b2s_settings={} if media_only else load_b2s_settings(layout.tables),
             dmddevice_settings={k: v.summary for k, v in dmd_overrides.items()},
             dmddevice_overrides=dmd_overrides,
             dmddevice_global_override=dmd_global_ov,
@@ -6274,14 +6824,8 @@ class Cabinet:
             default_dmd_monitor=default_dmd_mon,
             vpx109_display_ids=vpx_display_ids,
             screenres_summary=None if media_only else load_screenres_summary(layout.tables),
-            dof_check=(
-                None
-                if media_only
-                else inspect_dof_config(
-                    layout.vpx_root,
-                    scan_root=Path(args.scan_root) if getattr(args, "scan_root", None) else None,
-                )
-            ),
+            dof_check=dof_check_res,
+            vpx109_ini_check=vpx109_ini_res,
             vpm_rom_registry={} if media_only else load_vpinmame_rom_registry(),
             rom_overrides=(
                 dict(args._config_overrides.rom_overrides)
@@ -6476,11 +7020,11 @@ def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
         if dry_run:
             return "planned"
         transfer.dest.parent.mkdir(parents=True, exist_ok=True)
-        if transfer.merge_section is not None:
-            sec, updates, comment = transfer.merge_section
-            existing_text = read_text(transfer.dest) if transfer.dest.is_file() else None
-            merged = merge_ini_section(existing_text, sec, updates, header_comment=comment)
-            _atomic_write_bytes(transfer.dest, merged.encode("utf-8"))
+        if transfer.merge_sections:
+            merged = read_text(transfer.dest) if transfer.dest.is_file() else None
+            for sec, updates, comment in transfer.merge_sections:
+                merged = merge_ini_section(merged, sec, updates, header_comment=comment)
+            _atomic_write_bytes(transfer.dest, (merged or "").encode("utf-8"))
             return "updated"
         if transfer.payload is not None:
             _atomic_write_bytes(transfer.dest, transfer.payload)
@@ -6766,10 +7310,10 @@ ACTION_WARNING_MARKERS = (
     ".pac",
     "DmdDevice.ini has",
     "DmdDevice.ini override needs",
-    "B2STableSettings.xml",
+    "B2STableSettings.xml; review",
     "Popper AltRunMode",
     "Popper custom launch",
-    "VPinMAME registry",
+    "VPinMAME registry has",
     "legacy B2S .res",
     "no music file was copied",
     "no .cRZ/.vni/.pal/.pac files",
@@ -6922,6 +7466,7 @@ def write_html_report(
     dmd_global: str | None = None,
     screenres: str | None = None,
     dof_check: DofCheckResult | None = None,
+    vpx109_ini_check: Vpx109IniCheckResult | None = None,
     migrated_stems: set[str] | None = None,
     partial_new_counts: dict[str, int] | None = None,
 ) -> None:
@@ -6937,10 +7482,10 @@ def write_html_report(
     CONFIG_OVERRIDE_MARKERS = (
         "DmdDevice.ini has",
         "DmdDevice.ini override needs",
-        "B2STableSettings.xml",
+        "B2STableSettings.xml; review",
         "Popper AltRunMode",
         "Popper custom launch",
-        "VPinMAME registry",
+        "VPinMAME registry has",
         "legacy B2S .res",
     )
 
@@ -7181,6 +7726,11 @@ def write_html_report(
             format_dof_checklist_html(dof_check),
             None,
         ),
+    ]
+    vpx109_ini_html = format_vpx109_ini_checklist_html(vpx109_ini_check)
+    if vpx109_ini_html:
+        checklist_items.insert(3, ("vpx109-ini", vpx109_ini_html, None))
+    checklist_items.extend([
         (
             "popper-emu",
             "In PinUP Popper, add a new <strong>VPX 10.9</strong> emulator launching <code>VPinballX_BGFX64.exe -play \"[GAMEFULLNAME]\"</code> with <strong>subfolder scanning</strong> enabled (point its media path at your existing <code>POPMedia\\Visual Pinball X</code> to avoid duplicating media).",
@@ -7191,7 +7741,7 @@ def write_html_report(
             "During transition, widen your Visual Pinball playlist SQL in Popper to include both the 10.8 and 10.9 emulator IDs, and test tables standalone in 10.9 before switching them over.",
             None,
         ),
-    ]
+    ])
     nix_tables = sum(1 for p in plans if any(t.kind == "nix" for t in p.transfers))
     if nix_tables:
         checklist_items.append(
@@ -7621,11 +8171,14 @@ def print_checklist(
     dmd_global: str | None = None,
     screenres: str | None = None,
     dof_check: DofCheckResult | None = None,
+    vpx109_ini_check: Vpx109IniCheckResult | None = None,
 ) -> None:
     root = dest.parent
     dmd_line = f"\n     Legacy DmdDevice.ini [virtualdmd]: {dmd_global}" if dmd_global else ""
     sr_line = f"\n     Legacy ScreenRes.txt: {screenres}" if screenres else ""
     dof_block = format_dof_checklist_cli(dof_check)
+    ini_cli = format_vpx109_ini_checklist_cli(vpx109_ini_check)
+    ini_block = f"\n  9. {ini_cli}" if ini_cli else ""
     print(
         f"""
 PinUP Popper checklist (this script does not edit PUPDatabase.db)
@@ -7657,7 +8210,7 @@ PinUP Popper checklist (this script does not edit PUPDatabase.db)
      shared registry otherwise. Pass --empty-vpreg for an empty registry.
   7. Launch each table from 10.9 by itself before adding it to Popper.
   8. Tables named in the Popper emulator IgnoreFileScan list are skipped
-     unless you pass --include-tests. With no database, nothing is skipped.
+     unless you pass --include-tests. With no database, nothing is skipped.{ini_block}
 """
     )
 
@@ -7802,6 +8355,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--force-dmd-ini", action="store_true", help="Also merge [ScoreView] into already-existing 10.9 <TableName>.ini files (preserves all other 10.9 table settings; implies --migrate-dmd-positions)")
     parser.add_argument("--generate-nix", action="store_true", help="Generate dual-mode Nixie <TableName>.nix FullDMD layouts from Popper DMD media (16:9 static PNG for direct launch + 4:1 DMD-only for Popper .mp4; uses ffmpeg/PinUPSystem\\Recordings\\ffmpeg.exe if present)")
     parser.add_argument("--dmd-origin", default=None, help="Optional DMD monitor origin X,Y (e.g. 6400,0) for --migrate-dmd-positions when running off-cabinet (auto-detected on Windows or from VPX 10.9 VPinballX.ini)")
+    parser.add_argument("--vpx109-ini", default=None, help="Optional path to VPX 10.9 global VPinballX.ini (auto-detected from %%APPDATA%%\\VPinballX\\10.9\\VPinballX.ini on Windows)")
+    parser.add_argument("--fix-vpx109-ini", action="store_true", help="Apply recommended Tier 1 fixes (ScoreView priorities, Windowed mode, DOFPath, Frontend TableFolders) to VPX 10.9 VPinballX.ini with an automatic timestamped backup")
     parser.add_argument("--self-test", action="store_true", help="Run parser checks and exit")
     return parser
 
@@ -8245,6 +8800,29 @@ def run(args: argparse.Namespace) -> int:
                     already_migrated.add(plan.stem)
                     partial_new_counts.pop(plan.stem, None)
 
+    if getattr(args, "fix_vpx109_ini", False):
+        ini_chk = cabinet.vpx109_ini_check
+        if ini_chk is None or not ini_chk.exists or ini_chk.ini_path is None:
+            eprint("VPinballX.ini not found; pass --vpx109-ini PATH to specify it explicitly.")
+        else:
+            pending_t1 = [fx for fx in ini_chk.fixes if fx.tier == 1 and fx.needs_fix]
+            if not pending_t1:
+                print(f"VPinballX.ini ({ini_chk.ini_path}) already matches all recommended settings.")
+            elif dry_run:
+                print(f"\n[DRY-RUN] Would update {ini_chk.ini_path} (after creating timestamped .bak backup):")
+                for fx in pending_t1:
+                    for k, v in fx.updates.items():
+                        print(f"  [{fx.section}] {k}: {fx.current.get(k, '(unset)')} -> {v}")
+            else:
+                bak, n_keys = apply_vpx109_ini_fixes(ini_chk.ini_path, pending_t1)
+                print(f"\nUpdated {n_keys} setting(s) in {ini_chk.ini_path} (backup saved: {bak.name})")
+                cabinet.vpx109_ini_check = inspect_vpx109_ini(
+                    ini_chk.ini_path,
+                    dest_tables=cabinet.dest,
+                    dof_check=cabinet.dof_check,
+                    default_dmd_monitor=cabinet.default_dmd_monitor,
+                    display_ids_by_origin=cabinet.vpx109_display_ids,
+                )
     report = layout_for(args).report
     reported = [plan for plan in plans if plan.selected] if args.only else list(plans)
     archived_csv = archive_existing_report(report)
@@ -8266,6 +8844,7 @@ def run(args: argparse.Namespace) -> int:
             dmd_global=cabinet.dmddevice_global,
             screenres=cabinet.screenres_summary,
             dof_check=cabinet.dof_check,
+            vpx109_ini_check=cabinet.vpx109_ini_check,
             migrated_stems=already_migrated,
             partial_new_counts=partial_new_counts,
         )
@@ -8284,6 +8863,7 @@ def run(args: argparse.Namespace) -> int:
         dmd_global=cabinet.dmddevice_global,
         screenres=cabinet.screenres_summary,
         dof_check=cabinet.dof_check,
+        vpx109_ini_check=cabinet.vpx109_ini_check,
     )
     print_summary(plans, dry_run, report, size_estimate=size_estimate, html_report=html_report)
     if dry_run:
@@ -8683,8 +9263,22 @@ def run_self_test() -> int:
         assert "(Topper) Attack v2.mp4" in copied_names, copied_names
         assert "(Backglass) Attack v2.mp4" in copied_names, copied_names
         assert "(Backglass) Attack v2(1).mp4" in copied_names, copied_names
-        assert "(Menu) Attack v2.mp4" in copied_names, copied_names
+        # Menu promotes to (ScoreView) when DMD/FullDMD are absent
+        assert "(ScoreView) Attack v2.mp4" in copied_names, copied_names
         assert "Popper Playfield" in media_plan.missing and "Popper Wheel" in media_plan.missing
+        # When DMD is present alongside Menu, DMD promotes to (ScoreView) and Menu stays (Menu)
+        (media_root / "DMD").mkdir()
+        (media_root / "DMD" / "Attack.mp4").write_bytes(b"dmd")
+        indexed2, labels2 = index_media(media_root, DirCache(), skip_menu=False)
+        media_plan2 = TablePlan(stem="Attack v2", vpx=root / "Attack v2.vpx", dest_dir=root / "out" / "Attack v2")
+        _plan_media(
+            media_plan2,
+            make_cabinet(media=indexed2, media_labels=labels2),
+            PopperRecord(game_name="Attack"),
+        )
+        sv_tr = next(tr for tr in media_plan2.transfers if tr.dest.name == "(ScoreView) Attack v2.mp4")
+        assert sv_tr.source is not None and sv_tr.source.parent.name == "DMD"
+        assert any(tr.dest.name == "(Menu) Attack v2.mp4" for tr in media_plan2.transfers)
 
         # Music subfolder preservation & dynamic music folder/prefix discovery
         music_root = root / "Music"
@@ -9388,12 +9982,12 @@ def run_self_test() -> int:
         atk_nix_tr = next(tr for tr in p_nix_atk.transfers if tr.kind == "nix")
         assert atk_nix_tr.dest.name == "Attack.nix" and atk_nix_tr.payload is not None
         assert b"Rect: [91, 613, 1735, 434]" in atk_nix_tr.payload
-        assert b"Image: ./medias/(ScoreView) Attack.png" in atk_nix_tr.payload
+        assert b"Image: ./medias/(Nixie) Attack.png" in atk_nix_tr.payload
         atk_pop_ini = next(tr for tr in p_nix_atk.transfers if tr.dest.name == "Attack_Popper.ini")
         assert atk_pop_ini.payload is not None and b"ScoreViewFullScreen = 0" in atk_pop_ini.payload and b"LUT = 3" in atk_pop_ini.payload
         # VideoTable gets EXTRACT transfer + VideoTable.nix; apply_share_policy preserves EXTRACT
         vid_ext_tr = next(tr for tr in p_nix_vid.transfers if tr.action == "EXTRACT")
-        assert vid_ext_tr.dest.name == "(ScoreView) VideoTable.png"
+        assert vid_ext_tr.dest.name == "(Nixie) VideoTable.png"
         apply_share_policy([p_nix_atk, p_nix_vid], move=True, hardlink=False)
         assert vid_ext_tr.action == "EXTRACT"
         # 3-screen B2S Taxi3 skips .nix and sets Priority.B2S=20
@@ -9426,6 +10020,95 @@ def run_self_test() -> int:
         fake_ff = fake_bundle / "tools" / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg")
         fake_ff.write_bytes(b"bin")
         assert find_ffmpeg(script_dir=fake_bundle) == str(fake_ff)
+
+        # B2STableSettings.xml parsing: boilerplate defaults ignored, real overrides mapped to [Plugin.B2S]
+        b2s_xml = """<B2STableSettings>
+          <ArePluginsOn>1</ArePluginsOn>
+          <acd_168hc>
+            <HideGrill>2</HideGrill>
+            <UsedLEDType>0</UsedLEDType>
+            <DualMode>0</DualMode>
+            <Animations />
+          </acd_168hc>
+          <taxi_l4>
+            <HideGrill>0</HideGrill>
+            <DualMode>2</DualMode>
+            <UsedLEDType>2</UsedLEDType>
+            <Animations>
+              <AllAnimations SlowDown="3" />
+              <Animation Name="Spinner" SlowDown="2" />
+            </Animations>
+          </taxi_l4>
+        </B2STableSettings>"""
+        parsed_b2s = parse_b2s_table_settings_xml(b2s_xml)
+        assert "acd_168hc" not in parsed_b2s, parsed_b2s
+        assert parsed_b2s["taxi_l4"] == {
+            "ShowGrill": "1",
+            "DualMode": "2",
+            "UsedLEDType": "2",
+            "AllAnimationSlowDown": "3",
+            "AnimationSlowDowns": "Spinner=2",
+        }, parsed_b2s
+
+        # Multi-section .ini merge: [ScoreView] + [Plugin.B2S] + [Plugin.PinMAME] Cheat=1
+        multi_cab = make_cabinet(
+            dest=cabinet_path / "multi_out",
+            b2s_settings=parsed_b2s,
+            vpm_rom_registry={"taxi_l4": VpmRegistryOverride(rom="taxi_l4", cheat=True, pinsound_mode=2)},
+            migrate_dmd_positions=True,
+        )
+        multi_cab.rom_overrides["taxi3"] = "taxi_l4"
+        p_multi = analyze_table(taxi3_vpx, multi_cab, {})
+        m_ini = next(tr for tr in p_multi.transfers if tr.dest.name == "Taxi3.ini")
+        assert m_ini.payload is not None
+        m_txt = m_ini.payload.decode("utf-8")
+        assert "Priority.B2S = 40" in m_txt and "[Plugin.B2S]" in m_txt and "ShowGrill = 1" in m_txt
+        assert "[Plugin.PinMAME]" in m_txt and "Cheat = 1" in m_txt
+        m_actions, m_infos = split_warnings(p_multi.warnings)
+        assert any("PinSound" in w for w in m_actions), m_actions
+        assert not any("cheat=1" in w for w in m_actions), m_actions
+        assert any("B2STableSettings.xml" in w for w in m_infos), m_infos
+        assert any("cheat=1" in w for w in m_infos), m_infos
+
+        # VPX 10.9 global VPinballX.ini Health Check & Fixer (with timestamped backup)
+        fake_vpx_ini = cabinet_path / "VPinballX_109_test.ini"
+        fake_vpx_ini.write_text(
+            "[Player]\nSyncMode = 3\n\n[ScoreView]\nScoreViewOutput = 1\nScoreViewFullScreen = 1\n"
+            "ScoreViewDisplay = K3A8F HDMI [6400, 0]\nPriority.B2S = 30\nPriority.Nixie = 20\n",
+            encoding="utf-8",
+        )
+        fake_dof = DofCheckResult(
+            dof_root=cabinet_path / "DirectOutput",
+            display_root=r"C:\DirectOutput",
+            config_dir=cabinet_path / "DirectOutput" / "directoutputconfig",
+            has_directoutputconfig=True,
+            global_config_path=None,
+            ini_files_path="",
+            cabinet_config_pattern=None,
+            ini_file_count=2,
+        )
+        ini_chk = inspect_vpx109_ini(
+            fake_vpx_ini,
+            dest_tables=Path(r"C:\VisualPinball109\Tables"),
+            dof_check=fake_dof,
+        )
+        assert ini_chk.exists and ini_chk.pending_tier1_count == 4, ini_chk.fixes
+        tier1_fixes = [fx for fx in ini_chk.fixes if fx.tier == 1 and fx.needs_fix]
+        bak_path, n_upd = apply_vpx109_ini_fixes(fake_vpx_ini, tier1_fixes)
+        assert bak_path.is_file() and ".bak-" in bak_path.name and n_upd >= 8
+        updated_txt = read_text(fake_vpx_ini)
+        assert "SyncMode = 3" in updated_txt
+        assert "Priority.Nixie = 30" in updated_txt and "Priority.B2S = 20" in updated_txt
+        assert "Priority.PUP = 10" in updated_txt and "Priority.VPX.Frontend = 0" in updated_txt
+        assert "ScoreViewFullScreen = 0" in updated_txt
+        assert "DOFPath = C:\\DirectOutput" in updated_txt
+        assert "TableFolders = C:\\VisualPinball109\\Tables" in updated_txt
+        ini_chk_after = inspect_vpx109_ini(
+            fake_vpx_ini,
+            dest_tables=Path(r"C:\VisualPinball109\Tables"),
+            dof_check=fake_dof,
+        )
+        assert ini_chk_after.pending_tier1_count == 0, ini_chk_after.fixes
     print("self-test passed")
     return 0
 
