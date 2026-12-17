@@ -486,13 +486,11 @@ def _build_checklist(
         {
             "id": "install-109",
             "html": (
-                f"Install VPX 10.9 x64 (BGFX) into <code>{esc(root_label)}</code> alongside your existing "
-                "10.8 install. VPX 10.9 automatically isolates its settings in "
-                "<code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code> (separate from 10.8); to keep "
-                "settings in a custom local folder instead, pass <code>-PrefPath \"&lt;folder&gt;\"</code> "
-                "on the command line (do not drop an empty <code>VPinballX.ini</code> next to the exe, as "
-                "10.9 still creates <code>%APPDATA%\\VPinballX\\10.9</code> and treats an exe-local ini "
-                "as the legacy 10.8 layout)."
+                f"Verify VPX 10.9 x64 (BGFX) is installed in <code>{esc(root_label)}</code> alongside your "
+                "existing 10.8 install (if not already installed, install and launch it once so it creates "
+                "<code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code>). Settings stay isolated from 10.8; "
+                "for a custom local folder pass <code>-PrefPath \"&lt;folder&gt;\"</code> instead of "
+                "placing an empty <code>VPinballX.ini</code> next to the exe."
             ),
             "jump": None,
         },

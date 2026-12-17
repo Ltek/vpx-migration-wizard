@@ -8,7 +8,7 @@ Safely migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet i
 
 ## ⚡ Quick Start
 
-> **Before you start (recommended):** Install **VPX 10.9** (`VPinballX_BGFX64.exe`) and launch it **once** on your cabinet before running the migrator. That creates `%APPDATA%\VPinballX\10.9\VPinballX.ini` with your cabinet's display IDs so the migrator can automatically check and fix your ScoreView/Backglass/Topper rendering priorities, Windowed ScoreView, DOF path, and display mappings.
+> **Before you start (recommended):** Install **VPX 10.9 x64 (BGFX)** (`VPinballX_BGFX64.exe`) alongside your 10.8 install and launch it **once** on your cabinet before running the migrator. VPX 10.9 automatically isolates its settings in `%APPDATA%\VPinballX\10.9\VPinballX.ini` (pass `-PrefPath "<folder>"` for a custom local folder; do not drop an empty `VPinballX.ini` next to the exe). Launching once records your cabinet's display IDs so the migrator can automatically check and fix your ScoreView/Backglass/Topper rendering priorities, Windowed ScoreView, DOF path, and display mappings.
 
 ### Windows (Recommended — No Python Required)
 1. Download a Windows portable ZIP from the [Releases page](https://github.com/sharkusk/vpx109-migrator/releases) (bundles the official signed Python.org embeddable runtime):
@@ -272,9 +272,9 @@ Run `python migrate_vpx109.py --help` for the full list of `--source-*` path ove
 
 This tool leaves `PUPDatabase.db`, DirectOutput, and your 10.8 install intact so you can transition gradually:
 
-1. **Install VPX 10.9 x64 (BGFX)** alongside 10.8. VPX 10.9 automatically isolates its settings in `%APPDATA%\VPinballX\10.9\VPinballX.ini` (pass `-PrefPath "<folder>"` if you want a custom local settings folder; do not drop an empty `VPinballX.ini` next to the exe).
-2. **Configure ScoreView (DMD) once globally (Windowed mode):** Launch a B2S table, press **F12 → Display Settings → ScoreView Display**, set ScoreView to **Windowed** mode with your display/position/size/style, and set **Renderer priority**:
-   - `Nixie = 30` · `B2S Backglass & FullDMD = 20` · `PinUp Player = 10` · `Frontend = 0`
-   - *(Opening F12 while a B2S table is running makes `B2S Backglass & FullDMD` appear in the list; keeping `Nixie` highest ensures PinMAME/FlexDMD DMDs are never hidden behind frame-only 3-screen B2S panels or PinUp Player, while self-contained 3-screen B2S tables like Taxi get per-table `Priority.B2S = 40`.)* **Save globally.**
-3. **Check DirectOutput (DOF):** Point VPX 10.9's **DOF Folder (`DOFPath`)** at `C:\DirectOutput` and review any DOF Pre-Flight warnings in your migration report (`directoutputconfig` junction & `<IniFilesPath>`).
-4. **Add a VPX 10.9 emulator in PinUP Popper** launching `VPinballX_BGFX64.exe -play "[GAMEFULLNAME]"` with **subfolder scanning** enabled (or `-Ini "%APPDATA%\VPinballX\10.9\VPinballX_Popper.ini"` if using dual-mode `.nix` + Popper `.mp4` backgrounds), and widen your playlist SQL to include both 10.8 and 10.9 while testing.
+1. **Verify `VPinballX.ini` & Display / Renderer Priorities (Windowed ScoreView):** Use the migrator's built-in **`VPinballX.ini` Health Check** (or open **F12 → Display Settings** in VPX 10.9 while a B2S table is running and **Save globally**) to keep ScoreView in **Windowed** mode and set global **Renderer priorities**:
+   - **ScoreView:** `Nixie = 30` · `B2S = 20` · `PUP = 10` · `Frontend = 0` *(self-contained 3-screen B2S tables like Taxi/Diner get per-table `Priority.B2S = 40`)*
+   - **Backglass:** `PUP = 30` · `B2S = 20` · `Nixie = 10` · `Frontend = 0` *(prevents static Frontend images from covering live animated `.directb2s` / PUP backglasses)*
+   - **Topper:** `PUP = 20` · `Nixie = 10` · `Frontend = 0`
+2. **Check DirectOutput (DOF):** Point VPX 10.9's **DOF Folder (`DOFPath`)** at `C:\DirectOutput` and review any DOF Pre-Flight warnings in your migration report (`directoutputconfig` junction & `<IniFilesPath>`).
+3. **Add a VPX 10.9 emulator in PinUP Popper** launching `VPinballX_BGFX64.exe -play "[GAMEFULLNAME]"` with **subfolder scanning** enabled (or `-Ini "%APPDATA%\VPinballX\10.9\VPinballX_Popper.ini"` if using dual-mode `.nix` + Popper `.mp4` backgrounds), and widen your playlist SQL to include both 10.8 and 10.9 while testing.
