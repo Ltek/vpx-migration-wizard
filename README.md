@@ -36,7 +36,7 @@ python3 migrate_vpx109.py
 - **Windows Portable ZIPs:** Ready-to-run builds (slim `11 MB` or bundled with `ffmpeg.exe`) — no Python install needed.
 - **`VPinballX.ini` Health Check & Fixer:** Checks `%APPDATA%\VPinballX\10.9\VPinballX.ini` (ScoreView priorities, Windowed mode, DOFPath, Frontend folder) and applies selected fixes with a timestamped backup.
 - **`DmdDevice.ini`, `B2STableSettings.xml` & PinMAME Overrides:** Auto-migrates `[ScoreView]`, `[Plugin.B2S]`, and `[Plugin.PinMAME] Cheat=1` into per-table `.ini` files (preserving existing 10.9 tweaks).
-- **Frontend `(ScoreView)` Videos & Dual-Mode `.nix` Layouts:** Maps Popper's browsing DMD videos to `(ScoreView)` for VPX 10.9's Mini Frontend while keeping `.nix` in-game backgrounds separate as `(Nixie)`.
+- **Frontend `(ScoreView)` Videos & Dual-Mode `.nix` Layouts:** Maps Popper's full-screen `FullDMD`/`Menu` videos to `(ScoreView)` for VPX 10.9's Mini Frontend while keeping `.nix` in-game static frames separate as `(Nixie)`.
 - **3-Screen B2S & DOF Pre-Flight Checks:** Sets `Priority.B2S = 40` only on self-contained 3-screen B2S tables (leaving frame-only DMDs on `Nixie`), and checks DirectOutput before you launch.
 - **Smarter Incremental Re-Scans:** Highlights `NEW` files at the top and excludes existing 10.9 files from `Est. New Space`.
 

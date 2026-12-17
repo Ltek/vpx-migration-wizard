@@ -97,7 +97,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.7-rc5"
+__version__ = "1.0.7-rc6"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -192,7 +192,8 @@ MEDIA_TYPES = {
 }
 
 # Priority order of Popper media folders mapped to VPX 10.9 Frontend's `(ScoreView)` browsing slot.
-SCOREVIEW_BROWSING_FOLDERS = ("scoreview", "dmd", "fulldmd", "menu")
+# FullDMD / Menu (16:9 full-screen ScoreView backgrounds) take precedence over narrow 4:1 DMD clips.
+SCOREVIEW_BROWSING_FOLDERS = ("scoreview", "fulldmd", "menu", "dmd")
 
 SIDECAR_SUFFIXES = {".directb2s", ".ini", ".res", ".info", ".vbs", ".pdf", ".png", ".txt", ".jpg"}
 AUDIO_EXT = {".mp3", ".ogg", ".wav", ".wma", ".flac"}
@@ -7676,7 +7677,7 @@ def write_html_report(
         miss_cell = "".join(miss_cards) or '<span class="muted">-</span>'
         status_badge = ""
         if is_migrated:
-            status_badge = " <span class='badge b-split'>migrated</span>"
+            status_badge = " <span class='badge b-split'>already migrated</span>"
         elif partial_cnt > 0:
             status_badge = f" <span class='badge b-shared'>in 10.9 (+{partial_cnt} new)</span>"
         rows_html.append(
@@ -7813,7 +7814,7 @@ def write_html_report(
     )
     migrated_pills_html = (
         f'  <button class="pill" data-filter="pending">Pending ({pending_tables})</button>\n'
-        f'  <button class="pill" data-filter="migrated">Migrated ({migrated_tables})</button>\n'
+        f'  <button class="pill" data-filter="migrated">Already Migrated ({migrated_tables})</button>\n'
         if migrated_tables
         else ""
     )
@@ -9263,10 +9264,10 @@ def run_self_test() -> int:
         assert "(Topper) Attack v2.mp4" in copied_names, copied_names
         assert "(Backglass) Attack v2.mp4" in copied_names, copied_names
         assert "(Backglass) Attack v2(1).mp4" in copied_names, copied_names
-        # Menu promotes to (ScoreView) when DMD/FullDMD are absent
+        # Menu promotes to (ScoreView) when FullDMD is absent
         assert "(ScoreView) Attack v2.mp4" in copied_names, copied_names
         assert "Popper Playfield" in media_plan.missing and "Popper Wheel" in media_plan.missing
-        # When DMD is present alongside Menu, DMD promotes to (ScoreView) and Menu stays (Menu)
+        # When both Menu and DMD are present, Menu (full-screen ScoreView bg) promotes to (ScoreView) and DMD stays (DMD)
         (media_root / "DMD").mkdir()
         (media_root / "DMD" / "Attack.mp4").write_bytes(b"dmd")
         indexed2, labels2 = index_media(media_root, DirCache(), skip_menu=False)
@@ -9277,8 +9278,18 @@ def run_self_test() -> int:
             PopperRecord(game_name="Attack"),
         )
         sv_tr = next(tr for tr in media_plan2.transfers if tr.dest.name == "(ScoreView) Attack v2.mp4")
-        assert sv_tr.source is not None and sv_tr.source.parent.name == "DMD"
-        assert any(tr.dest.name == "(Menu) Attack v2.mp4" for tr in media_plan2.transfers)
+        assert sv_tr.source is not None and sv_tr.source.parent.name == "Menu"
+        assert any(tr.dest.name == "(DMD) Attack v2.mp4" for tr in media_plan2.transfers)
+        # When Menu is skipped/absent, DMD falls back to (ScoreView)
+        indexed3, labels3 = index_media(media_root, DirCache(), skip_menu=True)
+        media_plan3 = TablePlan(stem="Attack v2", vpx=root / "Attack v2.vpx", dest_dir=root / "out" / "Attack v2")
+        _plan_media(
+            media_plan3,
+            make_cabinet(media=indexed3, media_labels=labels3),
+            PopperRecord(game_name="Attack"),
+        )
+        sv_tr3 = next(tr for tr in media_plan3.transfers if tr.dest.name == "(ScoreView) Attack v2.mp4")
+        assert sv_tr3.source is not None and sv_tr3.source.parent.name == "DMD"
 
         # Music subfolder preservation & dynamic music folder/prefix discovery
         music_root = root / "Music"

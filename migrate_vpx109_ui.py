@@ -1579,7 +1579,7 @@ def render_spa_html(
     --err:#f85149; --ok:#3fb950; --miss:#ff9b71;
   }}
   * {{ box-sizing:border-box; }}
-  body {{ margin:0; padding:20px 20px 92px; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }}
+  body {{ margin:0; padding:20px 20px 140px; background:var(--bg); color:var(--text); font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }}
   h1 {{ margin:0; font-size:21px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }}
   h2 {{ margin:0 0 10px; font-size:15px; font-weight:600; }}
   .topbar {{ display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; margin-bottom:16px; }}
@@ -1631,11 +1631,17 @@ def render_spa_html(
   .toggle input {{ accent-color:var(--accent); }}
   details.adv {{ margin-top:12px; }}
   details.adv > summary {{ cursor:pointer; color:var(--accent); font-size:13px; font-weight:500; user-select:none; }}
-  .progress-wrap {{ margin-top:12px; display:none; }}
+  .progress-wrap {{ display:none; padding:10px 20px 8px; border-bottom:1px solid var(--border); }}
   .progress-wrap.visible {{ display:block; }}
-  .progress-bar-bg {{ height:10px; background:var(--card2); border:1px solid var(--border); border-radius:999px; overflow:hidden; margin:6px 0; }}
+  .progress-bar-bg {{ height:8px; background:var(--card2); border:1px solid var(--border); border-radius:999px; overflow:hidden; margin:5px 0 3px; }}
   .progress-bar-fill {{ height:100%; background:var(--accent); width:0%; transition:width .15s ease; }}
   .progress-meta {{ display:flex; justify-content:space-between; font-size:12px; color:var(--muted); gap:10px; }}
+  .footer-dock {{
+    position:fixed; left:0; right:0; bottom:0; z-index:20;
+    background:rgba(18,23,32,.97); border-top:1px solid var(--border);
+    backdrop-filter:blur(8px); display:none; flex-direction:column;
+  }}
+  .footer-dock.visible {{ display:flex; }}
   .banner {{ padding:10px 12px; border-radius:8px; font-size:13px; margin-bottom:14px; display:none; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }}
   .banner.visible {{ display:flex; }}
   .banner-ok {{ background:rgba(63,185,80,.13); border:1px solid rgba(63,185,80,.35); color:#7ee787; }}
@@ -1699,10 +1705,7 @@ def render_spa_html(
   .act-update {{ background:#3d2f14; color:#ffd66b; }}
   .act-extract {{ background:#1d3a4a; color:#79c0ff; }}
   .exec-bar {{
-    position:fixed; left:0; right:0; bottom:0; z-index:20;
-    background:rgba(18,23,32,.96); border-top:1px solid var(--border);
-    padding:12px 20px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;
-    backdrop-filter:blur(8px);
+    padding:10px 20px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;
   }}
   .modal-backdrop {{
     position:fixed; inset:0; background:rgba(0,0,0,.68); z-index:50;
@@ -1836,18 +1839,6 @@ def render_spa_html(
       </div>
     </div>
   </div>
-
-  <div id="progress-wrap" class="progress-wrap">
-    <div class="progress-meta">
-      <span id="progress-msg">Scanning...</span>
-      <span class="row" style="gap:8px;">
-        <span id="progress-count">0 / 0</span>
-        <button id="btn-cancel" type="button" class="btn-danger btn-sm" style="display:none;">Cancel</button>
-      </span>
-    </div>
-    <div class="progress-bar-bg"><div id="progress-fill" class="progress-bar-fill"></div></div>
-    <div id="progress-item" class="sub"></div>
-  </div>
 </section>
 
 <section id="results-section" style="display:none;">
@@ -1927,13 +1918,26 @@ def render_spa_html(
   </div>
 </section>
 
-<div id="exec-bar" class="exec-bar" style="display:none;">
-  <div id="exec-summary" style="font-size:13px;"></div>
-  <div class="row">
-    <button id="btn-export" type="button">Export HTML &amp; CSV Reports</button>
-    <button id="btn-open-html" type="button" style="display:none;">Open HTML Report</button>
-    <button id="btn-dl-csv" type="button" style="display:none;">Download CSV</button>
-    <button id="btn-execute" type="button" class="btn-ok">Migrate Selected Tables</button>
+<div id="footer-dock" class="footer-dock">
+  <div id="progress-wrap" class="progress-wrap">
+    <div class="progress-meta">
+      <span id="progress-msg">Ready</span>
+      <span class="row" style="gap:8px;">
+        <span id="progress-count"></span>
+        <button id="btn-cancel" type="button" class="btn-danger btn-sm" style="display:none;">Cancel</button>
+      </span>
+    </div>
+    <div class="progress-bar-bg"><div id="progress-fill" class="progress-bar-fill"></div></div>
+    <div id="progress-item" class="sub"></div>
+  </div>
+  <div id="exec-bar" class="exec-bar" style="display:none;">
+    <div id="exec-summary" style="font-size:13px;"></div>
+    <div class="row">
+      <button id="btn-export" type="button">Export HTML &amp; CSV Reports</button>
+      <button id="btn-open-html" type="button" style="display:none;">Open HTML Report</button>
+      <button id="btn-dl-csv" type="button" style="display:none;">Download CSV</button>
+      <button id="btn-execute" type="button" class="btn-ok">Migrate Selected Tables</button>
+    </div>
   </div>
 </div>
 
@@ -2315,11 +2319,21 @@ def render_spa_html(
     document.getElementById('btn-cancel').style.display = busy ? 'inline-block' : 'none';
   }}
 
+  function syncFooterDock() {{
+    const dock = document.getElementById('footer-dock');
+    const prog = document.getElementById('progress-wrap');
+    const bar = document.getElementById('exec-bar');
+    if (!dock) return;
+    const show = prog.classList.contains('visible') || (bar && bar.style.display !== 'none');
+    dock.classList.toggle('visible', show);
+  }}
+
   function updateProgressUI(job) {{
     const wrap = document.getElementById('progress-wrap');
     if (!job || job.status === 'idle') {{
       wrap.classList.remove('visible');
       setBusy(false);
+      syncFooterDock();
       return;
     }}
     wrap.classList.add('visible');
@@ -2332,6 +2346,7 @@ def render_spa_html(
     document.getElementById('progress-msg').textContent = job.message || '';
     document.getElementById('progress-count').textContent = total > 0 ? `${{cur}} / ${{total}} (${{pct}}%)` : '';
     document.getElementById('progress-item').textContent = job.current_item || '';
+    syncFooterDock();
   }}
 
   function renderVpx109IniCheck(chk) {{
@@ -2456,11 +2471,13 @@ def render_spa_html(
     if (!tables.length && !summary) {{
       sec.style.display = 'none';
       bar.style.display = 'none';
+      syncFooterDock();
       setScanLocked(false);
       return;
     }}
     sec.style.display = 'block';
     bar.style.display = 'flex';
+    syncFooterDock();
     setScanLocked(true);
 
     if (!preserveSelection) {{
@@ -2523,7 +2540,7 @@ def render_spa_html(
     const modeLbl = (summary && summary.mode_label || 'copy').toUpperCase();
 
     const migratedCard = migratedCnt > 0
-      ? `<div class="card card-ok"><div class="num">${{migratedCnt}}</div><div class="lbl">Migrated</div></div>`
+      ? `<div class="card card-ok" title="Already up to date in VPX 10.9 — no files need to be copied or updated"><div class="num">${{migratedCnt}}</div><div class="lbl">Already Migrated</div></div>`
       : '';
     document.getElementById('summary-cards').innerHTML = `
       <div class="card"><div class="num">${{tables.length}}</div><div class="lbl">Tables Scanned</div></div>
@@ -2543,7 +2560,7 @@ def render_spa_html(
     ];
     if (migratedCnt > 0) {{
       pills.push(['pending', `Pending (${{pendingCnt}})`]);
-      pills.push(['migrated', `Migrated (${{migratedCnt}})`]);
+      pills.push(['migrated', `Already Migrated (${{migratedCnt}})`]);
     }}
     pills.push(
       ['selected', `Selected`],
@@ -2610,7 +2627,7 @@ def render_spa_html(
       let execBadge = '';
       if (ec.failed) execBadge = ` <span class="badge b-shared" style="color:#ff8078;">failed ${{ec.failed}}</span>`;
       else if (doneTotal > 0) execBadge = ` <span class="badge b-split">migrated (${{doneTotal}})</span>`;
-      else if (t.migrated) execBadge = ` <span class="badge b-split">migrated</span>`;
+      else if (t.migrated) execBadge = ` <span class="badge b-split">already migrated</span>`;
       else if (t.partial_new > 0) execBadge = ` <span class="badge b-shared">in 10.9 (+${{t.partial_new}} new)</span>`;
 
       const xferItems = t.transfers.map(tr => {{
@@ -2820,6 +2837,7 @@ def render_spa_html(
       document.getElementById('results-section').style.display = 'none';
       document.getElementById('exec-bar').style.display = 'none';
       document.getElementById('progress-wrap').classList.remove('visible');
+      syncFooterDock();
       document.getElementById('btn-open-html').style.display = 'none';
       document.getElementById('btn-dl-csv').style.display = 'none';
       setScanLocked(false);
