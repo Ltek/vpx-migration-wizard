@@ -508,15 +508,16 @@ def _build_checklist(
         {
             "id": "configure-scoreview",
             "html": (
-                "<strong>Set ScoreView (DMD) once globally:</strong> VPX 10.9 renders PinMAME, FlexDMD, "
-                "and 3-screen B2S DMDs through its built-in <strong>ScoreView</strong> window (not Freezy's "
-                "<code>DmdDevice.ini</code>). Launch a B2S table, press <strong>F12</strong> (opening F12 "
-                "while a B2S table is running makes <strong>B2S Backglass &amp; FullDMD</strong> appear in "
-                "the priority list), set ScoreView's display, position, 4:1 size (removes top/bottom black "
-                "bars), and DMD brightness/style, and set <strong>Renderer priority</strong> to "
-                "<code>PinUp Player = 30</code>, <code>B2S Backglass &amp; FullDMD = 20</code>, "
-                "<code>Nixie = 10</code>, <code>Frontend = 0</code> (B2S automatically falls back to Nixie "
-                f"on 2-screen tables). <strong>Save globally</strong> to <code>VPinballX.ini</code>.{dmd_note}"
+                "<strong>Set ScoreView (DMD) once globally (Windowed mode):</strong> VPX 10.9 renders PinMAME, "
+                "FlexDMD, and 3-screen B2S DMDs through its built-in <strong>ScoreView</strong> window (not "
+                "Freezy's <code>DmdDevice.ini</code>). Launch a B2S table, press <strong>F12</strong> (opening "
+                "F12 while a B2S table is running makes <strong>B2S Backglass &amp; FullDMD</strong> appear in "
+                "the priority list), set ScoreView to <strong>Windowed</strong> mode with your display, position, "
+                "4:1 size, and DMD brightness/style, and set <strong>Renderer priority</strong> to "
+                "<code>B2S Backglass &amp; FullDMD = 30</code>, <code>Nixie = 20</code>, "
+                "<code>PinUp Player = 10</code>, <code>Frontend = 0</code> (keeps Nixie DMD visible above PinUp "
+                "Player &amp; Frontend while letting 3-screen B2S win when present). <strong>Save globally</strong> "
+                f"to <code>VPinballX.ini</code>.{dmd_note}"
             ),
             "jump": None,
         },
@@ -550,14 +551,15 @@ def _build_checklist(
             {
                 "id": "nix-dual-mode",
                 "html": (
-                    f"<strong>Dual-mode FullDMD (<code>.nix</code> static PNG + Popper <code>.mp4</code>) "
-                    f"for {nix_tables} table(s):</strong> Keep your default <code>VPinballX.ini</code> "
-                    "ScoreView set to <strong>Borderless Fullscreen</strong> (16:9) so direct launches show "
-                    "the static FullDMD background from <code>&lt;TableName&gt;.nix</code>. For PinUP Popper "
-                    "(animated <code>.mp4</code> via <code>KeepDisplaysOn</code>), copy "
-                    "<code>VPinballX.ini</code> &rarr; <code>VPinballX_Popper.ini</code>, set "
-                    "<code>[Global] ProfileName = _Popper</code> and ScoreView to <strong>Windowed</strong> "
-                    "(4:1 cutout), and launch VPX 10.9 from Popper with "
+                    f"<strong>Dual-mode FullDMD (<code>.nix</code> static PNG + Popper <code>KeepDisplays</code> video) "
+                    f"for {nix_tables} table(s):</strong> Keep ScoreView in <strong>Windowed</strong> mode in "
+                    "both configs: for direct launches (<code>VPinballX.ini</code>), size the ScoreView window "
+                    "to your full 3rd screen (e.g. <code>1920x1080</code> at <code>X=0, Y=0</code>) so Nixie "
+                    "picks the 16:9 static FullDMD background from <code>&lt;TableName&gt;.nix</code>. For PinUP "
+                    "Popper, copy <code>VPinballX.ini</code> &rarr; <code>VPinballX_Popper.ini</code>, set "
+                    "<code>[Global] ProfileName = _Popper</code> and size the <strong>Windowed</strong> "
+                    "ScoreView to your 4:1 DMD cutout so Popper's <code>KeepDisplays</code> video plays behind "
+                    "it, and launch VPX 10.9 from Popper with "
                     "<code>-Ini \"%APPDATA%\\VPinballX\\10.9\\VPinballX_Popper.ini\" -play \"[GAMEFULLNAME]\"</code>."
                 ),
                 "jump": None,
@@ -1727,7 +1729,7 @@ def render_spa_html(
       <label class="toggle"><input id="opt-split_parents" type="checkbox" checked><span>Include split-set parent ROM zips</span></label>
       <label class="toggle"><input id="opt-empty_vpreg" type="checkbox"><span>Create empty <code>VPReg.stg</code> (skip split)</span></label>
       <label class="toggle" title="Converts virtualdmd enabled=false to ScoreViewOutput=0 and custom DMD positions/sizes into monitor-relative [ScoreView] settings in &lt;TableName&gt;.ini (merging safely with any existing table .ini)."><input id="opt-migrate_dmd_positions" type="checkbox"><span>Migrate <code>DmdDevice.ini</code> overrides &rarr; <code>[ScoreView]</code></span></label>
-      <label class="toggle" title="Generates dual-mode &lt;TableName&gt;.nix FullDMD layouts from Popper DMD media (16:9 static PNG for direct launch + 4:1 DMD-only fallback for Popper .mp4; uses PinUPSystem\\Recordings\\ffmpeg.exe or ffmpeg on PATH for .mp4 videos)."><input id="opt-generate_nix" type="checkbox"><span>Generate Nixie <code>.nix</code> FullDMD layouts (from Popper DMD)</span></label>
+      <label class="toggle" title="Generates dual-mode &lt;TableName&gt;.nix FullDMD layouts from Popper's in-game KeepDisplays media (e.g. Menu screen 5, skipping browsing DMD attract videos and GKeepDisplays=NONE). Uses bundled tools\\ffmpeg.exe, PATH, or PinUPSystem\\Recordings\\ffmpeg.exe for .mp4 videos."><input id="opt-generate_nix" type="checkbox"><span>Generate Nixie <code>.nix</code> FullDMD layouts (from Popper <code>KeepDisplays</code>)</span></label>
     </div>
 
     <div class="row" id="row-dmd_origin" style="margin:6px 0 10px 0; display:none; flex-wrap:wrap; gap:12px;">

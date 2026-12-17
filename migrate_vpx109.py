@@ -97,7 +97,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.7-rc2"
+__version__ = "1.0.7-rc3"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -1785,6 +1785,7 @@ class PopperRecord:
     alt_run_mode: str = ""
     alt_exe: str = ""
     launch_custom_var: str = ""
+    keep_displays: str = ""
 
 
 def _csv_list(value: object) -> list[str]:
@@ -1828,6 +1829,7 @@ class EmulatorPaths:
     roms_dir: str = ""
     media_dir: str = ""
     ignore_file_scan: str = ""
+    keep_displays: str = ""
 
 
 def popper_db_path(args: argparse.Namespace) -> Path | None:
@@ -1854,9 +1856,14 @@ def load_popper_emulator(database: Path | None) -> EmulatorPaths | None:
             return None
     try:
         try:
+            emu_cols = {
+                str(r[1]).casefold()
+                for r in connection.execute("PRAGMA table_info(Emulators)").fetchall()
+            }
+            col_keep = "KeepDisplays" if "keepdisplays" in emu_cols else "''"
             rows = connection.execute(
-                """
-                SELECT EmuName, EmuLaunchDir, DirGames, DirRoms, DirMedia, IgnoreFileScan
+                f"""
+                SELECT EmuName, EmuLaunchDir, DirGames, DirRoms, DirMedia, IgnoreFileScan, {col_keep}
                 FROM Emulators
                 WHERE EmuName LIKE '%Visual Pinball%'
                 ORDER BY EMUID
@@ -1875,6 +1882,7 @@ def load_popper_emulator(database: Path | None) -> EmulatorPaths | None:
         roms_dir=_text(chosen[3]),
         media_dir=_text(chosen[4]),
         ignore_file_scan=_text(chosen[5]),
+        keep_displays=_text(chosen[6]),
     )
 
 
@@ -1909,12 +1917,13 @@ def load_popper_games(database: Path | None) -> dict[str, PopperRecord]:
         col_altrun = "g.AltRunMode" if "altrunmode" in game_cols else "''"
         col_altexe = "g.ALTEXE" if "altexe" in game_cols else "''"
         col_launchvar = "g.LaunchCustomVar" if "launchcustomvar" in game_cols else "''"
+        col_gkeep = "g.GKeepDisplays" if "gkeepdisplays" in game_cols else "''"
         query = f"""
             SELECT g.GameFileName, g.GameDisplay, g.ROM, g.GameYear, g.Manufact,
                    g.Author, g.IPDBNum, g.TAGS, g.DesignedBy, g.CUSTOM2,
                    g.NumPlayers, g.GameType, g.GameTheme, g.GAMEVER,
                    MAX(s.LastPlayed), SUM(s.NumberPlays), SUM(s.TimePlayedSecs),
-                   g.GameName, {col_altrun}, {col_altexe}, {col_launchvar}
+                   g.GameName, {col_altrun}, {col_altexe}, {col_launchvar}, {col_gkeep}
             FROM Games g
             LEFT JOIN GamesStats s ON s.GameID = g.GameID
             WHERE g.EMUID IN ({placeholders})
@@ -1945,6 +1954,7 @@ def load_popper_games(database: Path | None) -> dict[str, PopperRecord]:
                 alt_run_mode=_text(row[18]),
                 alt_exe=_text(row[19]),
                 launch_custom_var=_text(row[20]),
+                keep_displays=_text(row[21]),
             )
             found[filename.casefold()] = record
             base_name = Path(filename.replace("\\", "/")).name.casefold()
@@ -2937,6 +2947,41 @@ def _fit_aspect_rect(x: int, y: int, w: int, h: int, aspect_w: int, aspect_h: in
     return fit_x, fit_y, fit_w, fit_h
 
 
+PUP_KEEP_DISPLAY_TO_MEDIA = {
+    "5": "menu",      # PinUP Popper Apron / FullDMD screen (KeepDisplays=5)
+    "9": "other2",
+    "8": "other1",
+    "1": "dmd",
+    "0": "topper",
+}
+
+
+def keep_displays_media_folders(game_keep: str, emu_keep: str) -> list[str] | None:
+    """Resolve which Popper ``POPMedia`` folder(s) hold the in-game 3rd-screen background.
+
+    - Returns ``[]`` when Popper explicitly sets ``NONE`` (table hides the background).
+    - Returns ordered folder keys (e.g. ``['menu']`` for ``KeepDisplays=5``) when configured.
+    - Returns ``None`` when no ``KeepDisplays`` setting was available (fallback to FullDMD/Menu/DMD).
+    """
+
+    raw = (game_keep or "").strip() or (emu_keep or "").strip()
+    if not raw:
+        return None
+    if raw.upper() == "NONE":
+        return []
+    folders: list[str] = []
+    for token in re.split(r"[\s,;]+", raw):
+        t = token.strip().upper()
+        if not t or t in {"2", "3", "4", "6", "7", "10"}:
+            continue
+        if t == "NONE":
+            return []
+        folder = PUP_KEEP_DISPLAY_TO_MEDIA.get(t)
+        if folder and folder not in folders:
+            folders.append(folder)
+    return folders
+
+
 def render_nix_layout(
     canvas_w: int,
     canvas_h: int,
@@ -3009,8 +3054,8 @@ def build_scoreview_override(
         if b2s_has_dmd:
             return ScoreViewMigrationPlan(
                 status="migrated",
-                settings={"Priority.B2S": "20"},
-                description="Priority.B2S=20 (3-screen B2S DMD)",
+                settings={"Priority.B2S": "30"},
+                description="Priority.B2S=30 (3-screen B2S DMD)",
             )
         return ScoreViewMigrationPlan(
             status="migrated",
@@ -4749,15 +4794,27 @@ def _table_file_transfers(
     )
 
     def _find_dmd_bg_media() -> tuple[Path | None, Path | None, str | None]:
-        """Return ``(static_img_src, video_src, existing_dest_rel)`` for this table's Popper DMD background."""
+        """Return ``(static_img_src, video_src, existing_dest_rel)`` for the in-game ScoreView background.
+
+        Uses Popper's ``Emulators.KeepDisplays`` / ``Games.GKeepDisplays`` (e.g. screen ``5`` -> ``Menu``)
+        so browsing-only ``DMD`` attract/high-score videos are not mistaken for in-game backgrounds.
+        """
+
+        keep_folders = keep_displays_media_folders(
+            popper.keep_displays if popper else "", cabinet.keep_displays
+        )
+        if keep_folders == []:
+            return None, None, None  # Popper explicitly hides background (GKeepDisplays=NONE)
+        folder_order = keep_folders if keep_folders is not None else ["fulldmd", "menu", "dmd"]
+        media_index = cabinet.nix_media or cabinet.media
 
         stem_keys = [plan.stem.casefold()]
         if popper and popper.game_name and popper.game_name.casefold() not in stem_keys:
             stem_keys.append(popper.game_name.casefold())
         static_src: Path | None = None
         video_src: Path | None = None
-        for folder_key in ("fulldmd", "dmd"):
-            files = cabinet.media.get(folder_key)
+        for folder_key in folder_order:
+            files = media_index.get(folder_key)
             if not files:
                 continue
             matches: list[Path] = []
@@ -4771,8 +4828,13 @@ def _table_file_transfers(
                     static_src = path
                 elif suf in NIX_VIDEO_EXT and video_src is None:
                     video_src = path
+            if static_src is not None or video_src is not None:
+                break
         existing_rel: str | None = None
         medias_dir = dest / "medias"
+        allowed_prefixes = tuple(
+            f"({MEDIA_TYPES.get(fk, fk).casefold()})" for fk in folder_order
+        ) + ("(scoreview)",)
         if static_src is None and medias_dir.is_dir():
             try:
                 for entry in sorted(medias_dir.iterdir(), key=lambda p: p.name.casefold()):
@@ -4780,10 +4842,10 @@ def _table_file_transfers(
                         continue
                     low = entry.name.casefold()
                     suf = entry.suffix.casefold()
-                    if suf in NIX_IMAGE_EXT and low.startswith(("(scoreview)", "(fulldmd)", "(dmd)")):
+                    if suf in NIX_IMAGE_EXT and low.startswith(allowed_prefixes):
                         existing_rel = f"./medias/{entry.name}"
                         break
-                    if video_src is None and suf in NIX_VIDEO_EXT and low.startswith(("(fulldmd)", "(dmd)")):
+                    if video_src is None and suf in NIX_VIDEO_EXT and low.startswith(allowed_prefixes):
                         video_src = entry
             except OSError:
                 pass
@@ -4918,7 +4980,7 @@ def _table_file_transfers(
             if existing_media_tr is not None:
                 nix_bg_rel = f"./medias/{existing_media_tr.dest.name}"
             else:
-                img_dest_name = f"(DMD) {plan.stem}{static_img.suffix}"
+                img_dest_name = f"(ScoreView) {plan.stem}{static_img.suffix}"
                 _add(plan, "COPY", static_img, dest / "medias" / img_dest_name, "nix_bg", "static FullDMD background for .nix")
                 nix_bg_rel = f"./medias/{img_dest_name}"
         elif nix_bg_rel is None and video_bg is not None:
@@ -5047,13 +5109,13 @@ def _table_file_transfers(
                 if b2s_has_3rd_dmd:
                     dmd_ini_handled = True
                     _apply_scoreview_ini(
-                        {"Priority.B2S": "20"},
-                        "Priority.B2S=20 (3-screen B2S DMD)",
+                        {"Priority.B2S": "30"},
+                        "Priority.B2S=30 (3-screen B2S DMD)",
                         "Prioritize 3-screen B2S DMD on ScoreView",
                         "3-screen B2S",
                     )
                     plan.warnings.append(
-                        f"detected 3-screen B2S DMD: set Priority.B2S=20 in {plan.stem}.ini [ScoreView]"
+                        f"detected 3-screen B2S DMD: set Priority.B2S=30 in {plan.stem}.ini [ScoreView]"
                     )
                 else:
                     plan.warnings.append(
@@ -5078,13 +5140,13 @@ def _table_file_transfers(
 
     if cabinet.migrate_dmd_positions and b2s_has_3rd_dmd and not dmd_ini_handled:
         _apply_scoreview_ini(
-            {"Priority.B2S": "20"},
-            "Priority.B2S=20 (3-screen B2S DMD)",
+            {"Priority.B2S": "30"},
+            "Priority.B2S=30 (3-screen B2S DMD)",
             "Prioritize 3-screen B2S DMD on ScoreView",
             "3-screen B2S",
         )
         plan.warnings.append(
-            f"detected 3-screen B2S DMD: set Priority.B2S=20 in {plan.stem}.ini [ScoreView]"
+            f"detected 3-screen B2S DMD: set Priority.B2S=30 in {plan.stem}.ini [ScoreView]"
         )
 
     if cabinet.vpm_rom_registry:
@@ -5812,6 +5874,7 @@ class SourceLayout:
     report: Path
     skip_stems: set[str] = field(default_factory=set)
     extra_alias_files: tuple[Path, ...] = ()
+    keep_displays: str = ""
 
     def source_dirs(self) -> list[Path]:
         """Directories that must not receive the destination or the report."""
@@ -5983,6 +6046,7 @@ def resolve_layout(args: argparse.Namespace) -> SourceLayout:
                 else set()
             )
         ),
+        keep_displays=emulator.keep_displays if emulator else "",
     )
 
 
@@ -6042,6 +6106,8 @@ class Cabinet:
     generate_nix: bool = False
     ffmpeg_path: str | None = None
     default_dmd_cutout: tuple[int, int, int, int, int, int] = (1920, 1080, 72, 588, 1776, 444)
+    keep_displays: str = ""
+    nix_media: dict[str, dict[str, list[Path]]] = field(default_factory=dict)
     dmd_origin: tuple[int, int] | None = None
     display_monitors: list[DisplayMonitor] = field(default_factory=list)
     default_dmd_monitor: DisplayMonitor | None = None
@@ -6170,6 +6236,7 @@ class Cabinet:
             generate_nix=gen_nix,
             ffmpeg_path=ffmpeg_bin,
             default_dmd_cutout=default_cutout,
+            keep_displays=layout.keep_displays,
             dmd_origin=sv_origin,
             display_monitors=resolved_monitors,
             default_dmd_monitor=default_dmd_mon,
@@ -6239,9 +6306,15 @@ class Cabinet:
                         cabinet.music_by_name.setdefault(filename.casefold(), []).append(
                             Path(directory) / filename
                         )
-        if (cabinet.copy_media or cabinet.generate_nix) and layout.media_root.is_dir():
+        if cabinet.copy_media and layout.media_root.is_dir():
             cabinet.media, cabinet.media_labels = index_media(
                 layout.media_root, cache, skip_menu=skip_menu
+            )
+        if cabinet.generate_nix and layout.media_root.is_dir():
+            # Always index Menu/FullDMD/Other1/Other2/DMD (even if --skip-menu-media is set)
+            # so Popper KeepDisplays (e.g. screen 5 = Menu) can supply in-game .nix backgrounds.
+            cabinet.nix_media, _nix_labels = index_media(
+                layout.media_root, cache, skip_menu=False
             )
         return cabinet
 
@@ -7068,7 +7141,7 @@ def write_html_report(
         ),
         (
             "configure-scoreview",
-            f"<strong>Set ScoreView (DMD) once globally:</strong> VPX 10.9 renders PinMAME, FlexDMD, and 3-screen B2S DMDs through its built-in <strong>ScoreView</strong> window (not Freezy's <code>DmdDevice.ini</code>). Launch a B2S table, press <strong>F12</strong> (opening F12 while a B2S table is running makes <strong>B2S Backglass &amp; FullDMD</strong> appear in the priority list), set ScoreView's display, position, 4:1 size (removes top/bottom black bars), and DMD brightness/style, and set <strong>Renderer priority</strong> to <code>PinUp Player = 30</code>, <code>B2S Backglass &amp; FullDMD = 20</code>, <code>Nixie = 10</code>, <code>Frontend = 0</code> (B2S automatically falls back to Nixie on 2-screen tables). <strong>Save globally</strong> to <code>VPinballX.ini</code>.{dmd_note}",
+            f"<strong>Set ScoreView (DMD) once globally (Windowed mode):</strong> VPX 10.9 renders PinMAME, FlexDMD, and 3-screen B2S DMDs through its built-in <strong>ScoreView</strong> window (not Freezy's <code>DmdDevice.ini</code>). Launch a B2S table, press <strong>F12</strong> (opening F12 while a B2S table is running makes <strong>B2S Backglass &amp; FullDMD</strong> appear in the priority list), set ScoreView to <strong>Windowed</strong> mode with your display, position, 4:1 size, and DMD brightness/style, and set <strong>Renderer priority</strong> to <code>B2S Backglass &amp; FullDMD = 30</code>, <code>Nixie = 20</code>, <code>PinUp Player = 10</code>, <code>Frontend = 0</code> (keeps Nixie DMD visible above PinUp Player &amp; Frontend while letting 3-screen B2S win when present). <strong>Save globally</strong> to <code>VPinballX.ini</code>.{dmd_note}",
             None,
         ),
         (
@@ -7092,9 +7165,9 @@ def write_html_report(
         checklist_items.append(
             (
                 "nix-dual-mode",
-                f"<strong>Dual-mode FullDMD (<code>.nix</code> static PNG + Popper <code>.mp4</code>) for {nix_tables} table(s):</strong> "
-                "Keep your default <code>VPinballX.ini</code> ScoreView set to <strong>Borderless Fullscreen</strong> (16:9) so direct launches show the static FullDMD background from <code>&lt;TableName&gt;.nix</code>. "
-                "For PinUP Popper (animated <code>.mp4</code> via <code>KeepDisplaysOn</code>), copy <code>VPinballX.ini</code> &rarr; <code>VPinballX_Popper.ini</code>, set <code>[Global] ProfileName = _Popper</code> and ScoreView to <strong>Windowed</strong> (4:1 cutout), and launch VPX 10.9 from Popper with <code>-Ini \"%APPDATA%\\VPinballX\\10.9\\VPinballX_Popper.ini\" -play \"[GAMEFULLNAME]\"</code>.",
+                f"<strong>Dual-mode FullDMD (<code>.nix</code> static PNG + Popper <code>KeepDisplays</code> video) for {nix_tables} table(s):</strong> "
+                "Keep ScoreView in <strong>Windowed</strong> mode in both configs: for direct launches (<code>VPinballX.ini</code>), size the ScoreView window to your full 3rd screen (e.g. <code>1920x1080</code> at <code>X=0, Y=0</code>) so Nixie picks the 16:9 static FullDMD background from <code>&lt;TableName&gt;.nix</code>. "
+                "For PinUP Popper, copy <code>VPinballX.ini</code> &rarr; <code>VPinballX_Popper.ini</code>, set <code>[Global] ProfileName = _Popper</code> and size the <strong>Windowed</strong> ScoreView to your 4:1 DMD cutout so Popper's <code>KeepDisplays</code> video plays behind it, and launch VPX 10.9 from Popper with <code>-Ini \"%APPDATA%\\VPinballX\\10.9\\VPinballX_Popper.ini\" -play \"[GAMEFULLNAME]\"</code>.",
                 None,
             )
         )
@@ -7531,12 +7604,12 @@ PinUP Popper checklist (this script does not edit PUPDatabase.db)
      empty VPinballX.ini next to the exe).
   2. Run VPinballX_BGFX64.exe once. Set the Tables folder to {dest} and lay out
      the playfield, backglass, and ScoreView (DMD) once globally via F12 /
-     Display Settings (VPX 10.9 renders PinMAME, FlexDMD, and 3-screen B2S DMDs
-     via ScoreView instead of DmdDevice.ini). While a B2S table is running, open
-     F12 -> Display Settings -> ScoreView -> Renderer priority, set PinUp Player
-     = 30, B2S Backglass & FullDMD = 20, Nixie = 10, Frontend = 0, and save
-     globally so 3-screen B2S tables show their 3rd screen while 2-screen tables
-     fall back to Nixie. ScreenRes.txt is not copied.{sr_line}{dmd_line}
+     Display Settings (keep ScoreView in Windowed mode). While a B2S table is
+     running, open F12 -> Display Settings -> ScoreView -> Renderer priority,
+     set B2S Backglass & FullDMD = 30, Nixie = 20, PinUp Player = 10,
+     Frontend = 0, and save globally so Nixie DMDs stay visible above PinUp
+     Player/Frontend while 3-screen B2S tables show their 3rd screen.
+     ScreenRes.txt is not copied.{sr_line}{dmd_line}
   3. In Popper, add a new emulator. Point it at {root}. Do not reuse
      Scripts\\vpx_launch.bat. Launch VPinballX_BGFX64.exe with -play "[GAMEFULLNAME]".
      Turn on subfolder scanning when you import tables.
@@ -9212,15 +9285,21 @@ def run_self_test() -> int:
         assert directb2s_has_dmd(b2s_3scr) is True
         assert directb2s_has_dmd(b2s_2scr) is False
         sv_taxi_3scr = build_scoreview_override(ovs["taxi_l4"], global_override=g_ov, b2s_has_dmd=True)
-        assert sv_taxi_3scr.status == "migrated" and sv_taxi_3scr.settings == {"Priority.B2S": "20"}
+        assert sv_taxi_3scr.status == "migrated" and sv_taxi_3scr.settings == {"Priority.B2S": "30"}
         taxi3_vpx = games / "Taxi3.vpx"
         taxi3_vpx.write_bytes(b"fake")
         sv_cab_force.cache = DirCache()
         sv_cab_force.rom_overrides["taxi3"] = "taxi_l4"
         p_taxi3 = analyze_table(taxi3_vpx, sv_cab_force, {})
         t3_ini = next(tr for tr in p_taxi3.transfers if tr.kind == "ini")
-        assert t3_ini.payload is not None and b"Priority.B2S = 20" in t3_ini.payload
+        assert t3_ini.payload is not None and b"Priority.B2S = 30" in t3_ini.payload
         assert b"ScoreViewOutput = 0" not in t3_ini.payload
+
+        # KeepDisplays mapping tests (Popper screen 5 = Menu, GKeepDisplays=NONE skips .nix)
+        assert keep_displays_media_folders("", "5") == ["menu"]
+        assert keep_displays_media_folders("NONE", "5") == []
+        assert keep_displays_media_folders("2,5", "") == ["menu"]
+        assert keep_displays_media_folders("", "") is None
 
         # Dual-mode Nixie .nix FullDMD layout + Popper _Popper.ini profile tests
         cut = resolve_default_dmd_cutout(def_dmd, g_ov, pdmd)
@@ -9265,7 +9344,7 @@ def run_self_test() -> int:
         atk_nix_tr = next(tr for tr in p_nix_atk.transfers if tr.kind == "nix")
         assert atk_nix_tr.dest.name == "Attack.nix" and atk_nix_tr.payload is not None
         assert b"Rect: [91, 613, 1735, 434]" in atk_nix_tr.payload
-        assert b"Image: ./medias/(DMD) Attack.png" in atk_nix_tr.payload
+        assert b"Image: ./medias/(ScoreView) Attack.png" in atk_nix_tr.payload
         atk_pop_ini = next(tr for tr in p_nix_atk.transfers if tr.dest.name == "Attack_Popper.ini")
         assert atk_pop_ini.payload is not None and b"ScoreViewFullScreen = 0" in atk_pop_ini.payload and b"LUT = 3" in atk_pop_ini.payload
         # VideoTable gets EXTRACT transfer + VideoTable.nix; apply_share_policy preserves EXTRACT
@@ -9285,6 +9364,18 @@ def run_self_test() -> int:
         assert atk_nix_tr.already_exists and atk_pop_ini.already_exists
         assert p_nix_atk.new_disk_bytes < p_nix_atk.size_bytes
         assert est_after_nix.estimated_new_same_drive == p_nix_atk.new_disk_bytes
+        # Verify Popper KeepDisplays=5 reads Menu (ignoring browsing DMD videos) and GKeepDisplays=NONE skips .nix
+        nix_menu_dir = cabinet_path / "PinUPSystem" / "POPMedia" / "Visual Pinball X" / "Menu"
+        nix_menu_dir.mkdir(parents=True, exist_ok=True)
+        menu_vid = nix_menu_dir / "VideoTable.mp4"
+        menu_vid.write_bytes(b"menump4")
+        nix_cab.keep_displays = "5"
+        nix_cab.nix_media = {"menu": {"videotable": [menu_vid]}, "dmd": {"videotable": [vid_mp4]}}
+        p_menu_vid = analyze_table(vid_vpx, nix_cab, {})
+        menu_ext = next(tr for tr in p_menu_vid.transfers if tr.action == "EXTRACT")
+        assert menu_ext.source == menu_vid
+        p_keep_none = analyze_table(vid_vpx, nix_cab, {"videotable.vpx": PopperRecord(keep_displays="NONE")})
+        assert not any(tr.kind == "nix" for tr in p_keep_none.transfers)
         # Bundled tools/ffmpeg(.exe) discovery
         fake_bundle = cabinet_path / "portable_bundle"
         (fake_bundle / "tools").mkdir(parents=True, exist_ok=True)
