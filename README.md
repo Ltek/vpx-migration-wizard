@@ -33,13 +33,13 @@ python3 migrate_vpx109.py
 
 ## ✨ New & Improved
 
-- **Windows Portable ZIP (`win64-portable.zip`):** Ready-to-run bundle with no Python installation needed.
-- **`DmdDevice.ini` → VPX 10.9 `[ScoreView]` Migration (`--migrate-dmd-positions`):** Converts disabled DMDs (`ScoreViewOutput = 0`) and custom positions/sizes into exact monitor-relative `<TableName>.ini` settings, cross-checking live Windows monitors with `PinUpPlayer.ini` roles (`Playfield`, `Backglass`, `FullDMD`).
-- **Safe In-Place Updates for Already-Migrated Cabinets (`--force-dmd-ini`):** Merges `[ScoreView]` into existing 10.9 `.ini` files without overwriting POV, LUT, or other 10.9 settings.
-- **Dual-Mode Nixie `.nix` FullDMD Layouts (`--generate-nix`):** Uses Popper DMD media (auto-extracting static PNG frames from `.mp4` via bundled `PinUPSystem\Recordings\ffmpeg.exe`) to generate `<TableName>.nix` layouts that show **static FullDMD backgrounds on direct VPX launch** and **DMD-only over Popper's animated `.mp4`** when launched from Popper.
-- **3-Screen B2S DMD Auto-Detection:** Detects `.directb2s` files with 3rd-screen DMD art (e.g. *Taxi*, *FunHouse*, *BK2K*) and sets `Priority.B2S = 20` instead of disabling ScoreView.
-- **DirectOutput (DOF) Pre-Flight Check:** Auto-inspects `DirectOutput`, flags `Config` vs `directoutputconfig` mismatches and empty `<IniFilesPath />` in `GlobalConfig_B2SServer.xml`, and provides a non-breaking `mklink /J` fix plus exact affected files (`DOFLinx.ini`, etc.).
-- **Incremental Re-Scans & Accurate New Space Estimates:** Already-migrated tables lock automatically; partially updated tables show **`in 10.9 (+N new)`**, sort **`NEW`** files to the top of the expanded list, and exclude already-migrated files from `Est. New Space`.
+- **Windows Portable ZIPs:** Ready-to-run builds (slim `11 MB` or bundled with `ffmpeg.exe`) — no Python install needed.
+- **`DmdDevice.ini` → `[ScoreView]` Migration:** Auto-converts DMD overrides using Windows monitors + `PinUpPlayer.ini`.
+- **Safe In-Place Updates:** Merge `[ScoreView]` and `.nix` layouts into already-migrated 10.9 folders without overwriting settings.
+- **Dual-Mode Nixie `.nix` Layouts:** Static FullDMD PNG on direct launch, DMD-only over Popper's `.mp4` via Popper.
+- **3-Screen B2S Detection:** Automatically sets `Priority.B2S = 20` on 3-screen `.directb2s` tables instead of disabling ScoreView.
+- **DirectOutput (DOF) Pre-Flight Check:** Flags `Config` vs `directoutputconfig` and missing `<IniFilesPath>` before you launch.
+- **Smarter Incremental Re-Scans:** Highlights `NEW` files at the top and excludes existing 10.9 files from `Est. New Space`.
 
 ---
 
