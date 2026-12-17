@@ -1,3 +1,5 @@
+![VPX 10.9 Cabinet Migrator](docs/github-social-preview.jpg)
+
 # VPX 10.9 Cabinet Migrator
 
 Safely migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's self-contained per-table folder layout** — non-destructively, with a browser UI and zero dependencies.
