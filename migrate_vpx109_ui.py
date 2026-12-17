@@ -419,6 +419,7 @@ def _serialize_plan(
         "moved": sum(1 for t in plan.transfers if t.status == "moved"),
         "hardlinked": sum(1 for t in plan.transfers if t.status == "hardlinked"),
         "created": sum(1 for t in plan.transfers if t.status in {"created", "updated"}),
+        "removed": sum(1 for t in plan.transfers if t.status == "removed"),
         "skipped": sum(1 for t in plan.transfers if t.status.startswith("skipped")),
         "failed": sum(1 for t in plan.transfers if t.status == "error"),
     }
@@ -508,16 +509,18 @@ def _build_checklist(
         {
             "id": "configure-scoreview",
             "html": (
-                "<strong>Set ScoreView (DMD) once globally (Windowed mode):</strong> VPX 10.9 renders PinMAME, "
-                "FlexDMD, and 3-screen B2S DMDs through its built-in <strong>ScoreView</strong> window (not "
-                "Freezy's <code>DmdDevice.ini</code>). Launch a B2S table, press <strong>F12</strong> (opening "
-                "F12 while a B2S table is running makes <strong>B2S Backglass &amp; FullDMD</strong> appear in "
-                "the priority list), set ScoreView to <strong>Windowed</strong> mode with your display, position, "
-                "4:1 size, and DMD brightness/style, and set <strong>Renderer priority</strong> to "
-                "<code>Nixie = 30</code>, <code>B2S Backglass &amp; FullDMD = 20</code>, "
-                "<code>PinUp Player = 10</code>, <code>Frontend = 0</code> (keeps PinMAME/FlexDMD DMDs visible "
-                "on 2-screen and frame-only 3-screen B2S tables; self-contained 3-screen B2S tables like Taxi "
-                "get per-table <code>Priority.B2S = 40</code>). <strong>Save globally</strong> "
+                "<strong>Set Display &amp; Renderer Priorities once globally (Windowed ScoreView):</strong> VPX 10.9 "
+                "renders PinMAME, FlexDMD, and 3-screen B2S DMDs through its built-in <strong>ScoreView</strong> "
+                "window (not Freezy's <code>DmdDevice.ini</code>). Launch a B2S table, press <strong>F12</strong> "
+                "(so <strong>B2S Backglass &amp; FullDMD</strong> appears), keep ScoreView in "
+                "<strong>Windowed</strong> mode, and set global <strong>Renderer priorities</strong>: "
+                "<strong>ScoreView</strong> (<code>Nixie = 30</code>, <code>B2S = 20</code>, "
+                "<code>PUP = 10</code>, <code>Frontend = 0</code>; self-contained 3-screen B2S tables like "
+                "Taxi/Diner get per-table <code>Priority.B2S = 40</code>), <strong>Backglass</strong> "
+                "(<code>PUP = 30</code>, <code>B2S = 20</code>, <code>Nixie = 10</code>, "
+                "<code>Frontend = 0</code> so Frontend images never cover live B2S/PUP backglasses), and "
+                "<strong>Topper</strong> (<code>PUP = 20</code>, <code>Nixie = 10</code>, "
+                "<code>Frontend = 0</code>). <strong>Save globally</strong> "
                 f"to <code>VPinballX.ini</code>.{dmd_note}"
             ),
             "jump": None,
@@ -1435,7 +1438,7 @@ class MigratorAppState:
     def _run_execute_worker(
         self, job_id: int, selected_plans: list[core.TablePlan], args: argparse.Namespace
     ) -> None:
-        copied = moved = hardlinked = created = skipped = failed = 0
+        copied = moved = hardlinked = created = removed = skipped = failed = 0
         try:
             for idx, plan in enumerate(selected_plans, start=1):
                 if self.cancel_event.is_set():
@@ -1466,6 +1469,8 @@ class MigratorAppState:
                         hardlinked += 1
                     elif status in {"created", "updated"}:
                         created += 1
+                    elif status == "removed":
+                        removed += 1
                     elif status.startswith("skipped"):
                         skipped += 1
                         plan.warnings.append(f"{transfer.dest.name}: {status}")
@@ -1531,14 +1536,16 @@ class MigratorAppState:
                     "moved": moved,
                     "hardlinked": hardlinked,
                     "created": created,
+                    "removed": removed,
                     "skipped": skipped,
                     "failed": failed,
                     "report_paths": report_paths,
                 }
+                removed_part = f", removed {removed}" if removed else ""
                 self.job["message"] = (
                     f"Migration finished: {len(selected_plans)} table(s) "
                     f"(copied {copied}, hardlinked {hardlinked}, moved {moved}, "
-                    f"created {created}, skipped {skipped}, failed {failed})."
+                    f"created {created}{removed_part}, skipped {skipped}, failed {failed})."
                 )
         except Exception as exc:
             traceback.print_exc()
@@ -1704,6 +1711,7 @@ def render_spa_html(
   .act-create {{ background:#352550; color:#d2a8ff; }}
   .act-update {{ background:#3d2f14; color:#ffd66b; }}
   .act-extract {{ background:#1d3a4a; color:#79c0ff; }}
+  .act-remove {{ background:#4a1d24; color:#ff8078; }}
   .exec-bar {{
     padding:10px 20px; display:flex; justify-content:space-between; align-items:center; gap:12px; flex-wrap:wrap;
   }}
@@ -2623,7 +2631,7 @@ def render_spa_html(
       const missCards = t.missing.map(m => `<div class="msg msg-miss"><span class="tag tag-miss">MISSING</span><span>${{esc(m)}}</span></div>`);
 
       const ec = t.exec_counts || {{}};
-      const doneTotal = (ec.copied || 0) + (ec.moved || 0) + (ec.hardlinked || 0) + (ec.created || 0);
+      const doneTotal = (ec.copied || 0) + (ec.moved || 0) + (ec.hardlinked || 0) + (ec.created || 0) + (ec.removed || 0);
       let execBadge = '';
       if (ec.failed) execBadge = ` <span class="badge b-shared" style="color:#ff8078;">failed ${{ec.failed}}</span>`;
       else if (doneTotal > 0) execBadge = ` <span class="badge b-split">migrated (${{doneTotal}})</span>`;
@@ -2636,7 +2644,9 @@ def render_spa_html(
         const st = tr.status ? ` [${{esc(tr.status)}}]` : '';
         const isPartial = t.partial_new > 0;
         const newTag = (isPartial && !tr.exists)
-          ? '<span class="badge b-split" style="font-size:10px;padding:1px 5px;margin-right:4px;">NEW</span>'
+          ? (tr.action === 'REMOVE'
+              ? '<span class="badge b-shared" style="font-size:10px;padding:1px 5px;margin-right:4px;color:#ff8078;">CLEANUP</span>'
+              : '<span class="badge b-split" style="font-size:10px;padding:1px 5px;margin-right:4px;">NEW</span>')
           : '';
         const existsTag = (isPartial && tr.exists)
           ? ' <span class="muted">[already in 10.9]</span>'

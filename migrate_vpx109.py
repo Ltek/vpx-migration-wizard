@@ -97,7 +97,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.7-rc6"
+__version__ = "1.0.7-rc7"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -282,7 +282,7 @@ class ScriptInfo:
 
 @dataclass
 class Transfer:
-    action: str  # COPY, MOVE, LINK, CREATE, UPDATE, or EXTRACT
+    action: str  # COPY, MOVE, LINK, CREATE, UPDATE, EXTRACT, or REMOVE
     source: Path | None
     dest: Path
     kind: str
@@ -3306,6 +3306,9 @@ def build_scoreview_override(
     )
 
 
+INI_DELETE_KEY = "__VPX_INI_DELETE__"
+
+
 def merge_ini_section(
     existing_text: str | None,
     section: str,
@@ -3313,14 +3316,20 @@ def merge_ini_section(
     *,
     header_comment: str | None = None,
 ) -> str:
-    """Merge ``updates`` into ``[section]`` while preserving existing comments, sections, and casing."""
+    """Merge ``updates`` into ``[section]`` while preserving existing comments, sections, and casing.
+
+    Keys mapped to ``INI_DELETE_KEY`` are removed from ``[section]`` if present (and never added).
+    """
 
     if not existing_text or not existing_text.strip():
+        visible = [(k, v) for k, v in updates.items() if v != INI_DELETE_KEY]
+        if not visible:
+            return ""
         lines: list[str] = []
         if header_comment:
             lines.append(f"; {header_comment}")
         lines.append(f"[{section}]")
-        for key, val in updates.items():
+        for key, val in visible:
             lines.append(f"{key} = {val}")
         return "\n".join(lines) + "\n"
 
@@ -3339,7 +3348,8 @@ def merge_ini_section(
         if m:
             if in_target and remaining:
                 for orig_k, orig_v in remaining.values():
-                    out.append(f"{orig_k} = {orig_v}")
+                    if orig_v != INI_DELETE_KEY:
+                        out.append(f"{orig_k} = {orig_v}")
                 remaining.clear()
             in_target = m.group(1).strip().casefold() == sec_target
             if in_target:
@@ -3351,29 +3361,33 @@ def merge_ini_section(
             k_cf = k_part.casefold()
             if k_cf in remaining:
                 orig_k, orig_v = remaining.pop(k_cf)
-                out.append(f"{orig_k} = {orig_v}")
+                if orig_v != INI_DELETE_KEY:
+                    out.append(f"{orig_k} = {orig_v}")
                 continue
         out.append(line)
 
     if in_target and remaining:
         for orig_k, orig_v in remaining.values():
-            out.append(f"{orig_k} = {orig_v}")
+            if orig_v != INI_DELETE_KEY:
+                out.append(f"{orig_k} = {orig_v}")
         remaining.clear()
 
     if not found_section:
-        if out and out[-1].strip():
-            out.append("")
-        if header_comment:
-            out.append(f"; {header_comment}")
-        out.append(f"[{section}]")
-        for orig_k, orig_v in updates.items():
-            out.append(f"{orig_k} = {orig_v}")
+        visible = [(k, v) for k, v in updates.items() if v != INI_DELETE_KEY]
+        if visible:
+            if out and out[-1].strip():
+                out.append("")
+            if header_comment:
+                out.append(f"; {header_comment}")
+            out.append(f"[{section}]")
+            for orig_k, orig_v in visible:
+                out.append(f"{orig_k} = {orig_v}")
 
     return eol.join(out) + eol
 
 
 def ini_section_matches(path: Path, section: str, expected: dict[str, str]) -> bool:
-    """Return True if ``path`` exists and ``[section]`` already contains all ``expected`` key=value pairs."""
+    """Return True if ``path`` exists and ``[section]`` already matches all ``expected`` entries."""
 
     if not path.is_file() or not expected:
         return False
@@ -3388,7 +3402,10 @@ def ini_section_matches(path: Path, section: str, expected: dict[str, str]) -> b
         return False
     existing = {k.strip().casefold(): v.strip() for k, v in parser.items(sec_name)}
     for key, val in expected.items():
-        if existing.get(key.casefold()) != val.strip():
+        if val == INI_DELETE_KEY:
+            if existing.get(key.casefold(), ""):
+                return False
+        elif existing.get(key.casefold()) != val.strip():
             return False
     return True
 
@@ -4047,7 +4064,43 @@ def inspect_vpx109_ini(
                 "Priority.VPX.Frontend": "0",
             },
             "Keeps PinMAME/FlexDMD DMDs visible on 2-screen and frame-only 3-screen B2S tables; "
-            "self-contained 3-screen B2S tables (like Taxi) override with per-table Priority.B2S = 40.",
+            "self-contained 3-screen B2S tables (like Taxi/Diner) override with per-table Priority.B2S = 40.",
+        )
+    )
+
+    # Tier 1: [Backglass] Renderer priorities
+    fixes.append(
+        _make_fix(
+            "backglass_priorities",
+            "Backglass Renderer Priorities (PUP=30, B2S=20, Nixie=10, Frontend=0)",
+            1,
+            "Backglass",
+            {
+                "Priority.PUP": "30",
+                "Priority.B2S": "20",
+                "Priority.Nixie": "10",
+                "Priority.VPX.Frontend": "0",
+            },
+            "Prevents the Mini Frontend's static (Backglass) image from covering live animated "
+            ".directb2s or PUP backglasses after an in-place table launch (when PUP has no "
+            "backglass screen it falls through to B2S).",
+        )
+    )
+
+    # Tier 1: [Topper] Renderer priorities
+    fixes.append(
+        _make_fix(
+            "topper_priorities",
+            "Topper Renderer Priorities (PUP=20, Nixie=10, Frontend=0)",
+            1,
+            "Topper",
+            {
+                "Priority.PUP": "20",
+                "Priority.Nixie": "10",
+                "Priority.VPX.Frontend": "0",
+            },
+            "Prevents the Mini Frontend's static (Topper) image from covering live PUP or Nixie "
+            "toppers during gameplay (B2S does not register a Topper renderer).",
         )
     )
 
@@ -5238,6 +5291,7 @@ def _table_file_transfers(
         _plan_pup(plan, cabinet)
     elif plan.pup_explicit and plan.pup_pack:
         _plan_pup(plan, cabinet)
+    _plan_cleanup_empty_pup(plan)
 
     # Gottlieb System 80/80A tables rely on VPinMAME's s3250u3 sample zip when present.
     if any(inc.casefold() in {"sys80.vbs", "sys80a.vbs"} for inc in info.includes):
@@ -5325,6 +5379,7 @@ def _table_file_transfers(
         origin_label: str,
         *,
         ini_filename: str | None = None,
+        force_update: bool = False,
     ) -> None:
         target_name = ini_filename or f"{plan.stem}.ini"
         ini_dest = dest / target_name
@@ -5366,7 +5421,7 @@ def _table_file_transfers(
                 except OSError:
                     existing_text = None
         needs_force_update = (
-            cabinet.force_dmd_ini
+            (cabinet.force_dmd_ini or force_update)
             and ini_dest.is_file()
             and (prior_was_update or not ini_section_matches(ini_dest, section_name, section_settings))
         )
@@ -5437,6 +5492,7 @@ def _table_file_transfers(
         origin_label: str,
         *,
         ini_filename: str | None = None,
+        force_update: bool = False,
     ) -> None:
         _apply_table_ini_section(
             "ScoreView",
@@ -5445,6 +5501,7 @@ def _table_file_transfers(
             header_comment,
             origin_label,
             ini_filename=ini_filename,
+            force_update=force_update,
         )
 
     dmd_ini_handled = False
@@ -5597,7 +5654,51 @@ def _table_file_transfers(
         )
         if cabinet.migrate_dmd_positions and matched_dmd_ov is not None and matched_sv_plan is not None:
             sv = matched_sv_plan
-            if sv.status in {"migrated", "migrated_diff_display"} and sv.settings:
+            is_off_dmd_screen = (
+                sv.status in {"migrated_diff_display", "diff_display_unknown"}
+                or "ScoreViewDisplay" in sv.settings
+            )
+            if use_b2s_scoreview and is_off_dmd_screen:
+                # 3-screen self-contained B2S table (e.g. Diner) whose legacy DmdDevice.ini put the
+                # Virtual DMD on another display (typically Backglass). VPX 10.9 only has one
+                # ScoreView window, so moving ScoreView off the 3rd screen blanks the 3rd-screen
+                # B2S scores. Auto-fix by keeping ScoreView on the 3rd screen with Priority.B2S=40
+                # and stripping any stale ScoreViewDisplay/geometry keys from an earlier run.
+                dmd_ini_handled = True
+                b2s_sv_fix = {
+                    "Priority.B2S": "40",
+                    "ScoreViewDisplay": INI_DELETE_KEY,
+                    "ScoreViewWndX": INI_DELETE_KEY,
+                    "ScoreViewWndY": INI_DELETE_KEY,
+                    "ScoreViewWidth": INI_DELETE_KEY,
+                    "ScoreViewHeight": INI_DELETE_KEY,
+                    "ScoreViewFullScreen": INI_DELETE_KEY,
+                    "ScoreViewOutput": INI_DELETE_KEY,
+                }
+                existing_ini_path = dest / f"{plan.stem}.ini"
+                had_stale_sv_display = False
+                if existing_ini_path.is_file():
+                    try:
+                        existing_vals = read_ini_values(existing_ini_path)
+                        had_stale_sv_display = bool(
+                            existing_vals.get("scoreview", {}).get("scoreviewdisplay", "")
+                        )
+                    except OSError:
+                        had_stale_sv_display = False
+                _apply_scoreview_ini(
+                    b2s_sv_fix,
+                    "Priority.B2S=40 (keep 3rd-screen B2S scores; clear off-screen ScoreView override)",
+                    "Prioritize 3-screen B2S DMD on ScoreView",
+                    "3-screen B2S",
+                    force_update=had_stale_sv_display,
+                )
+                plan.warnings.append(
+                    f"kept ScoreView on 3rd screen with Priority.B2S=40 in {plan.stem}.ini "
+                    f"(skipped DmdDevice.ini [{matched_dmd_ov.section}] off-DMD-screen position so "
+                    "3rd-screen B2S scores stay visible; to also overlay a DMD on the backglass, "
+                    "use F12 -> B2S -> Edit Backglass)"
+                )
+            elif sv.status in {"migrated", "migrated_diff_display"} and sv.settings:
                 dmd_ini_handled = True
                 # When a FullDMD .nix layout is active AND this override sets a windowed cutout on the
                 # DMD monitor, write the windowed cutout into `<TableName>_Popper.ini` so direct launches
@@ -6125,13 +6226,20 @@ def _plan_color_and_sound(plan: TablePlan, cabinet: "Cabinet") -> None:
         extras = other if not serum else [path for path in other if path.suffix.casefold() == ".txt"]
         _plan_color_files(plan, color, vni + extras, plan.dest_dir / "vni" / plan.rom, "vni")
     has_unencrypted_vni = any(p.suffix.casefold() in {".vni", ".pal"} for p in vni)
-    if pac and not serum and not has_unencrypted_vni:
+    has_serum_cromc = any(p.suffix.casefold() == ".cromc" for p in serum)
+    if serum and not has_serum_cromc and not has_unencrypted_vni:
+        legacy_exts = "/".join(sorted({p.suffix for p in serum}))
+        plan.warnings.append(
+            f"altcolor folder {color.name} only has legacy Serum {legacy_exts} colorization; "
+            "VPX 10.9 (libserum 3.0+) requires a .cROMc file (download an updated .cROMc or .pal/.vni pack)"
+        )
+    if pac and not has_serum_cromc and not has_unencrypted_vni:
         plan.warnings.append(
             f"altcolor folder {color.name} only has encrypted .pac colorization, which VPX 10.9's "
-            "native vni plugin does not support (replace with .pal/.vni or Serum .cRZ)"
+            "native vni plugin does not support (replace with .pal/.vni or Serum .cROMc)"
         )
     if not serum and not vni and other:
-        plan.warnings.append(f"altcolor folder {color.name} has no .cRZ/.vni/.pal/.pac files")
+        plan.warnings.append(f"altcolor folder {color.name} has no .cROMc/.cRZ/.vni/.pal/.pac files")
 
 
 def _plan_color_files(
@@ -6171,6 +6279,35 @@ def _plan_color_files(
         _add(plan, "COPY", path, dest_root / renamed, kind, rename_note)
 
 
+_PUP_PLACEHOLDER_FILES = frozenset({"thumbs.db", "desktop.ini", ".ds_store", "puphidenext.txt"})
+
+
+def _dir_has_real_files(
+    path: Path, *, ignore_names: frozenset[str] = _PUP_PLACEHOLDER_FILES
+) -> bool:
+    """Return True if *path* contains at least one real file (ignoring OS junk / PuP placeholders)."""
+
+    if not path.is_dir():
+        return False
+    stack = [path]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                        elif entry.is_file(follow_symlinks=False):
+                            if entry.name.casefold() not in ignore_names:
+                                return True
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return False
+
+
 def _plan_pup(plan: TablePlan, cabinet: "Cabinet") -> None:
     if not plan.pup_pack:
         return
@@ -6179,14 +6316,78 @@ def _plan_pup(plan: TablePlan, cabinet: "Cabinet") -> None:
         names.append(plan.rom)
     if plan.base_rom:
         names.append(plan.base_rom)
-    folder = lookup_named_dir(cabinet.pupvideos, *names)
+    folder: Path | None = None
+    empty_match: Path | None = None
+    for name in names:
+        cand = lookup_named_dir(cabinet.pupvideos, name)
+        if cand is None:
+            continue
+        if _dir_has_real_files(cand):
+            folder = cand
+            break
+        if empty_match is None:
+            empty_match = cand
     if folder is None:
         if plan.pup_explicit:
-            plan.missing.append(f"PuP pack {plan.pup_pack}")
+            if empty_match is not None:
+                plan.warnings.append(
+                    f"skipped empty PUPVideos/{empty_match.name} folder (no PuP-Pack files inside)"
+                )
+            else:
+                plan.missing.append(f"PuP pack {plan.pup_pack}")
+        else:
+            plan.pup_pack = None
         return
     _add(plan, "COPY", folder, plan.dest_dir / "pupvideos" / folder.name, "pup")
     plan.pup_pack = folder.name
     plan.pup_dir = folder
+
+
+def _plan_cleanup_empty_pup(plan: TablePlan) -> None:
+    """Plan removal of empty/placeholder ``pupvideos`` folders left in destination by prior runs."""
+
+    dest_pup_root = plan.dest_dir / "pupvideos"
+    if not dest_pup_root.is_dir():
+        return
+    active_pup_dests = {
+        tr.dest.name.casefold()
+        for tr in plan.transfers
+        if tr.kind == "pup" and tr.action != "REMOVE" and tr.dest.parent == dest_pup_root
+    }
+    try:
+        entries = list(os.scandir(dest_pup_root))
+    except OSError:
+        return
+    subdirs = [Path(e.path) for e in entries if e.is_dir(follow_symlinks=False)]
+    real_root_files = any(
+        e.is_file(follow_symlinks=False) and e.name.casefold() not in _PUP_PLACEHOLDER_FILES
+        for e in entries
+    )
+    if not subdirs:
+        if not real_root_files:
+            plan.transfers.append(
+                Transfer(
+                    "REMOVE",
+                    None,
+                    dest_pup_root,
+                    "pup",
+                    "remove empty pupvideos folder from prior run",
+                )
+            )
+        return
+    for sub in sorted(subdirs, key=lambda p: p.name.casefold()):
+        if sub.name.casefold() in active_pup_dests:
+            continue
+        if not _dir_has_real_files(sub):
+            plan.transfers.append(
+                Transfer(
+                    "REMOVE",
+                    None,
+                    sub,
+                    "pup",
+                    "remove empty pupvideos folder from prior run",
+                )
+            )
 
 
 def _index_pup_audio(pup_dir: Path) -> set[str]:
@@ -6393,7 +6594,7 @@ def apply_share_policy(
     for plan in plans:
         plan.shared_overrides.clear()
         for transfer in plan.transfers:
-            if transfer.source is None or transfer.action in {"CREATE", "UPDATE", "EXTRACT"}:
+            if transfer.source is None or transfer.action in {"CREATE", "UPDATE", "EXTRACT", "REMOVE"}:
                 continue
             shared = counts.get(source_key(transfer.source), 0) > 1
             transfer.shared = shared
@@ -7006,6 +7207,23 @@ def _atomic_write_bytes(dest: Path, data: bytes) -> None:
 
 
 def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
+    if transfer.action == "REMOVE":
+        if dry_run:
+            return "planned"
+        if not transfer.dest.exists():
+            return "skipped-missing"
+        if not transfer.dest.is_dir() or _dir_has_real_files(transfer.dest):
+            return "skipped-not-empty"
+        shutil.rmtree(transfer.dest)
+        parent = transfer.dest.parent
+        if parent.name.casefold() == "pupvideos" and parent.is_dir():
+            try:
+                has_subdirs = any(e.is_dir(follow_symlinks=False) for e in os.scandir(parent))
+            except OSError:
+                has_subdirs = True
+            if not has_subdirs and not _dir_has_real_files(parent):
+                shutil.rmtree(parent)
+        return "removed"
     if transfer.action == "EXTRACT":
         if dry_run:
             return "planned"
@@ -7284,7 +7502,9 @@ def compute_size_estimates(
                 size = cached
             transfer.size_bytes = size
             exists_in_dest = (
-                dest_dir_exists and transfer.action != "UPDATE" and transfer.dest.exists()
+                dest_dir_exists
+                and transfer.action not in {"UPDATE", "REMOVE"}
+                and transfer.dest.exists()
             )
             transfer.already_exists = exists_in_dest
             table_total += size
@@ -7309,6 +7529,7 @@ def compute_size_estimates(
 ACTION_WARNING_MARKERS = (
     "VPinSPA",
     ".pac",
+    "requires a .cROMc",
     "DmdDevice.ini has",
     "DmdDevice.ini override needs",
     "B2STableSettings.xml; review",
@@ -7317,6 +7538,7 @@ ACTION_WARNING_MARKERS = (
     "VPinMAME registry has",
     "legacy B2S .res",
     "no music file was copied",
+    "no .cROMc/.cRZ/.vni/.pal/.pac files",
     "no .cRZ/.vni/.pal/.pac files",
     "cfb reader failed",
     "no script found",
@@ -7366,7 +7588,9 @@ def detect_existing_migrations(
         if not media_only and not (plan.dest_dir / plan.vpx.name).is_file():
             continue
         missing_dest = sum(
-            1 for tr in plan.transfers if tr.action == "UPDATE" or not tr.dest.exists()
+            1
+            for tr in plan.transfers
+            if tr.action in {"UPDATE", "REMOVE"} or not tr.dest.exists()
         )
         if missing_dest == 0:
             already_migrated.add(plan.stem)
@@ -7628,7 +7852,10 @@ def write_html_report(
             status_tag = f" [{tr.status}]" if tr.status else ""
             size_tag = f" <span class='muted'>({esc(format_bytes(tr.size_bytes))})</span>" if tr.size_bytes else ""
             if partial_cnt > 0 and not tr.already_exists:
-                prefix = "<span class='badge b-split' style='font-size:10px;padding:1px 5px;margin-right:4px;'>NEW</span>"
+                if tr.action == "REMOVE":
+                    prefix = "<span class='badge b-shared' style='font-size:10px;padding:1px 5px;margin-right:4px;color:#ff8078;'>CLEANUP</span>"
+                else:
+                    prefix = "<span class='badge b-split' style='font-size:10px;padding:1px 5px;margin-right:4px;'>NEW</span>"
                 li_style = ""
                 exists_tag = ""
             elif partial_cnt > 0 and tr.already_exists:
@@ -7719,7 +7946,7 @@ def write_html_report(
         ),
         (
             "configure-scoreview",
-            f"<strong>Set ScoreView (DMD) once globally (Windowed mode):</strong> VPX 10.9 renders PinMAME, FlexDMD, and 3-screen B2S DMDs through its built-in <strong>ScoreView</strong> window (not Freezy's <code>DmdDevice.ini</code>). Launch a B2S table, press <strong>F12</strong> (opening F12 while a B2S table is running makes <strong>B2S Backglass &amp; FullDMD</strong> appear in the priority list), set ScoreView to <strong>Windowed</strong> mode with your display, position, 4:1 size, and DMD brightness/style, and set <strong>Renderer priority</strong> to <code>Nixie = 30</code>, <code>B2S Backglass &amp; FullDMD = 20</code>, <code>PinUp Player = 10</code>, <code>Frontend = 0</code> (keeps PinMAME/FlexDMD DMDs visible on 2-screen and frame-only 3-screen B2S tables; self-contained 3-screen B2S tables like Taxi get per-table <code>Priority.B2S = 40</code>). <strong>Save globally</strong> to <code>VPinballX.ini</code>.{dmd_note}",
+            f"<strong>Set Display &amp; Renderer Priorities once globally (Windowed ScoreView):</strong> VPX 10.9 renders PinMAME, FlexDMD, and 3-screen B2S DMDs through its built-in <strong>ScoreView</strong> window (not Freezy's <code>DmdDevice.ini</code>). Launch a B2S table, press <strong>F12</strong> (so <strong>B2S Backglass &amp; FullDMD</strong> appears), keep ScoreView in <strong>Windowed</strong> mode, and set global <strong>Renderer priorities</strong>: <strong>ScoreView</strong> (<code>Nixie = 30</code>, <code>B2S = 20</code>, <code>PUP = 10</code>, <code>Frontend = 0</code>; self-contained 3-screen B2S tables like Taxi/Diner get per-table <code>Priority.B2S = 40</code>), <strong>Backglass</strong> (<code>PUP = 30</code>, <code>B2S = 20</code>, <code>Nixie = 10</code>, <code>Frontend = 0</code> so Frontend images never cover live B2S/PUP backglasses), and <strong>Topper</strong> (<code>PUP = 20</code>, <code>Nixie = 10</code>, <code>Frontend = 0</code>). <strong>Save globally</strong> to <code>VPinballX.ini</code>.{dmd_note}",
             None,
         ),
         (
@@ -7885,6 +8112,7 @@ def write_html_report(
   .act-create {{ background:#352550; color:#d2a8ff; }}
   .act-update {{ background:#3d2f14; color:#ffd66b; }}
   .act-extract {{ background:#1d3a4a; color:#79c0ff; }}
+  .act-remove {{ background:#4a1d24; color:#ff8078; }}
 </style>
 </head>
 <body>
@@ -8104,6 +8332,7 @@ def print_summary(
         create_count = sum(1 for plan in selected for item in plan.transfers if item.action == "CREATE")
         update_count = sum(1 for plan in selected for item in plan.transfers if item.action == "UPDATE")
         extract_count = sum(1 for plan in selected for item in plan.transfers if item.action == "EXTRACT")
+        remove_count = sum(1 for plan in selected for item in plan.transfers if item.action == "REMOVE")
         parts = [f"COPY: {copy_count}", f"MOVE: {move_count}"]
         if link_count:
             parts.append(f"LINK: {link_count}")
@@ -8112,6 +8341,8 @@ def print_summary(
             parts.append(f"UPDATE: {update_count}")
         if extract_count:
             parts.append(f"EXTRACT: {extract_count}")
+        if remove_count:
+            parts.append(f"REMOVE: {remove_count}")
         print("  Planned " + "   ".join(parts))
     else:
         copied = sum(1 for plan in selected for item in plan.transfers if item.status == "copied")
@@ -8119,6 +8350,7 @@ def print_summary(
         linked = sum(1 for plan in selected for item in plan.transfers if item.status == "hardlinked")
         created = sum(1 for plan in selected for item in plan.transfers if item.status == "created")
         updated = sum(1 for plan in selected for item in plan.transfers if item.status == "updated")
+        removed = sum(1 for plan in selected for item in plan.transfers if item.status == "removed")
         skipped = sum(
             1 for plan in selected for item in plan.transfers if item.status.startswith("skipped")
         )
@@ -8129,6 +8361,8 @@ def print_summary(
         parts.append(f"created: {created}")
         if updated:
             parts.append(f"updated: {updated}")
+        if removed:
+            parts.append(f"removed: {removed}")
         parts.extend([f"skipped: {skipped}", f"failed: {failed}"])
         print("  Completed " + "   ".join(parts))
     print(
@@ -8191,11 +8425,14 @@ PinUP Popper checklist (this script does not edit PUPDatabase.db)
   2. Run VPinballX_BGFX64.exe once. Set the Tables folder to {dest} and lay out
      the playfield, backglass, and ScoreView (DMD) once globally via F12 /
      Display Settings (keep ScoreView in Windowed mode). While a B2S table is
-     running, open F12 -> Display Settings -> ScoreView -> Renderer priority,
-     set Nixie = 30, B2S Backglass & FullDMD = 20, PinUp Player = 10,
-     Frontend = 0, and save globally (keeps PinMAME/FlexDMD DMDs visible on
-     frame-only 3-screen B2S tables, while self-contained 3-screen B2S tables
-     like Taxi use per-table Priority.B2S = 40). ScreenRes.txt is not copied.{sr_line}{dmd_line}
+     running, set global Renderer priorities in F12 -> Display Settings and save
+     globally:
+       ScoreView: Nixie = 30, B2S = 20, PUP = 10, Frontend = 0 (self-contained
+                  3-screen B2S tables like Taxi/Diner use per-table Priority.B2S = 40)
+       Backglass: PUP = 30, B2S = 20, Nixie = 10, Frontend = 0 (prevents static
+                  Frontend images from covering live B2S/PUP backglasses)
+       Topper:    PUP = 20, Nixie = 10, Frontend = 0
+     ScreenRes.txt is not copied.{sr_line}{dmd_line}
   3. In Popper, add a new emulator. Point it at {root}. Do not reuse
      Scripts\\vpx_launch.bat. Launch VPinballX_BGFX64.exe with -play "[GAMEFULLNAME]".
      Turn on subfolder scanning when you import tables.
@@ -8794,7 +9031,7 @@ def run(args: argparse.Namespace) -> int:
                         table_failed += 1
                         plan.warnings.append(f"transfer failed for {transfer.dest.name}: {exc}")
                     transfer.status = status
-                    if status not in {"copied", "moved", "hardlinked", "created", "updated", "planned"}:
+                    if status not in {"copied", "moved", "hardlinked", "created", "updated", "removed", "planned"}:
                         if status != "error":
                             plan.warnings.append(f"{transfer.dest.name}: {status}")
                 if table_failed == 0:
@@ -10103,7 +10340,7 @@ def run_self_test() -> int:
             dest_tables=Path(r"C:\VisualPinball109\Tables"),
             dof_check=fake_dof,
         )
-        assert ini_chk.exists and ini_chk.pending_tier1_count == 4, ini_chk.fixes
+        assert ini_chk.exists and ini_chk.pending_tier1_count == 6, ini_chk.fixes
         tier1_fixes = [fx for fx in ini_chk.fixes if fx.tier == 1 and fx.needs_fix]
         bak_path, n_upd = apply_vpx109_ini_fixes(fake_vpx_ini, tier1_fixes)
         assert bak_path.is_file() and ".bak-" in bak_path.name and n_upd >= 8
@@ -10111,6 +10348,8 @@ def run_self_test() -> int:
         assert "SyncMode = 3" in updated_txt
         assert "Priority.Nixie = 30" in updated_txt and "Priority.B2S = 20" in updated_txt
         assert "Priority.PUP = 10" in updated_txt and "Priority.VPX.Frontend = 0" in updated_txt
+        assert "[Backglass]" in updated_txt and "Priority.PUP = 30" in updated_txt
+        assert "[Topper]" in updated_txt and "Priority.PUP = 20" in updated_txt
         assert "ScoreViewFullScreen = 0" in updated_txt
         assert "DOFPath = C:\\DirectOutput" in updated_txt
         assert "TableFolders = C:\\VisualPinball109\\Tables" in updated_txt
@@ -10120,6 +10359,206 @@ def run_self_test() -> int:
             dof_check=fake_dof,
         )
         assert ini_chk_after.pending_tier1_count == 0, ini_chk_after.fixes
+
+        # Serum legacy .cRZ/.cROM vs .cROMc warning test
+        ac_root = cabinet_path / "altcolor_test"
+        (ac_root / "diner_l4").mkdir(parents=True)
+        (ac_root / "diner_l4" / "diner_l4.cRZ").write_bytes(b"PKlegacy")
+        (ac_root / "afm_113b").mkdir(parents=True)
+        (ac_root / "afm_113b" / "afm_113b.cROMc").write_bytes(b"SERUMV2")
+        ac_cab = Cabinet(
+            vpx_root=cabinet_path,
+            vpinmame=cabinet_path,
+            tables=cabinet_path,
+            music=cabinet_path,
+            pov_dir=cabinet_path,
+            scripts_dir=cabinet_path,
+            user_dir=cabinet_path,
+            media_root=cabinet_path,
+            pup_root=cabinet_path,
+            dest=cabinet_path / "ac_dest",
+            vpxtool=None,
+            cache=DirCache(),
+            aliases={},
+            zips={},
+            nvram={},
+            cfg={},
+            altsound={},
+            altcolor={"diner_l4": ac_root / "diner_l4", "afm_113b": ac_root / "afm_113b"},
+            pupvideos={},
+            povs={},
+            scripts={},
+            user_files={},
+            dmd_dirs={},
+            media={},
+            media_labels={},
+            music_by_name={},
+            empty_vpreg=False,
+            parked_b2s=("off", ()),
+            split_parents=False,
+        )
+        p_crz = TablePlan(stem="Diner", vpx=cabinet_path / "Diner.vpx", dest_dir=cabinet_path / "ac_dest" / "Diner", rom="diner_l4")
+        _plan_color_and_sound(p_crz, ac_cab)
+        crz_actions, _ = split_warnings(p_crz.warnings)
+        assert any("requires a .cROMc" in w for w in crz_actions), p_crz.warnings
+        p_cromc = TablePlan(stem="AFM", vpx=cabinet_path / "AFM.vpx", dest_dir=cabinet_path / "ac_dest" / "AFM", rom="afm_113b")
+        _plan_color_and_sound(p_cromc, ac_cab)
+        assert not any("requires a .cROMc" in w for w in p_cromc.warnings), p_cromc.warnings
+
+        # merge_ini_section INI_DELETE_KEY & Diner-style 3-screen B2S off-DMD-screen auto-fix
+        stale_diner_ini = cabinet_path / "stale_diner.ini"
+        stale_diner_ini.write_text(
+            "[TableOverride]\nLUT = 1\n\n[ScoreView]\nScoreViewOutput = 1\nScoreViewFullScreen = 0\n"
+            "ScoreViewWndX = 905\nScoreViewWndY = 1240\nScoreViewWidth = 764\nScoreViewHeight = 191\n"
+            "ScoreViewDisplay = LEN C32q-20 [3840, 0]\n",
+            encoding="utf-8",
+        )
+        clean_sv = {
+            "Priority.B2S": "40",
+            "ScoreViewDisplay": INI_DELETE_KEY,
+            "ScoreViewWndX": INI_DELETE_KEY,
+            "ScoreViewWndY": INI_DELETE_KEY,
+            "ScoreViewWidth": INI_DELETE_KEY,
+            "ScoreViewHeight": INI_DELETE_KEY,
+            "ScoreViewFullScreen": INI_DELETE_KEY,
+            "ScoreViewOutput": INI_DELETE_KEY,
+        }
+        assert not ini_section_matches(stale_diner_ini, "ScoreView", clean_sv)
+        fixed_diner_txt = merge_ini_section(read_text(stale_diner_ini), "ScoreView", clean_sv)
+        assert "LUT = 1" in fixed_diner_txt
+        assert "Priority.B2S = 40" in fixed_diner_txt
+        assert "ScoreViewDisplay" not in fixed_diner_txt
+        assert "ScoreViewWndX" not in fixed_diner_txt
+        stale_diner_ini.write_text(fixed_diner_txt, encoding="utf-8")
+        assert ini_section_matches(stale_diner_ini, "ScoreView", clean_sv)
+        fresh_diner_txt = merge_ini_section(None, "ScoreView", clean_sv)
+        assert "Priority.B2S = 40" in fresh_diner_txt and "ScoreViewDisplay" not in fresh_diner_txt
+
+        # Empty and placeholder-only PUPVideos folders: skip on fresh runs, remove on subsequent runs
+        pup_src = cabinet_path / "pup_test_src"
+        pup_dest = cabinet_path / "pup_test_dest"
+        (pup_src / "bcats_l5" / "nested_empty").mkdir(parents=True)
+        (pup_src / "bcats_l5" / "Thumbs.db").write_bytes(b"junk")
+        (pup_src / "diner_l4").mkdir(parents=True)
+        (pup_src / "diner_l4" / "PUPHideNext.txt").write_text("", encoding="utf-8")
+        (pup_src / "real_pack").mkdir(parents=True)
+        (pup_src / "real_pack" / "screens.pup").write_text("1,2,3\n", encoding="utf-8")
+        (pup_src / "script_pack" / "audioattract").mkdir(parents=True)
+        (pup_src / "script_pack" / "audioattract" / "intro.mp3").write_bytes(b"mp3")
+        assert not _dir_has_real_files(pup_src / "bcats_l5")
+        assert not _dir_has_real_files(pup_src / "diner_l4")
+        assert _dir_has_real_files(pup_src / "real_pack")
+        assert _dir_has_real_files(pup_src / "script_pack")
+
+        pup_cab = Cabinet(
+            vpx_root=cabinet_path,
+            vpinmame=cabinet_path,
+            tables=cabinet_path,
+            music=cabinet_path,
+            pov_dir=cabinet_path,
+            scripts_dir=cabinet_path,
+            user_dir=cabinet_path,
+            media_root=cabinet_path,
+            pup_root=pup_src,
+            dest=pup_dest,
+            vpxtool=None,
+            cache=DirCache(),
+            aliases={},
+            zips={},
+            nvram={},
+            cfg={},
+            altsound={},
+            altcolor={},
+            pupvideos={
+                "bcats_l5": pup_src / "bcats_l5",
+                "diner_l4": pup_src / "diner_l4",
+                "real_pack": pup_src / "real_pack",
+                "script_pack": pup_src / "script_pack",
+            },
+            povs={},
+            scripts={},
+            user_files={},
+            dmd_dirs={},
+            media={},
+            media_labels={},
+            music_by_name={},
+            empty_vpreg=False,
+            parked_b2s=("off", ()),
+            split_parents=False,
+        )
+        # 1. Fresh run skips empty & PUPHideNext-only folders, keeps real & script-only packs
+        for stem_name, rom_name, expect_copy in [
+            ("Bad Cats", "bcats_l5", False),
+            ("Diner", "diner_l4", False),
+            ("RealPackTable", "real_pack", True),
+            ("ScriptPackTable", "script_pack", True),
+        ]:
+            t_plan = TablePlan(
+                stem=stem_name,
+                vpx=cabinet_path / f"{stem_name}.vpx",
+                dest_dir=pup_dest / stem_name,
+                rom=rom_name,
+                pup_pack=rom_name,
+            )
+            _plan_pup(t_plan, pup_cab)
+            _plan_cleanup_empty_pup(t_plan)
+            pup_trs = [tr for tr in t_plan.transfers if tr.kind == "pup"]
+            if expect_copy:
+                assert len(pup_trs) == 1 and pup_trs[0].action == "COPY", pup_trs
+                assert t_plan.pup_pack == rom_name
+            else:
+                assert not pup_trs, pup_trs
+                assert t_plan.pup_pack is None
+
+        # 2. Polluted destination from prior run: detects cleanup, executes REMOVE + prunes empty pupvideos/
+        polluted_dir = pup_dest / "Bad Cats"
+        polluted_vpx = polluted_dir / "Bad Cats.vpx"
+        polluted_dir.mkdir(parents=True, exist_ok=True)
+        polluted_vpx.write_bytes(b"vpx")
+        (polluted_dir / "pupvideos" / "bcats_l5").mkdir(parents=True)
+        (polluted_dir / "pupvideos" / "diner_l4").mkdir(parents=True)
+        (polluted_dir / "pupvideos" / "diner_l4" / "PUPHideNext.txt").write_text("", encoding="utf-8")
+        p_clean = TablePlan(
+            stem="Bad Cats",
+            vpx=cabinet_path / "Bad Cats.vpx",
+            dest_dir=polluted_dir,
+            rom="bcats_l5",
+            pup_pack="bcats_l5",
+        )
+        _add(p_clean, "COPY", polluted_vpx, polluted_vpx, "vpx")
+        _plan_pup(p_clean, pup_cab)
+        _plan_cleanup_empty_pup(p_clean)
+        rm_trs = [tr for tr in p_clean.transfers if tr.action == "REMOVE"]
+        assert len(rm_trs) == 2, rm_trs
+        mig_before, part_before = detect_existing_migrations([p_clean])
+        assert "Bad Cats" not in mig_before and part_before.get("Bad Cats") == 2, (mig_before, part_before)
+        # Dry-run leaves disk untouched
+        for tr in rm_trs:
+            assert execute_transfer(tr, dry_run=True) == "planned"
+        assert (polluted_dir / "pupvideos" / "bcats_l5").is_dir()
+        # Safety check: if user puts a real file inside before execute, refuse to delete
+        (polluted_dir / "pupvideos" / "bcats_l5" / "custom.mp4").write_bytes(b"video")
+        assert execute_transfer(rm_trs[0], dry_run=False) == "skipped-not-empty"
+        assert (polluted_dir / "pupvideos" / "bcats_l5" / "custom.mp4").is_file()
+        (polluted_dir / "pupvideos" / "bcats_l5" / "custom.mp4").unlink()
+        # Real execute removes both empty subfolders and prunes empty pupvideos/ parent
+        assert execute_transfer(rm_trs[0], dry_run=False) == "removed"
+        assert (polluted_dir / "pupvideos").is_dir()  # diner_l4 still there
+        assert execute_transfer(rm_trs[1], dry_run=False) == "removed"
+        assert not (polluted_dir / "pupvideos").exists()
+        # Subsequent scan sees table as already migrated
+        p_after = TablePlan(
+            stem="Bad Cats",
+            vpx=cabinet_path / "Bad Cats.vpx",
+            dest_dir=polluted_dir,
+            rom="bcats_l5",
+            pup_pack="bcats_l5",
+        )
+        _add(p_after, "COPY", polluted_vpx, polluted_vpx, "vpx")
+        _plan_pup(p_after, pup_cab)
+        _plan_cleanup_empty_pup(p_after)
+        mig_after, part_after = detect_existing_migrations([p_after])
+        assert "Bad Cats" in mig_after and not part_after, (mig_after, part_after)
     print("self-test passed")
     return 0
 
