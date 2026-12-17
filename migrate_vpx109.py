@@ -2781,9 +2781,20 @@ def find_ffmpeg(
     media_root: Path | None = None,
     vpx_root: Path | None = None,
     scan_root: Path | None = None,
+    script_dir: Path | None = None,
 ) -> str | None:
-    """Locate ``ffmpeg`` on PATH or bundled inside ``PinUPSystem/Recordings/ffmpeg.exe`` (Windows)."""
+    """Locate ``ffmpeg`` (bundled ``tools/ffmpeg.exe``, PATH, or ``PinUPSystem/Recordings/ffmpeg.exe``)."""
 
+    base_dir = script_dir or Path(__file__).resolve().parent
+    exe_name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+    for local_dir in (base_dir / "tools", base_dir):
+        try:
+            if local_dir.is_dir():
+                found = _find_child_ci(local_dir, exe_name, want_dir=False)
+                if found is not None:
+                    return str(found)
+        except OSError:
+            pass
     on_path = shutil.which("ffmpeg")
     if on_path:
         return on_path
@@ -9274,6 +9285,12 @@ def run_self_test() -> int:
         assert atk_nix_tr.already_exists and atk_pop_ini.already_exists
         assert p_nix_atk.new_disk_bytes < p_nix_atk.size_bytes
         assert est_after_nix.estimated_new_same_drive == p_nix_atk.new_disk_bytes
+        # Bundled tools/ffmpeg(.exe) discovery
+        fake_bundle = cabinet_path / "portable_bundle"
+        (fake_bundle / "tools").mkdir(parents=True, exist_ok=True)
+        fake_ff = fake_bundle / "tools" / ("ffmpeg.exe" if sys.platform == "win32" else "ffmpeg")
+        fake_ff.write_bytes(b"bin")
+        assert find_ffmpeg(script_dir=fake_bundle) == str(fake_ff)
     print("self-test passed")
     return 0
 

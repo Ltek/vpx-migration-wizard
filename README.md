@@ -9,7 +9,9 @@ Safely migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet i
 ## ⚡ Quick Start
 
 ### Windows (Recommended — No Python Required)
-1. Download **`vpx109-migrator-*-win64-portable.zip`** from the [Releases page](https://github.com/sharkusk/vpx109-migrator/releases) (bundles the official signed Python.org embeddable runtime).
+1. Download a Windows portable ZIP from the [Releases page](https://github.com/sharkusk/vpx109-migrator/releases) (bundles the official signed Python.org embeddable runtime):
+   - **`vpx109-migrator-*-win64-portable.zip`** (~11 MB — slim; auto-uses `PinUPSystem\Recordings\ffmpeg.exe` if present).
+   - **`vpx109-migrator-*-win64-portable-ffmpeg.zip`** (bundles LGPL `tools\ffmpeg.exe` for `.mp4` → `.png` Nixie frame extraction on PCs without Popper's `ffmpeg.exe`).
 2. Extract anywhere and double-click **`run_migrator_ui.bat`**.
 3. Click **Auto-Discover** → **Scan Cabinet** → review the plan → **Migrate Selected Tables**.
 
