@@ -388,8 +388,13 @@ def _serialize_plan(
     if plan.error or any(t.status == "error" for t in plan.transfers):
         tags.append("errors")
 
+    ordered_transfers = (
+        sorted(plan.transfers, key=lambda t: (1 if t.already_exists else 0))
+        if partial_new > 0
+        else plan.transfers
+    )
     transfers_out: list[dict[str, Any]] = []
-    for tr in plan.transfers:
+    for tr in ordered_transfers:
         rel = tr.dest.relative_to(plan.dest_dir).as_posix()
         note = ""
         if tr.kind == "info":
@@ -404,6 +409,7 @@ def _serialize_plan(
                 "note": note,
                 "size_bytes": tr.size_bytes,
                 "size": core.format_bytes(tr.size_bytes) if tr.size_bytes else "",
+                "exists": bool(tr.already_exists),
                 "status": tr.status,
             }
         )
@@ -2437,10 +2443,23 @@ def render_spa_html(
         const note = tr.note ? ` (${{esc(tr.note)}})` : '';
         const sz = tr.size ? ` <span class="muted">(${{esc(tr.size)}})</span>` : '';
         const st = tr.status ? ` [${{esc(tr.status)}}]` : '';
-        return `<li><span class="act act-${{esc(tr.action.toLowerCase())}}">${{esc(tr.action)}}</span> <code>${{esc(tr.rel)}}</code>${{note}}${{sz}}${{st}}</li>`;
+        const isPartial = t.partial_new > 0;
+        const newTag = (isPartial && !tr.exists)
+          ? '<span class="badge b-split" style="font-size:10px;padding:1px 5px;margin-right:4px;">NEW</span>'
+          : '';
+        const existsTag = (isPartial && tr.exists)
+          ? ' <span class="muted">[already in 10.9]</span>'
+          : '';
+        const liStyle = (isPartial && tr.exists) ? ' style="opacity:.55;"' : '';
+        return `<li${{liStyle}}>${{newTag}}<span class="act act-${{esc(tr.action.toLowerCase())}}">${{esc(tr.action)}}</span> <code>${{esc(tr.rel)}}</code>${{note}}${{sz}}${{st}}${{existsTag}}</li>`;
       }}).join('');
 
-      const sizeExtra = t.mode_label !== 'copy' ? `<div class="sub">new: ${{esc(t.new_disk)}}</div>` : '';
+      const xferSummary = t.partial_new > 0
+        ? `${{t.partial_new}} new / ${{t.transfer_count}} items`
+        : `${{t.transfer_count}} items`;
+      const sizeExtra = (t.mode_label !== 'copy' || Number(t.new_disk_bytes || 0) < Number(t.size_bytes || 0))
+        ? `<div class="sub">new: ${{esc(t.new_disk)}}</div>`
+        : '';
       const searchBlob = [t.stem, t.rom, t.base_rom, ...t.parent_roms, ...t.alternate_roms, t.pup_pack].join(' ').toLowerCase();
 
       const isMig = Boolean(t.migrated);
@@ -2453,7 +2472,7 @@ def render_spa_html(
           <td class="chk-col"><input type="checkbox" class="row-chk" data-stem="${{esc(t.stem)}}" ${{isSel ? 'checked' : ''}} ${{isMig ? 'disabled' : ''}} title="${{esc(chkTitle)}}"></td>
           <td>
             <strong>${{esc(t.stem)}}</strong>${{execBadge}}
-            <details><summary>${{t.transfer_count}} items</summary><ul class="xfer-list">${{xferItems}}</ul></details>
+            <details><summary>${{xferSummary}}</summary><ul class="xfer-list">${{xferItems}}</ul></details>
           </td>
           <td class="size-col"><strong>${{esc(t.size)}}</strong>${{sizeExtra}}</td>
           <td>${{romHtml}}</td>

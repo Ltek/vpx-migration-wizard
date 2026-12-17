@@ -97,7 +97,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.7-rc1"
+__version__ = "1.0.7-rc2"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -277,7 +277,7 @@ class ScriptInfo:
 
 @dataclass
 class Transfer:
-    action: str  # COPY, MOVE, LINK, CREATE, or UPDATE
+    action: str  # COPY, MOVE, LINK, CREATE, UPDATE, or EXTRACT
     source: Path | None
     dest: Path
     kind: str
@@ -285,6 +285,7 @@ class Transfer:
     shared: bool = False
     payload: bytes | None = None
     merge_section: tuple[str, dict[str, str], str] | None = None
+    already_exists: bool = False
     status: str = ""
     size_bytes: int = 0
 
@@ -6603,6 +6604,7 @@ def compute_size_estimates(
             progress_cb(idx, total_selected, plan.stem, estimate.total_bytes)
         table_total = 0
         table_new = 0
+        dest_dir_exists = plan.dest_dir.is_dir()
         for transfer in plan.transfers:
             if reuse_existing and transfer.size_bytes:
                 size = transfer.size_bytes
@@ -6620,8 +6622,14 @@ def compute_size_estimates(
                     size_cache[skey] = cached
                 size = cached
             transfer.size_bytes = size
+            exists_in_dest = (
+                dest_dir_exists and transfer.action != "UPDATE" and transfer.dest.exists()
+            )
+            transfer.already_exists = exists_in_dest
             table_total += size
             estimate.total_bytes += size
+            if exists_in_dest:
+                continue
             if transfer.action == "COPY":
                 estimate.copy_bytes += size
                 table_new += size
@@ -6943,7 +6951,12 @@ def write_html_report(
         ]
 
         transfer_lines: list[str] = []
-        for tr in plan.transfers:
+        ordered_transfers = (
+            sorted(plan.transfers, key=lambda t: (1 if t.already_exists else 0))
+            if partial_cnt > 0
+            else plan.transfers
+        )
+        for tr in ordered_transfers:
             rel = tr.dest.relative_to(plan.dest_dir).as_posix()
             note = ""
             if tr.kind == "info":
@@ -6952,17 +6965,34 @@ def write_html_report(
                 note = f" ({tr.note})"
             status_tag = f" [{tr.status}]" if tr.status else ""
             size_tag = f" <span class='muted'>({esc(format_bytes(tr.size_bytes))})</span>" if tr.size_bytes else ""
+            if partial_cnt > 0 and not tr.already_exists:
+                prefix = "<span class='badge b-split' style='font-size:10px;padding:1px 5px;margin-right:4px;'>NEW</span>"
+                li_style = ""
+                exists_tag = ""
+            elif partial_cnt > 0 and tr.already_exists:
+                prefix = ""
+                li_style = " style='opacity:.55'"
+                exists_tag = " <span class='muted'>[already in 10.9]</span>"
+            else:
+                prefix = ""
+                li_style = ""
+                exists_tag = ""
             transfer_lines.append(
-                f"<li><span class='act act-{esc(tr.action.lower())}'>{esc(tr.action)}</span> "
-                f"<code>{esc(rel)}</code>{esc(note)}{size_tag}{esc(status_tag)}</li>"
+                f"<li{li_style}>{prefix}<span class='act act-{esc(tr.action.lower())}'>{esc(tr.action)}</span> "
+                f"<code>{esc(rel)}</code>{esc(note)}{size_tag}{esc(status_tag)}{exists_tag}</li>"
             )
+        summary_lbl = (
+            f"{partial_cnt} new / {len(plan.transfers)} items"
+            if partial_cnt > 0
+            else f"{len(plan.transfers)} items"
+        )
         details_html = (
-            f"<details><summary>{len(plan.transfers)} items</summary>"
+            f"<details><summary>{summary_lbl}</summary>"
             f"<ul class='xfer-list'>{''.join(transfer_lines)}</ul></details>"
         )
 
         size_cell = f"<strong>{esc(format_bytes(plan.size_bytes))}</strong>"
-        if size_estimate.mode_label != "copy":
+        if size_estimate.mode_label != "copy" or plan.new_disk_bytes < plan.size_bytes:
             size_cell += f"<div class='sub'>new: {esc(format_bytes(plan.new_disk_bytes))}</div>"
 
         search_blob = " ".join(
@@ -9239,6 +9269,11 @@ def run_self_test() -> int:
         assert execute_transfer(atk_pop_ini, dry_run=False) == "created"
         assert (nix_dest / "Attack" / "Attack.nix").is_file()
         assert (nix_dest / "Attack" / "Attack_Popper.ini").is_file()
+        # Size estimates exclude already-existing destination files from new_disk_bytes
+        est_after_nix = compute_size_estimates([p_nix_atk])
+        assert atk_nix_tr.already_exists and atk_pop_ini.already_exists
+        assert p_nix_atk.new_disk_bytes < p_nix_atk.size_bytes
+        assert est_after_nix.estimated_new_same_drive == p_nix_atk.new_disk_bytes
     print("self-test passed")
     return 0
 
