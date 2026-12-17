@@ -136,5 +136,9 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $portableZip $scriptsZip --clobber
           } else {
-            gh release create $tag $portableZip $scriptsZip --title "VPX 10.9 Cabinet Migrator $tag" --generate-notes
+            $releaseArgs = @("release", "create", $tag, $portableZip, $scriptsZip, "--title", "VPX 10.9 Cabinet Migrator $tag", "--generate-notes")
+            if ($tag -match "-") {
+              $releaseArgs += "--prerelease"
+            }
+            & gh @releaseArgs
           }

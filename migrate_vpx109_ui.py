@@ -318,6 +318,7 @@ def _default_options() -> dict[str, Any]:
         "parked_b2s": "auto",
         "migrate_dmd_positions": False,
         "force_dmd_ini": False,
+        "generate_nix": False,
         "dmd_origin": "",
         "html_report": True,
     }
@@ -537,6 +538,25 @@ def _build_checklist(
             "jump": None,
         },
     ]
+    nix_tables = sum(1 for p in plans if any(t.kind == "nix" for t in p.transfers))
+    if nix_tables:
+        items.append(
+            {
+                "id": "nix-dual-mode",
+                "html": (
+                    f"<strong>Dual-mode FullDMD (<code>.nix</code> static PNG + Popper <code>.mp4</code>) "
+                    f"for {nix_tables} table(s):</strong> Keep your default <code>VPinballX.ini</code> "
+                    "ScoreView set to <strong>Borderless Fullscreen</strong> (16:9) so direct launches show "
+                    "the static FullDMD background from <code>&lt;TableName&gt;.nix</code>. For PinUP Popper "
+                    "(animated <code>.mp4</code> via <code>KeepDisplaysOn</code>), copy "
+                    "<code>VPinballX.ini</code> &rarr; <code>VPinballX_Popper.ini</code>, set "
+                    "<code>[Global] ProfileName = _Popper</code> and ScoreView to <strong>Windowed</strong> "
+                    "(4:1 cutout), and launch VPX 10.9 from Popper with "
+                    "<code>-Ini \"%APPDATA%\\VPinballX\\10.9\\VPinballX_Popper.ini\" -play \"[GAMEFULLNAME]\"</code>."
+                ),
+                "jump": None,
+            }
+        )
     if missing_rom_tables:
         items.append(
             {
@@ -707,7 +727,10 @@ class MigratorAppState:
         args.no_split_parents = not bool(options.get("split_parents", True))
         args.parked_b2s = str(options.get("parked_b2s", "auto")).strip() or "auto"
         args.migrate_dmd_positions = bool(options.get("migrate_dmd_positions", False))
-        args.force_dmd_ini = bool(options.get("force_dmd_ini", False)) and args.migrate_dmd_positions
+        args.force_dmd_ini = bool(options.get("force_dmd_ini", False)) and (
+            args.migrate_dmd_positions or bool(options.get("generate_nix", False))
+        )
+        args.generate_nix = bool(options.get("generate_nix", False))
         args.dmd_origin = str(options.get("dmd_origin", "") or "").strip() or None
         args.no_html = not bool(options.get("html_report", True))
         args.execute = bool(execute)
@@ -814,6 +837,7 @@ class MigratorAppState:
                 parked_b2s=str(self.options.get("parked_b2s", "auto")),
                 migrate_dmd_positions=bool(self.options.get("migrate_dmd_positions", False)),
                 force_dmd_ini=bool(self.options.get("force_dmd_ini", False)),
+                generate_nix=bool(self.options.get("generate_nix", False)),
                 dmd_origin=str(self.options.get("dmd_origin", "") or ""),
                 html_report=bool(self.options.get("html_report", True)),
             )
@@ -1586,6 +1610,7 @@ def render_spa_html(
   .act-move {{ background:#4a2b17; color:#ffa657; }}
   .act-create {{ background:#352550; color:#d2a8ff; }}
   .act-update {{ background:#3d2f14; color:#ffd66b; }}
+  .act-extract {{ background:#1d3a4a; color:#79c0ff; }}
   .exec-bar {{
     position:fixed; left:0; right:0; bottom:0; z-index:20;
     background:rgba(18,23,32,.96); border-top:1px solid var(--border);
@@ -1696,10 +1721,11 @@ def render_spa_html(
       <label class="toggle"><input id="opt-split_parents" type="checkbox" checked><span>Include split-set parent ROM zips</span></label>
       <label class="toggle"><input id="opt-empty_vpreg" type="checkbox"><span>Create empty <code>VPReg.stg</code> (skip split)</span></label>
       <label class="toggle" title="Converts virtualdmd enabled=false to ScoreViewOutput=0 and custom DMD positions/sizes into monitor-relative [ScoreView] settings in &lt;TableName&gt;.ini (merging safely with any existing table .ini)."><input id="opt-migrate_dmd_positions" type="checkbox"><span>Migrate <code>DmdDevice.ini</code> overrides &rarr; <code>[ScoreView]</code></span></label>
+      <label class="toggle" title="Generates dual-mode &lt;TableName&gt;.nix FullDMD layouts from Popper DMD media (16:9 static PNG for direct launch + 4:1 DMD-only fallback for Popper .mp4; uses PinUPSystem\\Recordings\\ffmpeg.exe or ffmpeg on PATH for .mp4 videos)."><input id="opt-generate_nix" type="checkbox"><span>Generate Nixie <code>.nix</code> FullDMD layouts (from Popper DMD)</span></label>
     </div>
 
     <div class="row" id="row-dmd_origin" style="margin:6px 0 10px 0; display:none; flex-wrap:wrap; gap:12px;">
-      <label class="toggle" title="Merges [ScoreView] into already-existing 10.9 &lt;TableName&gt;.ini files without overwriting your other 10.9 table settings."><input id="opt-force_dmd_ini" type="checkbox"><span>Update <code>[ScoreView]</code> in existing 10.9 <code>.ini</code> files</span></label>
+      <label class="toggle" title="Merges [ScoreView] into already-existing 10.9 &lt;TableName&gt;.ini files (and updates .nix layouts) without overwriting your other 10.9 table settings."><input id="opt-force_dmd_ini" type="checkbox"><span>Update existing 10.9 <code>.ini</code> / <code>.nix</code> files</span></label>
       <div class="row" style="gap:6px;">
         <label for="opt-dmd_origin" class="muted" style="font-size:12px;">DMD monitor origin (optional <code>X,Y</code>):</label>
         <input id="opt-dmd_origin" type="text" placeholder="Auto on Windows / VPinballX.ini (e.g. 6400,0)" style="width:270px;">
@@ -1967,6 +1993,7 @@ def render_spa_html(
       empty_vpreg: document.getElementById('opt-empty_vpreg').checked,
       migrate_dmd_positions: document.getElementById('opt-migrate_dmd_positions').checked,
       force_dmd_ini: document.getElementById('opt-force_dmd_ini').checked,
+      generate_nix: document.getElementById('opt-generate_nix').checked,
       dmd_origin: (document.getElementById('opt-dmd_origin').value || '').trim(),
       parked_b2s: parked,
       html_report: true,
@@ -1979,7 +2006,7 @@ def render_spa_html(
       r.checked = r.value === mode;
       r.closest('.mode-card').classList.toggle('active', r.checked);
     }});
-    for (const k of ['copy_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini']) {{
+    for (const k of ['copy_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'generate_nix']) {{
       const el = document.getElementById('opt-' + k);
       if (el) el.checked = Boolean(opts[k]);
     }}
@@ -2130,12 +2157,14 @@ def render_spa_html(
     skipMenu.disabled = scanLocked || !copyMedia;
     if (lblSkip) lblSkip.classList.toggle('disabled', scanLocked || !copyMedia);
     const migDmd = document.getElementById('opt-migrate_dmd_positions').checked;
+    const genNix = document.getElementById('opt-generate_nix').checked;
+    const anyDmd = migDmd || genNix;
     const rowOrigin = document.getElementById('row-dmd_origin');
     const inpOrigin = document.getElementById('opt-dmd_origin');
     const chkForce = document.getElementById('opt-force_dmd_ini');
-    if (rowOrigin) rowOrigin.style.display = migDmd ? 'flex' : 'none';
-    if (inpOrigin) inpOrigin.disabled = scanLocked || !migDmd;
-    if (chkForce) chkForce.disabled = scanLocked || !migDmd;
+    if (rowOrigin) rowOrigin.style.display = anyDmd ? 'flex' : 'none';
+    if (inpOrigin) inpOrigin.disabled = scanLocked || !anyDmd;
+    if (chkForce) chkForce.disabled = scanLocked || !anyDmd;
   }}
 
   function setScanLocked(locked) {{
@@ -2610,6 +2639,7 @@ def render_spa_html(
   // Wire UI events
   document.getElementById('opt-copy_media').addEventListener('change', syncDependentScanOptions);
   document.getElementById('opt-migrate_dmd_positions').addEventListener('change', syncDependentScanOptions);
+  document.getElementById('opt-generate_nix').addEventListener('change', syncDependentScanOptions);
   document.getElementById('btn-unlock-paths').addEventListener('click', unlockForRescan);
   document.getElementById('btn-unlock-scan').addEventListener('click', unlockForRescan);
   document.querySelectorAll('input[name="mode"]').forEach(r => r.addEventListener('change', async () => {{

@@ -97,7 +97,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.7"
+__version__ = "1.0.7-rc1"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -180,6 +180,7 @@ MEDIA_TYPES = {
     "playfield": "Playfield",
     "wheel": "Wheel",
     "dmd": "DMD",
+    "fulldmd": "FullDMD",
     "audio": "Audio",
     "audiolaunch": "AudioLaunch",
     "gamehelp": "GameHelp",
@@ -210,7 +211,9 @@ PATH_IDENTS = {
 }
 GENERIC_DMD_NAMES = {"flexdmd", "ultradmd", "dmd"}
 PUP_PLACEHOLDERS = {"pup-pack_name", "yourgame", "puppackname", "puppack_name"}
-MUTABLE_KINDS = {"nvram", "cfg", "vpreg", "ini", "info", "alias", "user"}
+NIX_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
+NIX_VIDEO_EXT = {".mp4", ".mkv", ".avi", ".mov", ".webm"}
+MUTABLE_KINDS = {"nvram", "cfg", "vpreg", "ini", "info", "alias", "user", "nix", "nix_bg"}
 
 SCRIPT_START = re.compile(
     r"(?i)(?:option\s+explicit|executeglobal\s+gettextfile|(?<![\w])cgamename\s*=|sub\s+table\d*_init)"
@@ -2771,6 +2774,213 @@ def directb2s_has_dmd(path: Path) -> bool:
     return False
 
 
+def find_ffmpeg(
+    *,
+    pup_root: Path | None = None,
+    media_root: Path | None = None,
+    vpx_root: Path | None = None,
+    scan_root: Path | None = None,
+) -> str | None:
+    """Locate ``ffmpeg`` on PATH or bundled inside ``PinUPSystem/Recordings/ffmpeg.exe`` (Windows)."""
+
+    on_path = shutil.which("ffmpeg")
+    if on_path:
+        return on_path
+    if sys.platform != "win32":
+        return None
+    candidate_dirs: list[Path] = []
+    if pup_root is not None:
+        candidate_dirs.extend([pup_root.parent / "Recordings", pup_root.parent])
+    if media_root is not None:
+        candidate_dirs.extend([media_root.parent.parent / "Recordings", media_root.parent.parent])
+    if scan_root is not None:
+        candidate_dirs.extend([scan_root / "PinUPSystem" / "Recordings", scan_root / "PinUPSystem"])
+    if vpx_root is not None:
+        candidate_dirs.extend(
+            [vpx_root.parent / "PinUPSystem" / "Recordings", vpx_root.parent.parent / "PinUPSystem" / "Recordings"]
+        )
+    candidate_dirs.extend([Path(r"C:\PinUPSystem\Recordings"), Path(r"C:\vPinball\PinUPSystem\Recordings")])
+    seen: set[str] = set()
+    for folder in candidate_dirs:
+        key = str(folder).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            if not folder.is_dir():
+                continue
+        except OSError:
+            continue
+        found = _find_child_ci(folder, "ffmpeg.exe", want_dir=False)
+        if found is not None:
+            return str(found)
+    return None
+
+
+def extract_video_frame(ffmpeg_bin: str, video_path: Path, dest_png: Path) -> None:
+    """Extract a single PNG frame from ``video_path`` into ``dest_png`` using ``ffmpeg``."""
+
+    dest_png.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest_png.with_name(f".{dest_png.name}.migrate_tmp.png")
+    kwargs: dict[str, Any] = {
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.PIPE,
+        "timeout": 30,
+    }
+    if hasattr(subprocess, "CREATE_NO_WINDOW"):
+        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    last_err = ""
+    try:
+        for seek in ("2", "0"):
+            tmp.unlink(missing_ok=True)
+            cmd = [
+                ffmpeg_bin,
+                "-y",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                seek,
+                "-i",
+                str(video_path),
+                "-frames:v",
+                "1",
+                str(tmp),
+            ]
+            proc = subprocess.run(cmd, **kwargs)
+            if proc.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 0:
+                os.replace(tmp, dest_png)
+                return
+            last_err = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+        raise OSError(f"ffmpeg could not extract frame from {video_path.name}: {last_err or 'no frame produced'}")
+    except subprocess.SubprocessError as exc:
+        tmp.unlink(missing_ok=True)
+        raise OSError(f"ffmpeg failed on {video_path.name}: {exc}") from exc
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+def resolve_default_dmd_cutout(
+    default_dmd_mon: DisplayMonitor | None,
+    global_override: DmdDeviceOverride | None,
+    pinup_dmd_rect: tuple[int, int, int, int] | None,
+    dmd_origin: tuple[int, int] | None = None,
+) -> tuple[int, int, int, int, int, int]:
+    """Return ``(canvas_w, canvas_h, dmd_x, dmd_y, dmd_w, dmd_h)`` for FullDMD ``.nix`` layouts."""
+
+    canvas_w = default_dmd_mon.width if (default_dmd_mon and default_dmd_mon.width > 0) else 1920
+    canvas_h = default_dmd_mon.height if (default_dmd_mon and default_dmd_mon.height > 0) else 1080
+    mon_x = default_dmd_mon.left if default_dmd_mon is not None else (dmd_origin[0] if dmd_origin else 0)
+    mon_y = default_dmd_mon.top if default_dmd_mon is not None else (dmd_origin[1] if dmd_origin else 0)
+
+    if (
+        global_override is not None
+        and global_override.left is not None
+        and global_override.top is not None
+        and global_override.width is not None
+        and global_override.height is not None
+        and global_override.width > 0
+        and global_override.height > 0
+    ):
+        gx = global_override.left - mon_x
+        gy = global_override.top - mon_y
+        if 0 <= gx < canvas_w and 0 <= gy < canvas_h:
+            gw = min(global_override.width, canvas_w - gx)
+            gh = min(global_override.height, canvas_h - gy)
+            if gw > 0 and gh > 0:
+                return canvas_w, canvas_h, gx, gy, gw, gh
+
+    if pinup_dmd_rect is not None:
+        px, py, pw, ph = pinup_dmd_rect
+        rx = px - mon_x
+        ry = py - mon_y
+        if 0 <= rx < canvas_w and 0 <= ry < canvas_h and (pw < canvas_w or ph < canvas_h):
+            rw = min(pw, canvas_w - rx)
+            rh = min(ph, canvas_h - ry)
+            if rw > 0 and rh > 0:
+                return canvas_w, canvas_h, rx, ry, rw, rh
+
+    # Sensible default: centered 4:1 lower-half DMD strip on 16:9 FullDMD
+    dw = max(64, int(round(canvas_w * 0.925)))
+    dh = max(16, dw // 4)
+    dx = max(0, (canvas_w - dw) // 2)
+    dy = max(0, min(canvas_h - dh, int(round(canvas_h * 0.544))))
+    return canvas_w, canvas_h, dx, dy, dw, dh
+
+
+def _fit_aspect_rect(x: int, y: int, w: int, h: int, aspect_w: int, aspect_h: int) -> tuple[int, int, int, int]:
+    """Fit an ``aspect_w : aspect_h`` rectangle centered inside ``(x, y, w, h)``."""
+
+    if w <= 0 or h <= 0 or aspect_w <= 0 or aspect_h <= 0:
+        return x, y, max(1, w), max(1, h)
+    if w * aspect_h > h * aspect_w:
+        fit_h = h
+        fit_w = max(1, int(round(h * aspect_w / aspect_h)))
+    else:
+        fit_w = w
+        fit_h = max(1, int(round(w * aspect_h / aspect_w)))
+    fit_x = x + (w - fit_w) // 2
+    fit_y = y + (h - fit_h) // 2
+    return fit_x, fit_y, fit_w, fit_h
+
+
+def render_nix_layout(
+    canvas_w: int,
+    canvas_h: int,
+    bg_rel_path: str,
+    dmd_rect: tuple[int, int, int, int],
+    *,
+    table_stem: str = "",
+) -> str:
+    """Generate a dual-mode VPX 10.9 Nixie ``.nix`` layout (16:9 static FullDMD + DMD-only fallback).
+
+    - On a 16:9 Fullscreen ScoreView window (direct VPX launch), ``Nixie::Select()`` picks the
+      ``canvas_w x canvas_h`` section and draws ``bg_rel_path`` behind the DMD cutout.
+    - On a windowed 4:1/8:1/3:1 ScoreView cutout (PinUP Popper launch over an animated ``.mp4``),
+      ``Nixie::Select()`` picks the matching DMD-only section so Popper's video stays visible.
+    """
+
+    dx, dy, dw, dh = dmd_rect
+    bg_posix = bg_rel_path.replace("\\", "/")
+    header = f"# Dual-mode FullDMD layout for {table_stem} (generated by vpx109-migrator)\n" if table_stem else "# Dual-mode FullDMD layout (generated by vpx109-migrator)\n"
+    blocks: list[str] = [
+        header
+        + "# Direct launch (16:9 Fullscreen ScoreView) -> static background image + DMD cutout\n"
+        + "# Popper launch (windowed 4:1 ScoreView)    -> DMD-only over Popper animated .mp4\n"
+    ]
+    for sw, sh in ((128, 32), (128, 16), (192, 64)):
+        fx, fy, fw, fh = _fit_aspect_rect(dx, dy, dw, dh, sw, sh)
+        blocks.append(
+            f"- ScoreView\n"
+            f"\tWidth: {canvas_w}\n"
+            f"\tHeight: {canvas_h}\n"
+            f"\tFit: Contain\n"
+            f"\n"
+            f"\tVisuals:\n"
+            f"\t\t- Picture:\n"
+            f"\t\t\tRect: [0, 0, {canvas_w}, {canvas_h}]\n"
+            f"\t\t\tImage: {bg_posix}\n"
+            f"\t\t- DMD:\n"
+            f"\t\t\tRect: [{fx}, {fy}, {fw}, {fh}]\n"
+            f"\t\t\tStyle: Neon Plasma\n"
+            f"\t\t\tSize: [{sw}, {sh}]\n"
+        )
+        blocks.append(
+            f"- ScoreView\n"
+            f"\tWidth: {sw}\n"
+            f"\tHeight: {sh}\n"
+            f"\tFit: Contain\n"
+            f"\n"
+            f"\tVisuals:\n"
+            f"\t\t- DMD:\n"
+            f"\t\t\tRect: [0, 0, {sw}, {sh}]\n"
+            f"\t\t\tStyle: Neon Plasma\n"
+            f"\t\t\tSize: [{sw}, {sh}]\n"
+        )
+    return "\n".join(blocks)
+
+
 def build_scoreview_override(
     override: DmdDeviceOverride,
     *,
@@ -4024,6 +4234,7 @@ def render_config_ini(
     parked_b2s: str = "auto",
     migrate_dmd_positions: bool = False,
     force_dmd_ini: bool = False,
+    generate_nix: bool = False,
     dmd_origin: str = "",
     html_report: bool = True,
 ) -> str:
@@ -4070,6 +4281,7 @@ def render_config_ini(
             f"parked_b2s = {parked_b2s}",
             f"migrate_dmd_positions = {'true' if migrate_dmd_positions else 'false'}",
             f"force_dmd_ini = {'true' if force_dmd_ini else 'false'}",
+            f"generate_nix = {'true' if generate_nix else 'false'}",
             "# Optional: DMD monitor origin X,Y (e.g. 6400,0) when migrating DmdDevice.ini off-cabinet",
             f"dmd_origin = {dmd_origin}",
             f"html_report = {'true' if html_report else 'false'}",
@@ -4129,6 +4341,7 @@ def load_config_ini(path: Path) -> ConfigOverrides:
                 "split_parents",
                 "migrate_dmd_positions",
                 "force_dmd_ini",
+                "generate_nix",
                 "html_report",
             }:
                 cfg.options[k] = _parse_bool(cleaned, False)
@@ -4174,6 +4387,7 @@ def apply_config_to_args(
         "empty_vpreg",
         "migrate_dmd_positions",
         "force_dmd_ini",
+        "generate_nix",
     ):
         if opt_key in cfg.options and opt_key not in explicit_dests:
             setattr(args, opt_key, bool(cfg.options[opt_key]))
@@ -4518,14 +4732,61 @@ def _table_file_transfers(
     b2s_tr = next((tr for tr in plan.transfers if tr.kind == "directb2s" and tr.source is not None), None)
     b2s_has_3rd_dmd = (
         directb2s_has_dmd(b2s_tr.source)
-        if (cabinet.migrate_dmd_positions and b2s_tr is not None and b2s_tr.source is not None)
+        if ((cabinet.migrate_dmd_positions or cabinet.generate_nix) and b2s_tr is not None and b2s_tr.source is not None)
         else False
     )
 
+    def _find_dmd_bg_media() -> tuple[Path | None, Path | None, str | None]:
+        """Return ``(static_img_src, video_src, existing_dest_rel)`` for this table's Popper DMD background."""
+
+        stem_keys = [plan.stem.casefold()]
+        if popper and popper.game_name and popper.game_name.casefold() not in stem_keys:
+            stem_keys.append(popper.game_name.casefold())
+        static_src: Path | None = None
+        video_src: Path | None = None
+        for folder_key in ("fulldmd", "dmd"):
+            files = cabinet.media.get(folder_key)
+            if not files:
+                continue
+            matches: list[Path] = []
+            for skey in stem_keys:
+                matches = files.get(skey, [])
+                if matches:
+                    break
+            for path in matches:
+                suf = path.suffix.casefold()
+                if suf in NIX_IMAGE_EXT and static_src is None:
+                    static_src = path
+                elif suf in NIX_VIDEO_EXT and video_src is None:
+                    video_src = path
+        existing_rel: str | None = None
+        medias_dir = dest / "medias"
+        if static_src is None and medias_dir.is_dir():
+            try:
+                for entry in sorted(medias_dir.iterdir(), key=lambda p: p.name.casefold()):
+                    if not entry.is_file():
+                        continue
+                    low = entry.name.casefold()
+                    suf = entry.suffix.casefold()
+                    if suf in NIX_IMAGE_EXT and low.startswith(("(scoreview)", "(fulldmd)", "(dmd)")):
+                        existing_rel = f"./medias/{entry.name}"
+                        break
+                    if video_src is None and suf in NIX_VIDEO_EXT and low.startswith(("(fulldmd)", "(dmd)")):
+                        video_src = entry
+            except OSError:
+                pass
+        return static_src, video_src, existing_rel
+
     def _apply_scoreview_ini(
-        sv_settings: dict[str, str], sv_desc: str, header_comment: str, origin_label: str
+        sv_settings: dict[str, str],
+        sv_desc: str,
+        header_comment: str,
+        origin_label: str,
+        *,
+        ini_filename: str | None = None,
     ) -> None:
-        ini_dest = dest / f"{plan.stem}.ini"
+        target_name = ini_filename or f"{plan.stem}.ini"
+        ini_dest = dest / target_name
         existing_idx = next(
             (
                 idx
@@ -4534,15 +4795,29 @@ def _table_file_transfers(
             ),
             None,
         )
+        # For profile variants like `<TableName>_Popper.ini`, seed from the legacy `<TableName>.ini`
+        # so Popper inherits all table POV/LUT overrides as well as the windowed ScoreView cutout.
+        base_ini_tr = (
+            plan.transfers[existing_idx]
+            if existing_idx is not None
+            else next(
+                (tr for tr in plan.transfers if tr.kind == "ini" and tr.dest == dest / f"{plan.stem}.ini"),
+                None,
+            )
+        )
         existing_text: str | None = None
         src_label = ""
-        if existing_idx is not None:
-            existing_tr = plan.transfers[existing_idx]
-            if existing_tr.source is not None and existing_tr.source.is_file():
+        if base_ini_tr is not None:
+            if base_ini_tr.source is not None and base_ini_tr.source.is_file():
                 try:
-                    existing_text = read_text(existing_tr.source)
-                    src_label = existing_tr.source.name
+                    existing_text = read_text(base_ini_tr.source)
+                    src_label = base_ini_tr.source.name
                 except OSError:
+                    existing_text = None
+            elif base_ini_tr.payload is not None and existing_idx is None:
+                try:
+                    existing_text = base_ini_tr.payload.decode("utf-8", errors="replace")
+                except Exception:
                     existing_text = None
         if cabinet.force_dmd_ini and ini_dest.is_file() and not ini_section_matches(
             ini_dest, "ScoreView", sv_settings
@@ -4562,7 +4837,7 @@ def _table_file_transfers(
                 None,
                 ini_dest,
                 "ini",
-                f"update [ScoreView] in existing {plan.stem}.ini ({sv_desc})",
+                f"update [ScoreView] in existing {target_name} ({sv_desc})",
                 payload=merged_ini.encode("utf-8"),
                 merge_section=("ScoreView", dict(sv_settings), header_comment),
             )
@@ -4592,6 +4867,8 @@ def _table_file_transfers(
             plan.transfers.append(new_tr)
 
     dmd_ini_handled = False
+    matched_dmd_ov: DmdDeviceOverride | None = None
+    matched_sv_plan: ScoreViewMigrationPlan | None = None
     if cabinet.dmddevice_overrides or cabinet.dmddevice_settings:
         matched_key: str | None = None
         for candidate in (plan.rom, plan.base_rom, plan.pup_pack, plan.stem):
@@ -4602,11 +4879,11 @@ def _table_file_transfers(
                 matched_key = cand_cf
                 break
         if matched_key is not None:
-            ov = cabinet.dmddevice_overrides.get(matched_key)
-            summary = ov.summary if ov is not None else cabinet.dmddevice_settings[matched_key]
-            if cabinet.migrate_dmd_positions and ov is not None:
-                sv = build_scoreview_override(
-                    ov,
+            matched_dmd_ov = cabinet.dmddevice_overrides.get(matched_key)
+            summary = matched_dmd_ov.summary if matched_dmd_ov is not None else cabinet.dmddevice_settings[matched_key]
+            if (cabinet.migrate_dmd_positions or cabinet.generate_nix) and matched_dmd_ov is not None:
+                matched_sv_plan = build_scoreview_override(
+                    matched_dmd_ov,
                     global_override=cabinet.dmddevice_global_override,
                     monitors=cabinet.display_monitors,
                     default_dmd_monitor=cabinet.default_dmd_monitor,
@@ -4614,54 +4891,178 @@ def _table_file_transfers(
                     display_ids_by_origin=cabinet.vpx109_display_ids,
                     b2s_has_dmd=b2s_has_3rd_dmd,
                 )
-                if sv.status in {"migrated", "migrated_diff_display"} and sv.settings:
-                    dmd_ini_handled = True
-                    _apply_scoreview_ini(
-                        sv.settings,
-                        sv.description,
-                        f"Migrated from VPinMAME/DmdDevice.ini [{ov.section}]",
-                        "DmdDevice.ini",
+
+    # Plan optional dual-mode Nixie .nix FullDMD layout (static PNG on direct launch, DMD-only on Popper)
+    nix_planned = False
+    if cabinet.generate_nix and not b2s_has_3rd_dmd and not (matched_dmd_ov and matched_dmd_ov.enabled is False):
+        static_img, video_bg, existing_bg_rel = _find_dmd_bg_media()
+        nix_bg_rel: str | None = existing_bg_rel
+        if static_img is not None:
+            # Reuse existing planned media copy if copy_media already scheduled it; else copy just this image.
+            existing_media_tr = next(
+                (tr for tr in plan.transfers if tr.source is not None and source_key(tr.source) == source_key(static_img)),
+                None,
+            )
+            if existing_media_tr is not None:
+                nix_bg_rel = f"./medias/{existing_media_tr.dest.name}"
+            else:
+                img_dest_name = f"(DMD) {plan.stem}{static_img.suffix}"
+                _add(plan, "COPY", static_img, dest / "medias" / img_dest_name, "nix_bg", "static FullDMD background for .nix")
+                nix_bg_rel = f"./medias/{img_dest_name}"
+        elif nix_bg_rel is None and video_bg is not None:
+            if cabinet.ffmpeg_path:
+                png_dest = dest / "medias" / f"(ScoreView) {plan.stem}.png"
+                plan.transfers.append(
+                    Transfer(
+                        "EXTRACT",
+                        video_bg,
+                        png_dest,
+                        "nix_bg",
+                        f"extract PNG frame from {video_bg.name} via ffmpeg",
+                        payload=cabinet.ffmpeg_path.encode("utf-8"),
                     )
-                    if sv.status == "migrated":
-                        plan.warnings.append(
-                            f"migrated DmdDevice.ini [{ov.section}] override to {plan.stem}.ini [ScoreView] ({sv.description})"
+                )
+                nix_bg_rel = f"./medias/{png_dest.name}"
+            else:
+                plan.warnings.append(
+                    f"Popper DMD media {video_bg.name} is a video; install ffmpeg (or PinUPSystem\\Recordings\\ffmpeg.exe) to extract a static PNG for {plan.stem}.nix"
+                )
+        if nix_bg_rel is not None:
+            canvas_w, canvas_h, def_dx, def_dy, def_dw, def_dh = cabinet.default_dmd_cutout
+            cut_x, cut_y, cut_w, cut_h = def_dx, def_dy, def_dw, def_dh
+            if matched_sv_plan is not None and matched_sv_plan.status == "migrated" and matched_sv_plan.settings:
+                svs = matched_sv_plan.settings
+                if "ScoreViewWndX" in svs and "ScoreViewWndY" in svs and "ScoreViewDisplay" not in svs:
+                    cut_x = int(svs["ScoreViewWndX"])
+                    cut_y = int(svs["ScoreViewWndY"])
+                if "ScoreViewWidth" in svs:
+                    cut_w = int(svs["ScoreViewWidth"])
+                if "ScoreViewHeight" in svs:
+                    cut_h = int(svs["ScoreViewHeight"])
+            nix_text = render_nix_layout(
+                canvas_w,
+                canvas_h,
+                nix_bg_rel,
+                (cut_x, cut_y, cut_w, cut_h),
+                table_stem=plan.stem,
+            )
+            nix_dest = dest / f"{plan.stem}.nix"
+            nix_payload = nix_text.encode("utf-8")
+            if cabinet.force_dmd_ini and nix_dest.is_file():
+                try:
+                    same_nix = read_text(nix_dest) == nix_text
+                except OSError:
+                    same_nix = False
+                if not same_nix:
+                    plan.transfers.append(
+                        Transfer(
+                            "UPDATE",
+                            None,
+                            nix_dest,
+                            "nix",
+                            f"update FullDMD layout ({cut_x},{cut_y} {cut_w}x{cut_h})",
+                            payload=nix_payload,
                         )
-                    else:
-                        plan.warnings.append(
-                            f"DmdDevice.ini override needs display check: wrote {plan.stem}.ini [ScoreView] ({sv.description}), but {sv.note}"
-                        )
-                elif sv.status == "matches_global":
-                    if b2s_has_3rd_dmd:
-                        dmd_ini_handled = True
-                        _apply_scoreview_ini(
-                            {"Priority.B2S": "20"},
-                            "Priority.B2S=20 (3-screen B2S DMD)",
-                            "Prioritize 3-screen B2S DMD on ScoreView",
-                            "3-screen B2S",
-                        )
-                        plan.warnings.append(
-                            f"detected 3-screen B2S DMD: set Priority.B2S=20 in {plan.stem}.ini [ScoreView]"
-                        )
-                    else:
-                        plan.warnings.append(
-                            f"DmdDevice.ini [{ov.section}] matches global [virtualdmd]; covered by global ScoreView settings"
-                        )
-                elif sv.status == "needs_origin":
-                    plan.warnings.append(
-                        f"DmdDevice.ini has per-ROM override ({summary}); {sv.note}"
                     )
-                elif sv.status == "diff_display_unknown":
+                else:
+                    plan.transfers.append(
+                        Transfer(
+                            "CREATE",
+                            None,
+                            nix_dest,
+                            "nix",
+                            f"FullDMD layout ({cut_x},{cut_y} {cut_w}x{cut_h})",
+                            payload=nix_payload,
+                        )
+                    )
+            else:
+                plan.transfers.append(
+                    Transfer(
+                        "CREATE",
+                        None,
+                        nix_dest,
+                        "nix",
+                        f"FullDMD layout ({cut_x},{cut_y} {cut_w}x{cut_h})",
+                        payload=nix_payload,
+                    )
+                )
+            nix_planned = True
+            plan.warnings.append(
+                f"generated {plan.stem}.nix FullDMD layout (16:9 static background + 4:1 Popper DMD-only; cutout {cut_x},{cut_y} {cut_w}x{cut_h})"
+            )
+
+    if matched_dmd_ov is not None or (
+        cabinet.dmddevice_settings
+        and any(
+            c and c.casefold() in cabinet.dmddevice_settings
+            for c in (plan.rom, plan.base_rom, plan.pup_pack, plan.stem)
+        )
+    ):
+        summary = (
+            matched_dmd_ov.summary
+            if matched_dmd_ov is not None
+            else next(
+                cabinet.dmddevice_settings[c.casefold()]
+                for c in (plan.rom, plan.base_rom, plan.pup_pack, plan.stem)
+                if c and c.casefold() in cabinet.dmddevice_settings
+            )
+        )
+        if cabinet.migrate_dmd_positions and matched_dmd_ov is not None and matched_sv_plan is not None:
+            sv = matched_sv_plan
+            if sv.status in {"migrated", "migrated_diff_display"} and sv.settings:
+                dmd_ini_handled = True
+                # When a FullDMD .nix layout is active AND this override sets a windowed cutout on the
+                # DMD monitor, write the windowed cutout into `<TableName>_Popper.ini` so direct launches
+                # keep Fullscreen 16:9 (.nix static PNG) while Popper launches use the 4:1 windowed cutout!
+                is_windowed_cutout = sv.settings.get("ScoreViewFullScreen") == "0" and "ScoreViewDisplay" not in sv.settings
+                target_ini = f"{plan.stem}_Popper.ini" if (nix_planned and is_windowed_cutout) else f"{plan.stem}.ini"
+                _apply_scoreview_ini(
+                    sv.settings,
+                    sv.description,
+                    f"Migrated from VPinMAME/DmdDevice.ini [{matched_dmd_ov.section}]",
+                    "DmdDevice.ini",
+                    ini_filename=target_ini,
+                )
+                if sv.status == "migrated":
                     plan.warnings.append(
-                        f"DmdDevice.ini override needs display check ({summary}); {sv.note}"
+                        f"migrated DmdDevice.ini [{matched_dmd_ov.section}] override to {target_ini} [ScoreView] ({sv.description})"
                     )
                 else:
                     plan.warnings.append(
-                        f"DmdDevice.ini has per-ROM override ({summary}); review 10.9 ScoreView settings"
+                        f"DmdDevice.ini override needs display check: wrote {target_ini} [ScoreView] ({sv.description}), but {sv.note}"
                     )
+            elif sv.status == "matches_global":
+                if b2s_has_3rd_dmd:
+                    dmd_ini_handled = True
+                    _apply_scoreview_ini(
+                        {"Priority.B2S": "20"},
+                        "Priority.B2S=20 (3-screen B2S DMD)",
+                        "Prioritize 3-screen B2S DMD on ScoreView",
+                        "3-screen B2S",
+                    )
+                    plan.warnings.append(
+                        f"detected 3-screen B2S DMD: set Priority.B2S=20 in {plan.stem}.ini [ScoreView]"
+                    )
+                else:
+                    plan.warnings.append(
+                        f"DmdDevice.ini [{matched_dmd_ov.section}] matches global [virtualdmd]; covered by global ScoreView settings"
+                    )
+            elif sv.status == "needs_origin":
+                plan.warnings.append(
+                    f"DmdDevice.ini has per-ROM override ({summary}); {sv.note}"
+                )
+            elif sv.status == "diff_display_unknown":
+                plan.warnings.append(
+                    f"DmdDevice.ini override needs display check ({summary}); {sv.note}"
+                )
             else:
                 plan.warnings.append(
                     f"DmdDevice.ini has per-ROM override ({summary}); review 10.9 ScoreView settings"
                 )
+        elif not nix_planned:
+            plan.warnings.append(
+                f"DmdDevice.ini has per-ROM override ({summary}); review 10.9 ScoreView settings"
+            )
 
     if cabinet.migrate_dmd_positions and b2s_has_3rd_dmd and not dmd_ini_handled:
         _apply_scoreview_ini(
@@ -5358,7 +5759,7 @@ def apply_share_policy(
     for plan in plans:
         plan.shared_overrides.clear()
         for transfer in plan.transfers:
-            if transfer.source is None:
+            if transfer.source is None or transfer.action in {"CREATE", "UPDATE", "EXTRACT"}:
                 continue
             shared = counts.get(source_key(transfer.source), 0) > 1
             transfer.shared = shared
@@ -5626,6 +6027,9 @@ class Cabinet:
     dmddevice_global: str | None = None
     migrate_dmd_positions: bool = False
     force_dmd_ini: bool = False
+    generate_nix: bool = False
+    ffmpeg_path: str | None = None
+    default_dmd_cutout: tuple[int, int, int, int, int, int] = (1920, 1080, 72, 588, 1776, 444)
     dmd_origin: tuple[int, int] | None = None
     display_monitors: list[DisplayMonitor] = field(default_factory=list)
     default_dmd_monitor: DisplayMonitor | None = None
@@ -5655,6 +6059,7 @@ class Cabinet:
         copy_media = True if media_only else (not bool(getattr(args, "no_media", False)))
         force_dmd = bool(getattr(args, "force_dmd_ini", False))
         migrate_dmd = bool(getattr(args, "migrate_dmd_positions", False)) or force_dmd
+        gen_nix = bool(getattr(args, "generate_nix", False))
         raw_dmd_origin = getattr(args, "dmd_origin", None)
         explicit_dmd_origin: tuple[int, int] | None = None
         if raw_dmd_origin:
@@ -5680,9 +6085,11 @@ class Cabinet:
             dmd_global_str = ", ".join(g_parts) if g_parts else None
         resolved_monitors: list[DisplayMonitor] = []
         default_dmd_mon: DisplayMonitor | None = None
+        pinup_dmd_rect: tuple[int, int, int, int] | None = None
         sv_origin: tuple[int, int] | None = explicit_dmd_origin
         vpx_display_ids: dict[tuple[int, int], str] = {}
-        if migrate_dmd and not media_only:
+        ffmpeg_bin: str | None = None
+        if (migrate_dmd or gen_nix) and not media_only:
             win_monitors = detect_windows_monitors()
             pinup_monitors, pinup_dmd_rect = load_pinup_monitors(
                 pup_root=layout.pup_root,
@@ -5698,6 +6105,16 @@ class Cabinet:
                 sv_origin = ini_sv_origin
                 if sv_origin is None and default_dmd_mon is not None:
                     sv_origin = (default_dmd_mon.left, default_dmd_mon.top)
+        if gen_nix and not media_only:
+            ffmpeg_bin = find_ffmpeg(
+                pup_root=layout.pup_root,
+                media_root=layout.media_root,
+                vpx_root=layout.vpx_root,
+                scan_root=Path(args.scan_root) if getattr(args, "scan_root", None) else None,
+            )
+        default_cutout = resolve_default_dmd_cutout(
+            default_dmd_mon, dmd_global_ov, pinup_dmd_rect, sv_origin
+        )
         cabinet = cls(
             vpx_root=layout.vpx_root,
             vpinmame=layout.vpinmame,
@@ -5738,6 +6155,9 @@ class Cabinet:
             dmddevice_global=dmd_global_str,
             migrate_dmd_positions=migrate_dmd,
             force_dmd_ini=force_dmd,
+            generate_nix=gen_nix,
+            ffmpeg_path=ffmpeg_bin,
+            default_dmd_cutout=default_cutout,
             dmd_origin=sv_origin,
             display_monitors=resolved_monitors,
             default_dmd_monitor=default_dmd_mon,
@@ -5807,7 +6227,7 @@ class Cabinet:
                         cabinet.music_by_name.setdefault(filename.casefold(), []).append(
                             Path(directory) / filename
                         )
-        if cabinet.copy_media and layout.media_root.is_dir():
+        if (cabinet.copy_media or cabinet.generate_nix) and layout.media_root.is_dir():
             cabinet.media, cabinet.media_labels = index_media(
                 layout.media_root, cache, skip_menu=skip_menu
             )
@@ -5924,6 +6344,17 @@ def _atomic_write_bytes(dest: Path, data: bytes) -> None:
 
 
 def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
+    if transfer.action == "EXTRACT":
+        if dry_run:
+            return "planned"
+        transfer.dest.parent.mkdir(parents=True, exist_ok=True)
+        if transfer.dest.exists():
+            return "skipped-exists"
+        if transfer.source is None or transfer.payload is None:
+            return "skipped"
+        ffmpeg_bin = transfer.payload.decode("utf-8", errors="replace")
+        extract_video_frame(ffmpeg_bin, transfer.source, transfer.dest)
+        return "created"
     if transfer.action == "UPDATE":
         if dry_run:
             return "planned"
@@ -5954,7 +6385,7 @@ def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
             data = transfer.payload if transfer.payload is not None else empty_compound_file()
             _atomic_write_bytes(transfer.dest, data)
             return "created"
-        if transfer.kind == "ini" and transfer.payload is not None:
+        if transfer.kind in {"ini", "nix"} and transfer.payload is not None:
             _atomic_write_bytes(transfer.dest, transfer.payload)
             return "created"
         return "skipped"
@@ -6074,7 +6505,9 @@ def _transfer_create_size(transfer: Transfer) -> int:
         return len(transfer.note.encode("utf-8"))
     if transfer.kind == "alias":
         return len(transfer.note.encode("ascii", errors="replace"))
-    if transfer.kind == "ini" and transfer.payload is not None:
+    if transfer.action == "EXTRACT":
+        return 262144  # Estimated ~256 KB PNG extracted frame
+    if transfer.kind in {"ini", "nix"} and transfer.payload is not None:
         return len(transfer.payload)
     return 0
 
@@ -6173,7 +6606,7 @@ def compute_size_estimates(
         for transfer in plan.transfers:
             if reuse_existing and transfer.size_bytes:
                 size = transfer.size_bytes
-            elif transfer.source is None:
+            elif transfer.source is None or transfer.action == "EXTRACT":
                 size = _transfer_create_size(transfer)
             else:
                 skey = source_key(transfer.source)
@@ -6196,7 +6629,7 @@ def compute_size_estimates(
                 estimate.move_bytes += size
             elif transfer.action == "LINK":
                 estimate.link_bytes += size
-            elif transfer.action in {"CREATE", "UPDATE"}:
+            elif transfer.action in {"CREATE", "UPDATE", "EXTRACT"}:
                 estimate.create_bytes += size
                 table_new += size
         plan.size_bytes = table_total
@@ -6613,6 +7046,17 @@ def write_html_report(
             None,
         ),
     ]
+    nix_tables = sum(1 for p in plans if any(t.kind == "nix" for t in p.transfers))
+    if nix_tables:
+        checklist_items.append(
+            (
+                "nix-dual-mode",
+                f"<strong>Dual-mode FullDMD (<code>.nix</code> static PNG + Popper <code>.mp4</code>) for {nix_tables} table(s):</strong> "
+                "Keep your default <code>VPinballX.ini</code> ScoreView set to <strong>Borderless Fullscreen</strong> (16:9) so direct launches show the static FullDMD background from <code>&lt;TableName&gt;.nix</code>. "
+                "For PinUP Popper (animated <code>.mp4</code> via <code>KeepDisplaysOn</code>), copy <code>VPinballX.ini</code> &rarr; <code>VPinballX_Popper.ini</code>, set <code>[Global] ProfileName = _Popper</code> and ScoreView to <strong>Windowed</strong> (4:1 cutout), and launch VPX 10.9 from Popper with <code>-Ini \"%APPDATA%\\VPinballX\\10.9\\VPinballX_Popper.ini\" -play \"[GAMEFULLNAME]\"</code>.",
+                None,
+            )
+        )
     if missing_rom_tables:
         checklist_items.append(
             (
@@ -6743,6 +7187,7 @@ def write_html_report(
   .act-move {{ background:#4a2b17; color:#ffa657; }}
   .act-create {{ background:#352550; color:#d2a8ff; }}
   .act-update {{ background:#3d2f14; color:#ffd66b; }}
+  .act-extract {{ background:#1d3a4a; color:#79c0ff; }}
 </style>
 </head>
 <body>
@@ -6961,12 +7406,15 @@ def print_summary(
         link_count = sum(1 for plan in selected for item in plan.transfers if item.action == "LINK")
         create_count = sum(1 for plan in selected for item in plan.transfers if item.action == "CREATE")
         update_count = sum(1 for plan in selected for item in plan.transfers if item.action == "UPDATE")
+        extract_count = sum(1 for plan in selected for item in plan.transfers if item.action == "EXTRACT")
         parts = [f"COPY: {copy_count}", f"MOVE: {move_count}"]
         if link_count:
             parts.append(f"LINK: {link_count}")
         parts.append(f"CREATE: {create_count}")
         if update_count:
             parts.append(f"UPDATE: {update_count}")
+        if extract_count:
+            parts.append(f"EXTRACT: {extract_count}")
         print("  Planned " + "   ".join(parts))
     else:
         copied = sum(1 for plan in selected for item in plan.transfers if item.status == "copied")
@@ -7206,6 +7654,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--parked-b2s", default="auto", help="Restore parked backglasses as .directb2s: 'auto' (XML-sniff any parked file, default), 'none', or comma-separated suffixes like '.BG,.directb2s.bak'")
     parser.add_argument("--migrate-dmd-positions", action="store_true", help="Convert VPinMAME/DmdDevice.ini per-ROM overrides (disabled DMDs and custom positions/sizes) into per-table [ScoreView] sections in <TableName>.ini")
     parser.add_argument("--force-dmd-ini", action="store_true", help="Also merge [ScoreView] into already-existing 10.9 <TableName>.ini files (preserves all other 10.9 table settings; implies --migrate-dmd-positions)")
+    parser.add_argument("--generate-nix", action="store_true", help="Generate dual-mode Nixie <TableName>.nix FullDMD layouts from Popper DMD media (16:9 static PNG for direct launch + 4:1 DMD-only for Popper .mp4; uses ffmpeg/PinUPSystem\\Recordings\\ffmpeg.exe if present)")
     parser.add_argument("--dmd-origin", default=None, help="Optional DMD monitor origin X,Y (e.g. 6400,0) for --migrate-dmd-positions when running off-cabinet (auto-detected on Windows or from VPX 10.9 VPinballX.ini)")
     parser.add_argument("--self-test", action="store_true", help="Run parser checks and exit")
     return parser
@@ -7260,6 +7709,7 @@ def run_init(args: argparse.Namespace, explicit_dests: set[str] | None = None) -
         parked_b2s=args.parked_b2s,
         migrate_dmd_positions=bool(args.migrate_dmd_positions or args.force_dmd_ini),
         force_dmd_ini=bool(args.force_dmd_ini),
+        generate_nix=bool(args.generate_nix),
         dmd_origin=str(args.dmd_origin or ""),
         html_report=not args.no_html,
     )
@@ -7310,6 +7760,7 @@ def run_interactive(args: argparse.Namespace) -> int:
         copy_media = bool(cfg.options.get("copy_media", True))
         migrate_dmd = bool(cfg.options.get("migrate_dmd_positions", False))
         force_dmd = bool(cfg.options.get("force_dmd_ini", False))
+        gen_nix = bool(cfg.options.get("generate_nix", False))
         dmd_origin_str = str(cfg.options.get("dmd_origin", "") or "")
     else:
         scan_root_str = args.scan_root or _prompt(
@@ -7327,6 +7778,7 @@ def run_interactive(args: argparse.Namespace) -> int:
         copy_media = not bool(args.no_media)
         force_dmd = bool(args.force_dmd_ini)
         migrate_dmd = bool(args.migrate_dmd_positions) or force_dmd
+        gen_nix = bool(args.generate_nix)
         dmd_origin_str = str(args.dmd_origin or "")
 
     while True:
@@ -7396,6 +7848,12 @@ def run_interactive(args: argparse.Namespace) -> int:
     else:
         force_dmd = False
 
+    nix_ans = _prompt(
+        "Generate dual-mode Nixie .nix FullDMD layouts from Popper DMD media (static PNG direct + .mp4 via Popper)? (y/n)",
+        "y" if gen_nix else "n",
+    ).casefold()
+    gen_nix = nix_ans in {"y", "yes"}
+
     save_ans = _prompt(f"Save settings to {config_path}? (y/n)", "y").casefold()
     if save_ans in {"y", "yes"}:
         content = render_config_ini(
@@ -7405,6 +7863,7 @@ def run_interactive(args: argparse.Namespace) -> int:
             copy_media=copy_media,
             migrate_dmd_positions=migrate_dmd,
             force_dmd_ini=force_dmd,
+            generate_nix=gen_nix,
             dmd_origin=dmd_origin_str,
         )
         _atomic_write_bytes(config_path, content.encode("utf-8"))
@@ -7420,6 +7879,7 @@ def run_interactive(args: argparse.Namespace) -> int:
     args.no_media = not copy_media
     args.migrate_dmd_positions = migrate_dmd
     args.force_dmd_ini = force_dmd
+    args.generate_nix = gen_nix
     args.dmd_origin = dmd_origin_str or None
     args._layout = None
 
@@ -8720,6 +9180,65 @@ def run_self_test() -> int:
         t3_ini = next(tr for tr in p_taxi3.transfers if tr.kind == "ini")
         assert t3_ini.payload is not None and b"Priority.B2S = 20" in t3_ini.payload
         assert b"ScoreViewOutput = 0" not in t3_ini.payload
+
+        # Dual-mode Nixie .nix FullDMD layout + Popper _Popper.ini profile tests
+        cut = resolve_default_dmd_cutout(def_dmd, g_ov, pdmd)
+        assert cut == (1920, 1080, 72, 588, 1776, 444), cut
+        nix_sample = render_nix_layout(1920, 1080, "./medias/(DMD) Attack.png", (91, 613, 1735, 434), table_stem="Attack")
+        assert "\tWidth: 1920\n\tHeight: 1080" in nix_sample
+        assert "\t\t\tImage: ./medias/(DMD) Attack.png" in nix_sample
+        assert "\t\t\tRect: [91, 613, 1735, 434]" in nix_sample
+        assert "\tWidth: 128\n\tHeight: 32" in nix_sample and "\tWidth: 128\n\tHeight: 16" in nix_sample
+        nix_media_dir = cabinet_path / "PinUPSystem" / "POPMedia" / "Visual Pinball X" / "DMD"
+        nix_media_dir.mkdir(parents=True, exist_ok=True)
+        atk_dmd_png = nix_media_dir / "Attack.png"
+        atk_dmd_png.write_bytes(b"\x89PNG\r\n\x1a\n")
+        vid_vpx = games / "VideoTable.vpx"
+        vid_vpx.write_bytes(b"fake")
+        vid_mp4 = nix_media_dir / "VideoTable.mp4"
+        vid_mp4.write_bytes(b"mp4bytes")
+        nix_dest = cabinet_path / "nix_out" / "Tables"
+        nix_cab = make_cabinet(
+            tables=games,
+            dest=nix_dest,
+            dmddevice_settings={k: v.summary for k, v in ovs.items()},
+            dmddevice_overrides=ovs,
+            dmddevice_global_override=g_ov,
+            migrate_dmd_positions=True,
+            generate_nix=True,
+            ffmpeg_path="/usr/bin/ffmpeg",
+            default_dmd_cutout=cut,
+            display_monitors=merged_mons,
+            default_dmd_monitor=def_dmd,
+            dmd_origin=(6400, 0),
+            media={"dmd": {"attack": [atk_dmd_png], "videotable": [vid_mp4]}},
+            media_labels={"dmd": "DMD"},
+            copy_media=False,
+        )
+        nix_cab.rom_overrides["attack"] = "bbb109"
+        nix_cab.rom_overrides["taxi3"] = "taxi_l4"
+        p_nix_atk = analyze_table(attack_vpx, nix_cab, {})
+        p_nix_vid = analyze_table(vid_vpx, nix_cab, {})
+        p_nix_taxi = analyze_table(taxi3_vpx, nix_cab, {})
+        # Attack gets Attack.nix + Attack_Popper.ini (NOT windowed ScoreView in Attack.ini!)
+        atk_nix_tr = next(tr for tr in p_nix_atk.transfers if tr.kind == "nix")
+        assert atk_nix_tr.dest.name == "Attack.nix" and atk_nix_tr.payload is not None
+        assert b"Rect: [91, 613, 1735, 434]" in atk_nix_tr.payload
+        assert b"Image: ./medias/(DMD) Attack.png" in atk_nix_tr.payload
+        atk_pop_ini = next(tr for tr in p_nix_atk.transfers if tr.dest.name == "Attack_Popper.ini")
+        assert atk_pop_ini.payload is not None and b"ScoreViewFullScreen = 0" in atk_pop_ini.payload and b"LUT = 3" in atk_pop_ini.payload
+        # VideoTable gets EXTRACT transfer + VideoTable.nix; apply_share_policy preserves EXTRACT
+        vid_ext_tr = next(tr for tr in p_nix_vid.transfers if tr.action == "EXTRACT")
+        assert vid_ext_tr.dest.name == "(ScoreView) VideoTable.png"
+        apply_share_policy([p_nix_atk, p_nix_vid], move=True, hardlink=False)
+        assert vid_ext_tr.action == "EXTRACT"
+        # 3-screen B2S Taxi3 skips .nix and sets Priority.B2S=20
+        assert not any(tr.kind == "nix" for tr in p_nix_taxi.transfers)
+        # Execute Attack.nix + Attack_Popper.ini
+        assert execute_transfer(atk_nix_tr, dry_run=False) == "created"
+        assert execute_transfer(atk_pop_ini, dry_run=False) == "created"
+        assert (nix_dest / "Attack" / "Attack.nix").is_file()
+        assert (nix_dest / "Attack" / "Attack_Popper.ini").is_file()
     print("self-test passed")
     return 0
 
