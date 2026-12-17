@@ -53,7 +53,8 @@ PRIMARY_PATH_KEYS: tuple[str, ...] = (
 )
 
 CONFIG_OVERRIDE_MARKERS: tuple[str, ...] = (
-    "DmdDevice.ini",
+    "DmdDevice.ini has",
+    "DmdDevice.ini override needs",
     "B2STableSettings.xml",
     "Popper AltRunMode",
     "Popper custom launch",
@@ -315,6 +316,8 @@ def _default_options() -> dict[str, Any]:
         "empty_vpreg": False,
         "split_parents": True,
         "parked_b2s": "auto",
+        "migrate_dmd_positions": False,
+        "dmd_origin": "",
         "html_report": True,
     }
 
@@ -699,6 +702,8 @@ class MigratorAppState:
         args.empty_vpreg = bool(options.get("empty_vpreg", False))
         args.no_split_parents = not bool(options.get("split_parents", True))
         args.parked_b2s = str(options.get("parked_b2s", "auto")).strip() or "auto"
+        args.migrate_dmd_positions = bool(options.get("migrate_dmd_positions", False))
+        args.dmd_origin = str(options.get("dmd_origin", "") or "").strip() or None
         args.no_html = not bool(options.get("html_report", True))
         args.execute = bool(execute)
         args.dry_run = not execute
@@ -802,6 +807,8 @@ class MigratorAppState:
                 empty_vpreg=bool(self.options.get("empty_vpreg", False)),
                 split_parents=bool(self.options.get("split_parents", True)),
                 parked_b2s=str(self.options.get("parked_b2s", "auto")),
+                migrate_dmd_positions=bool(self.options.get("migrate_dmd_positions", False)),
+                dmd_origin=str(self.options.get("dmd_origin", "") or ""),
                 html_report=bool(self.options.get("html_report", True)),
             )
             if self.paths["report"]:
@@ -1681,6 +1688,13 @@ def render_spa_html(
       <label class="toggle"><input id="opt-include_tests" type="checkbox"><span>Include IgnoreFileScan tables</span></label>
       <label class="toggle"><input id="opt-split_parents" type="checkbox" checked><span>Include split-set parent ROM zips</span></label>
       <label class="toggle"><input id="opt-empty_vpreg" type="checkbox"><span>Create empty <code>VPReg.stg</code> (skip split)</span></label>
+      <label class="toggle" title="Converts virtualdmd enabled=false to ScoreViewOutput=0 and custom DMD positions/sizes into monitor-relative [ScoreView] settings in &lt;TableName&gt;.ini (merging safely with any existing table .ini)."><input id="opt-migrate_dmd_positions" type="checkbox"><span>Migrate <code>DmdDevice.ini</code> overrides &rarr; <code>[ScoreView]</code></span></label>
+    </div>
+
+    <div class="row" id="row-dmd_origin" style="margin:6px 0 10px 0; display:none;">
+      <label for="opt-dmd_origin" class="muted" style="font-size:12px;">DMD monitor origin (optional <code>X,Y</code>):</label>
+      <input id="opt-dmd_origin" type="text" placeholder="Auto on Windows / VPinballX.ini (e.g. 6400,0)" style="width:270px;">
+      <span class="muted" style="font-size:11px;">Only needed when scanning a backup off-cabinet</span>
     </div>
 
     <div class="row" style="justify-content:space-between;">
@@ -1942,6 +1956,8 @@ def render_spa_html(
       include_tests: document.getElementById('opt-include_tests').checked,
       split_parents: document.getElementById('opt-split_parents').checked,
       empty_vpreg: document.getElementById('opt-empty_vpreg').checked,
+      migrate_dmd_positions: document.getElementById('opt-migrate_dmd_positions').checked,
+      dmd_origin: (document.getElementById('opt-dmd_origin').value || '').trim(),
       parked_b2s: parked,
       html_report: true,
     }};
@@ -1953,10 +1969,12 @@ def render_spa_html(
       r.checked = r.value === mode;
       r.closest('.mode-card').classList.toggle('active', r.checked);
     }});
-    for (const k of ['copy_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg']) {{
+    for (const k of ['copy_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions']) {{
       const el = document.getElementById('opt-' + k);
       if (el) el.checked = Boolean(opts[k]);
     }}
+    const dmdOrigEl = document.getElementById('opt-dmd_origin');
+    if (dmdOrigEl) dmdOrigEl.value = String(opts.dmd_origin || '');
     const parked = String(opts.parked_b2s || 'auto');
     const sel = document.getElementById('opt-parked_b2s');
     const custom = document.getElementById('opt-parked_b2s_custom');
@@ -2101,6 +2119,11 @@ def render_spa_html(
     const lblSkip = document.getElementById('lbl-skip_menu_media');
     skipMenu.disabled = scanLocked || !copyMedia;
     if (lblSkip) lblSkip.classList.toggle('disabled', scanLocked || !copyMedia);
+    const migDmd = document.getElementById('opt-migrate_dmd_positions').checked;
+    const rowOrigin = document.getElementById('row-dmd_origin');
+    const inpOrigin = document.getElementById('opt-dmd_origin');
+    if (rowOrigin) rowOrigin.style.display = migDmd ? 'flex' : 'none';
+    if (inpOrigin) inpOrigin.disabled = scanLocked || !migDmd;
   }}
 
   function setScanLocked(locked) {{
@@ -2574,6 +2597,7 @@ def render_spa_html(
 
   // Wire UI events
   document.getElementById('opt-copy_media').addEventListener('change', syncDependentScanOptions);
+  document.getElementById('opt-migrate_dmd_positions').addEventListener('change', syncDependentScanOptions);
   document.getElementById('btn-unlock-paths').addEventListener('click', unlockForRescan);
   document.getElementById('btn-unlock-scan').addEventListener('click', unlockForRescan);
   document.querySelectorAll('input[name="mode"]').forEach(r => r.addEventListener('change', async () => {{

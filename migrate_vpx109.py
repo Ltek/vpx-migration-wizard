@@ -97,7 +97,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.6"
+__version__ = "1.0.7"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -2217,21 +2217,248 @@ DMDDEVICE_GLOBAL_SECTIONS = {
 }
 
 
-def load_dmddevice_settings(vpinmame_dir: Path) -> dict[str, str]:
-    """Parse ``VPinMAME/DmdDevice.ini`` for per-ROM ``virtualdmd`` / display overrides.
+@dataclass(frozen=True)
+class DmdDeviceOverride:
+    """Structured per-ROM or global ``[virtualdmd]`` entry from ``VPinMAME/DmdDevice.ini``."""
 
-    Returns ``{casefolded_rom: concise_summary}``.
-    """
+    section: str
+    summary: str
+    enabled: bool | None = None
+    left: int | None = None
+    top: int | None = None
+    width: int | None = None
+    height: int | None = None
+    has_other_keys: bool = False
 
-    ini_path = vpinmame_dir / "DmdDevice.ini"
-    if not ini_path.is_file():
-        return {}
+
+@dataclass(frozen=True)
+class DisplayMonitor:
+    """Physical screen rectangle detected from Windows ``EnumDisplayMonitors``."""
+
+    name: str
+    left: int
+    top: int
+    width: int
+    height: int
+    is_primary: bool = False
+
+
+@dataclass(frozen=True)
+class ScoreViewMigrationPlan:
+    """Result of translating a ``DmdDevice.ini`` override into VPX 10.9 ``[ScoreView]`` keys."""
+
+    status: str  # migrated | migrated_diff_display | matches_global | diff_display_unknown | needs_origin | unmigrated
+    settings: dict[str, str] = field(default_factory=dict)
+    description: str = ""
+    note: str = ""
+
+
+def _parse_ini_int(raw: str | None) -> int | None:
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    try:
+        return int(round(float(text)))
+    except ValueError:
+        return None
+
+
+def parse_dmd_origin(raw: str | None) -> tuple[int, int] | None:
+    """Parse an explicit DMD monitor origin such as ``'6400,0'`` into ``(x, y)``."""
+
+    if raw is None:
+        return None
+    text = raw.strip()
+    if not text:
+        return None
+    m = re.match(r"^\s*(-?\d+)\s*[,xX]\s*(-?\d+)\s*$", text)
+    if not m:
+        raise ValueError(f"Invalid DMD monitor origin '{text}' (expected X,Y such as 6400,0)")
+    return int(m.group(1)), int(m.group(2))
+
+
+def detect_windows_monitors() -> list[DisplayMonitor]:
+    """On Windows, enumerate physical display monitor rectangles via ``EnumDisplayMonitors``."""
+
+    if sys.platform != "win32":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        # Opt into per-monitor DPI awareness so monitor rects are physical pixels matching VPX 10.9.
+        try:
+            user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        except Exception:
+            try:
+                ctypes.windll.shcore.SetProcessDpiAwareness(2)  # type: ignore[attr-defined]
+            except Exception:
+                pass
+
+        class RECT(ctypes.Structure):
+            _fields_ = [
+                ("left", wintypes.LONG),
+                ("top", wintypes.LONG),
+                ("right", wintypes.LONG),
+                ("bottom", wintypes.LONG),
+            ]
+
+        class MONITORINFOEXW(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", wintypes.DWORD),
+                ("rcMonitor", RECT),
+                ("rcWork", RECT),
+                ("dwFlags", wintypes.DWORD),
+                ("szDevice", wintypes.WCHAR * 32),
+            ]
+
+        monitors: list[DisplayMonitor] = []
+        MONITORENUMPROC = ctypes.WINFUNCTYPE(
+            wintypes.BOOL,
+            wintypes.HMONITOR,
+            wintypes.HDC,
+            ctypes.POINTER(RECT),
+            wintypes.LPARAM,
+        )
+
+        def _cb(hmon: Any, _hdc: Any, _lprect: Any, _lparam: Any) -> bool:
+            info = MONITORINFOEXW()
+            info.cbSize = ctypes.sizeof(MONITORINFOEXW)
+            if user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+                r = info.rcMonitor
+                w = int(r.right - r.left)
+                h = int(r.bottom - r.top)
+                if w > 0 and h > 0:
+                    monitors.append(
+                        DisplayMonitor(
+                            name=info.szDevice,
+                            left=int(r.left),
+                            top=int(r.top),
+                            width=w,
+                            height=h,
+                            is_primary=bool(info.dwFlags & 1),
+                        )
+                    )
+            return True
+
+        cb = MONITORENUMPROC(_cb)
+        user32.EnumDisplayMonitors(None, None, cb, 0)
+        return monitors
+    except Exception:
+        return []
+
+
+def load_vpx109_display_origins(
+    dest_tables: Path | None = None,
+) -> tuple[tuple[int, int] | None, dict[tuple[int, int], str]]:
+    """Read configured VPX 10.9 display IDs (``Name [X, Y]``) from ``VPinballX.ini`` if present."""
+
+    candidates: list[Path] = []
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        candidates.append(Path(appdata) / "VPinballX" / "10.9" / "VPinballX.ini")
+    if dest_tables is not None:
+        candidates.append(dest_tables.parent / "VPinballX.ini")
+
+    scoreview_origin: tuple[int, int] | None = None
+    display_ids: dict[tuple[int, int], str] = {}
+    origin_re = re.compile(r"\[(-?\d+)\s*,\s*(-?\d+)\]\s*$")
+
+    for ini_path in candidates:
+        if not ini_path.is_file():
+            continue
+        parser = configparser.ConfigParser(interpolation=None, strict=False)
+        try:
+            parser.read_string(read_text(ini_path))
+        except (OSError, configparser.Error):
+            continue
+        sec_map = {s.strip().casefold(): s for s in parser.sections()}
+        for sec_cf, key_cf, is_sv in (
+            ("scoreview", "scoreviewdisplay", True),
+            ("backglass", "backglassdisplay", False),
+            ("player", "playfielddisplay", False),
+            ("topper", "topperdisplay", False),
+        ):
+            sec = sec_map.get(sec_cf)
+            if not sec:
+                continue
+            items = {k.strip().casefold(): v.strip() for k, v in parser.items(sec)}
+            val = items.get(key_cf, "")
+            if not val:
+                continue
+            m = origin_re.search(val)
+            if m:
+                orig = (int(m.group(1)), int(m.group(2)))
+                display_ids.setdefault(orig, val)
+                if is_sv and scoreview_origin is None:
+                    scoreview_origin = orig
+        if scoreview_origin is not None or display_ids:
+            break
+    return scoreview_origin, display_ids
+
+
+def load_dmddevice_overrides(
+    vpinmame_dir: Path,
+) -> tuple[DmdDeviceOverride | None, dict[str, DmdDeviceOverride]]:
+    """Parse ``VPinMAME/DmdDevice.ini`` into global ``[virtualdmd]`` + structured per-ROM overrides."""
+
+    ini_path = _find_child_ci(vpinmame_dir, "DmdDevice.ini", want_dir=False)
+    if ini_path is None:
+        return None, {}
     parser = configparser.ConfigParser(interpolation=None, strict=False)
     try:
         parser.read_string(read_text(ini_path))
     except (OSError, configparser.Error):
-        return {}
-    overrides: dict[str, str] = {}
+        return None, {}
+
+    sec_map = {s.strip().casefold(): s for s in parser.sections()}
+    global_override: DmdDeviceOverride | None = None
+    if "virtualdmd" in sec_map:
+        g_items = {
+            k.strip().casefold(): v.strip()
+            for k, v in parser.items(sec_map["virtualdmd"])
+            if v.strip()
+        }
+        g_en_raw = g_items.get("enabled", "").casefold()
+        g_en = False if g_en_raw in {"false", "0", "no"} else (True if g_en_raw in {"true", "1", "yes"} else None)
+        global_override = DmdDeviceOverride(
+            section=sec_map["virtualdmd"],
+            summary="global [virtualdmd]",
+            enabled=g_en,
+            left=_parse_ini_int(g_items.get("left")),
+            top=_parse_ini_int(g_items.get("top")),
+            width=_parse_ini_int(g_items.get("width")),
+            height=_parse_ini_int(g_items.get("height")),
+        )
+    elif "global" in sec_map:
+        g_items = {
+            k.strip().casefold(): v.strip()
+            for k, v in parser.items(sec_map["global"])
+            if v.strip()
+        }
+        g_en_raw = g_items.get("virtualdmd enabled", "").casefold()
+        g_en = False if g_en_raw in {"false", "0", "no"} else (True if g_en_raw in {"true", "1", "yes"} else None)
+        global_override = DmdDeviceOverride(
+            section=sec_map["global"],
+            summary="global [global]",
+            enabled=g_en,
+            left=_parse_ini_int(g_items.get("virtualdmd left")),
+            top=_parse_ini_int(g_items.get("virtualdmd top")),
+            width=_parse_ini_int(g_items.get("virtualdmd width")),
+            height=_parse_ini_int(g_items.get("virtualdmd height")),
+        )
+
+    known_geom_keys = {
+        "virtualdmd enabled",
+        "virtualdmd left",
+        "virtualdmd top",
+        "virtualdmd width",
+        "virtualdmd height",
+    }
+    overrides: dict[str, DmdDeviceOverride] = {}
     for section in parser.sections():
         key = section.strip().casefold()
         if not key or key in DMDDEVICE_GLOBAL_SECTIONS:
@@ -2241,8 +2468,16 @@ def load_dmddevice_settings(vpinmame_dir: Path) -> dict[str, str]:
             continue
         notes: list[str] = []
         enabled_val = items.get("virtualdmd enabled", "").casefold()
+        enabled: bool | None = None
         if enabled_val in {"false", "0", "no"}:
+            enabled = False
             notes.append("virtualdmd disabled")
+        elif enabled_val in {"true", "1", "yes"}:
+            enabled = True
+        left = _parse_ini_int(items.get("virtualdmd left"))
+        top = _parse_ini_int(items.get("virtualdmd top"))
+        width = _parse_ini_int(items.get("virtualdmd width"))
+        height = _parse_ini_int(items.get("virtualdmd height"))
         geom_parts: list[str] = []
         if "virtualdmd left" in items or "virtualdmd top" in items:
             geom_parts.append(
@@ -2256,39 +2491,290 @@ def load_dmddevice_settings(vpinmame_dir: Path) -> dict[str, str]:
             notes.append("custom virtualdmd " + " ".join(geom_parts))
         if not notes:
             notes.append(", ".join(sorted(items)[:3]))
-        overrides[key] = "; ".join(notes)
-    return overrides
+        has_other = any(k not in known_geom_keys for k in items)
+        overrides[key] = DmdDeviceOverride(
+            section=section.strip(),
+            summary="; ".join(notes),
+            enabled=enabled,
+            left=left,
+            top=top,
+            width=width,
+            height=height,
+            has_other_keys=has_other,
+        )
+    return global_override, overrides
+
+
+def load_dmddevice_settings(vpinmame_dir: Path) -> dict[str, str]:
+    """Parse ``VPinMAME/DmdDevice.ini`` for per-ROM ``virtualdmd`` / display overrides.
+
+    Returns ``{casefolded_rom: concise_summary}``.
+    """
+
+    _global, overrides = load_dmddevice_overrides(vpinmame_dir)
+    return {key: ov.summary for key, ov in overrides.items()}
 
 
 def load_dmddevice_global_geometry(vpinmame_dir: Path) -> str | None:
     """Read global ``[virtualdmd]`` (or ``[global]``) position/size from ``DmdDevice.ini``."""
 
-    ini_path = vpinmame_dir / "DmdDevice.ini"
-    if not ini_path.is_file():
-        return None
-    parser = configparser.ConfigParser(interpolation=None, strict=False)
-    try:
-        parser.read_string(read_text(ini_path))
-    except (OSError, configparser.Error):
-        return None
-    sec_map = {s.strip().casefold(): s for s in parser.sections()}
-    items: dict[str, str] = {}
-    if "virtualdmd" in sec_map:
-        items = {k.strip().casefold(): v.strip() for k, v in parser.items(sec_map["virtualdmd"]) if v.strip()}
-        left, top = items.get("left"), items.get("top")
-        width, height = items.get("width"), items.get("height")
-    elif "global" in sec_map:
-        items = {k.strip().casefold(): v.strip() for k, v in parser.items(sec_map["global"]) if v.strip()}
-        left, top = items.get("virtualdmd left"), items.get("virtualdmd top")
-        width, height = items.get("virtualdmd width"), items.get("virtualdmd height")
-    else:
+    global_ov, _overrides = load_dmddevice_overrides(vpinmame_dir)
+    if global_ov is None:
         return None
     parts: list[str] = []
-    if left is not None or top is not None:
-        parts.append(f"X={left or '?'}, Y={top or '?'}")
-    if width is not None or height is not None:
-        parts.append(f"Size={width or '?'}x{height or '?'}")
+    if global_ov.left is not None or global_ov.top is not None:
+        lx = str(global_ov.left) if global_ov.left is not None else "?"
+        ty = str(global_ov.top) if global_ov.top is not None else "?"
+        parts.append(f"X={lx}, Y={ty}")
+    if global_ov.width is not None or global_ov.height is not None:
+        w = str(global_ov.width) if global_ov.width is not None else "?"
+        h = str(global_ov.height) if global_ov.height is not None else "?"
+        parts.append(f"Size={w}x{h}")
     return ", ".join(parts) if parts else None
+
+
+def _find_containing_monitor(
+    monitors: Sequence[DisplayMonitor],
+    left: int,
+    top: int,
+    width: int | None,
+    height: int | None,
+) -> DisplayMonitor | None:
+    cx = left + (width // 2 if width and width > 0 else 0)
+    cy = top + (height // 2 if height and height > 0 else 0)
+    for mon in monitors:
+        if mon.left <= cx < mon.left + mon.width and mon.top <= cy < mon.top + mon.height:
+            return mon
+    for mon in monitors:
+        if mon.left <= left < mon.left + mon.width and mon.top <= top < mon.top + mon.height:
+            return mon
+    return None
+
+
+def build_scoreview_override(
+    override: DmdDeviceOverride,
+    *,
+    global_override: DmdDeviceOverride | None = None,
+    monitors: Sequence[DisplayMonitor] = (),
+    dmd_origin: tuple[int, int] | None = None,
+    display_ids_by_origin: dict[tuple[int, int], str] | None = None,
+) -> ScoreViewMigrationPlan:
+    """Translate a legacy ``DmdDevice.ini`` entry into VPX 10.9 ``[ScoreView]`` table INI keys."""
+
+    if override.enabled is False:
+        return ScoreViewMigrationPlan(
+            status="migrated",
+            settings={"ScoreViewOutput": "0"},
+            description="ScoreViewOutput=0 (disabled)",
+        )
+
+    has_pos = override.left is not None or override.top is not None
+    has_size = override.width is not None or override.height is not None
+    if not has_pos and not has_size:
+        return ScoreViewMigrationPlan(status="unmigrated")
+
+    eff_left = override.left if override.left is not None else (global_override.left if global_override else None)
+    eff_top = override.top if override.top is not None else (global_override.top if global_override else None)
+    eff_width = override.width if override.width is not None else (global_override.width if global_override else None)
+    eff_height = override.height if override.height is not None else (global_override.height if global_override else None)
+
+    if (
+        global_override is not None
+        and not override.has_other_keys
+        and eff_left == global_override.left
+        and eff_top == global_override.top
+        and eff_width == global_override.width
+        and eff_height == global_override.height
+    ):
+        return ScoreViewMigrationPlan(
+            status="matches_global",
+            description="matches global [virtualdmd]",
+        )
+
+    # Size-only override (e.g. half-height 128x16 DMD like Hook_500): inherits global position.
+    if not has_pos and has_size:
+        settings: dict[str, str] = {
+            "ScoreViewOutput": "1",
+            "ScoreViewFullScreen": "0",
+        }
+        if eff_width is not None and eff_width > 0:
+            settings["ScoreViewWidth"] = str(eff_width)
+        if eff_height is not None and eff_height > 0:
+            settings["ScoreViewHeight"] = str(eff_height)
+        return ScoreViewMigrationPlan(
+            status="migrated",
+            settings=settings,
+            description=f"size {eff_width or '?'}x{eff_height or '?'}",
+        )
+
+    # Position override: needs monitor origin to convert virtual-desktop -> monitor-relative coords.
+    if eff_left is None or eff_top is None:
+        return ScoreViewMigrationPlan(status="unmigrated")
+
+    id_map = display_ids_by_origin or {}
+    if monitors:
+        mon = _find_containing_monitor(monitors, eff_left, eff_top, eff_width, eff_height)
+        if mon is None:
+            return ScoreViewMigrationPlan(
+                status="diff_display_unknown",
+                note=f"pos={eff_left},{eff_top} did not match any connected monitor",
+            )
+        rel_x = max(0, eff_left - mon.left)
+        rel_y = max(0, eff_top - mon.top)
+        global_mon: DisplayMonitor | None = None
+        if global_override is not None and global_override.left is not None and global_override.top is not None:
+            global_mon = _find_containing_monitor(
+                monitors, global_override.left, global_override.top, global_override.width, global_override.height
+            )
+        settings = {
+            "ScoreViewOutput": "1",
+            "ScoreViewFullScreen": "0",
+            "ScoreViewWndX": str(rel_x),
+            "ScoreViewWndY": str(rel_y),
+        }
+        if eff_width is not None and eff_width > 0:
+            settings["ScoreViewWidth"] = str(eff_width)
+        if eff_height is not None and eff_height > 0:
+            settings["ScoreViewHeight"] = str(eff_height)
+        desc = f"X={rel_x}, Y={rel_y}, Size={eff_width or '?'}x{eff_height or '?'}"
+        if global_mon is not None and (mon.left, mon.top) != (global_mon.left, global_mon.top):
+            matched_id = id_map.get((mon.left, mon.top))
+            if matched_id:
+                settings["ScoreViewDisplay"] = matched_id
+                return ScoreViewMigrationPlan(
+                    status="migrated",
+                    settings=settings,
+                    description=f"{desc} on {matched_id}",
+                )
+            return ScoreViewMigrationPlan(
+                status="migrated_diff_display",
+                settings=settings,
+                description=desc,
+                note=f"monitor origin ({mon.left},{mon.top}) differs from global DMD display ({global_mon.left},{global_mon.top})",
+            )
+        return ScoreViewMigrationPlan(status="migrated", settings=settings, description=desc)
+
+    # Non-Windows / offline mode: use explicit --dmd-origin or VPinballX.ini ScoreViewDisplay origin.
+    if dmd_origin is not None:
+        ox, oy = dmd_origin
+        rel_x = eff_left - ox
+        rel_y = eff_top - oy
+        if rel_x >= 0 and rel_y >= 0:
+            settings = {
+                "ScoreViewOutput": "1",
+                "ScoreViewFullScreen": "0",
+                "ScoreViewWndX": str(rel_x),
+                "ScoreViewWndY": str(rel_y),
+            }
+            if eff_width is not None and eff_width > 0:
+                settings["ScoreViewWidth"] = str(eff_width)
+            if eff_height is not None and eff_height > 0:
+                settings["ScoreViewHeight"] = str(eff_height)
+            desc = f"X={rel_x}, Y={rel_y}, Size={eff_width or '?'}x{eff_height or '?'}"
+            return ScoreViewMigrationPlan(status="migrated", settings=settings, description=desc)
+        # Coordinates are outside the primary DMD monitor origin — check other known VPX displays.
+        best_alt: tuple[tuple[int, int], str] | None = None
+        for orig, disp_id in id_map.items():
+            if eff_left >= orig[0] and eff_top >= orig[1]:
+                if best_alt is None or (eff_left - orig[0]) + (eff_top - orig[1]) < (
+                    eff_left - best_alt[0][0]
+                ) + (eff_top - best_alt[0][1]):
+                    best_alt = (orig, disp_id)
+        if best_alt is not None:
+            alt_orig, alt_id = best_alt
+            rel_x = eff_left - alt_orig[0]
+            rel_y = eff_top - alt_orig[1]
+            settings = {
+                "ScoreViewOutput": "1",
+                "ScoreViewFullScreen": "0",
+                "ScoreViewDisplay": alt_id,
+                "ScoreViewWndX": str(rel_x),
+                "ScoreViewWndY": str(rel_y),
+            }
+            if eff_width is not None and eff_width > 0:
+                settings["ScoreViewWidth"] = str(eff_width)
+            if eff_height is not None and eff_height > 0:
+                settings["ScoreViewHeight"] = str(eff_height)
+            return ScoreViewMigrationPlan(
+                status="migrated",
+                settings=settings,
+                description=f"X={rel_x}, Y={rel_y}, Size={eff_width or '?'}x{eff_height or '?'} on {alt_id}",
+            )
+        return ScoreViewMigrationPlan(
+            status="diff_display_unknown",
+            note=f"pos={eff_left},{eff_top} is outside DMD monitor origin ({ox},{oy}) — likely on a different display",
+        )
+
+    return ScoreViewMigrationPlan(
+        status="needs_origin",
+        note="monitor origin unknown on this OS; run on Windows cabinet or pass --dmd-origin X,Y",
+    )
+
+
+def merge_ini_section(
+    existing_text: str | None,
+    section: str,
+    updates: dict[str, str],
+    *,
+    header_comment: str | None = None,
+) -> str:
+    """Merge ``updates`` into ``[section]`` while preserving existing comments, sections, and casing."""
+
+    if not existing_text or not existing_text.strip():
+        lines: list[str] = []
+        if header_comment:
+            lines.append(f"; {header_comment}")
+        lines.append(f"[{section}]")
+        for key, val in updates.items():
+            lines.append(f"{key} = {val}")
+        return "\n".join(lines) + "\n"
+
+    eol = "\r\n" if "\r\n" in existing_text else "\n"
+    raw_lines = existing_text.splitlines()
+    sec_target = section.casefold()
+    remaining = {k.casefold(): (k, v) for k, v in updates.items()}
+
+    out: list[str] = []
+    in_target = False
+    found_section = False
+    sec_header_re = re.compile(r"^\s*\[([^\]]+)\]\s*$")
+
+    for line in raw_lines:
+        m = sec_header_re.match(line)
+        if m:
+            if in_target and remaining:
+                for orig_k, orig_v in remaining.values():
+                    out.append(f"{orig_k} = {orig_v}")
+                remaining.clear()
+            in_target = m.group(1).strip().casefold() == sec_target
+            if in_target:
+                found_section = True
+            out.append(line)
+            continue
+        if in_target and "=" in line and not line.lstrip().startswith((";", "#")):
+            k_part = line.split("=", 1)[0].strip()
+            k_cf = k_part.casefold()
+            if k_cf in remaining:
+                orig_k, orig_v = remaining.pop(k_cf)
+                out.append(f"{orig_k} = {orig_v}")
+                continue
+        out.append(line)
+
+    if in_target and remaining:
+        for orig_k, orig_v in remaining.values():
+            out.append(f"{orig_k} = {orig_v}")
+        remaining.clear()
+
+    if not found_section:
+        if out and out[-1].strip():
+            out.append("")
+        if header_comment:
+            out.append(f"; {header_comment}")
+        out.append(f"[{section}]")
+        for orig_k, orig_v in updates.items():
+            out.append(f"{orig_k} = {orig_v}")
+
+    return eol.join(out) + eol
 
 
 def load_screenres_summary(tables_dir: Path) -> str | None:
@@ -3267,6 +3753,8 @@ def render_config_ini(
     empty_vpreg: bool = False,
     split_parents: bool = True,
     parked_b2s: str = "auto",
+    migrate_dmd_positions: bool = False,
+    dmd_origin: str = "",
     html_report: bool = True,
 ) -> str:
     """Format a human-readable, commented ``migrate_vpx109.ini`` file."""
@@ -3310,6 +3798,9 @@ def render_config_ini(
             f"empty_vpreg = {'true' if empty_vpreg else 'false'}",
             f"split_parents = {'true' if split_parents else 'false'}",
             f"parked_b2s = {parked_b2s}",
+            f"migrate_dmd_positions = {'true' if migrate_dmd_positions else 'false'}",
+            "# Optional: DMD monitor origin X,Y (e.g. 6400,0) when migrating DmdDevice.ini off-cabinet",
+            f"dmd_origin = {dmd_origin}",
             f"html_report = {'true' if html_report else 'false'}",
             "",
             "[exclude]",
@@ -3365,11 +3856,14 @@ def load_config_ini(path: Path) -> ConfigOverrides:
                 "skip_menu_media",
                 "empty_vpreg",
                 "split_parents",
+                "migrate_dmd_positions",
                 "html_report",
             }:
                 cfg.options[k] = _parse_bool(cleaned, False)
             elif k == "parked_b2s":
                 cfg.options["parked_b2s"] = cleaned
+            elif k == "dmd_origin":
+                cfg.options["dmd_origin"] = cleaned
     if parser.has_section("exclude"):
         for table_name, val in parser.items("exclude"):
             if _parse_bool(val, True):
@@ -3401,7 +3895,13 @@ def apply_config_to_args(
         args.move = True
     elif mode == "hardlink" and "move" not in explicit_dests and "hardlink" not in explicit_dests:
         args.hardlink = True
-    for opt_key in ("recursive", "include_tests", "skip_menu_media", "empty_vpreg"):
+    for opt_key in (
+        "recursive",
+        "include_tests",
+        "skip_menu_media",
+        "empty_vpreg",
+        "migrate_dmd_positions",
+    ):
         if opt_key in cfg.options and opt_key not in explicit_dests:
             setattr(args, opt_key, bool(cfg.options[opt_key]))
     if "split_parents" in cfg.options and "no_split_parents" not in explicit_dests:
@@ -3412,6 +3912,8 @@ def apply_config_to_args(
         args.no_html = not bool(cfg.options["html_report"])
     if "parked_b2s" in cfg.options and "parked_b2s" not in explicit_dests:
         args.parked_b2s = str(cfg.options["parked_b2s"])
+    if "dmd_origin" in cfg.options and "dmd_origin" not in explicit_dests:
+        args.dmd_origin = str(cfg.options["dmd_origin"]) or None
     args._config_overrides = cfg
 
 
@@ -3740,14 +4242,97 @@ def _table_file_transfers(
                 "has custom per-table overrides in B2STableSettings.xml; review 10.9 B2S settings"
             )
 
-    if cabinet.dmddevice_settings:
-        for candidate in (plan.rom, plan.base_rom, plan.pup_pack):
-            if candidate and candidate.casefold() in cabinet.dmddevice_settings:
-                summary = cabinet.dmddevice_settings[candidate.casefold()]
+    if cabinet.dmddevice_overrides or cabinet.dmddevice_settings:
+        matched_key: str | None = None
+        for candidate in (plan.rom, plan.base_rom, plan.pup_pack, plan.stem):
+            if not candidate:
+                continue
+            cand_cf = candidate.casefold()
+            if cand_cf in cabinet.dmddevice_overrides or cand_cf in cabinet.dmddevice_settings:
+                matched_key = cand_cf
+                break
+        if matched_key is not None:
+            ov = cabinet.dmddevice_overrides.get(matched_key)
+            summary = ov.summary if ov is not None else cabinet.dmddevice_settings[matched_key]
+            if cabinet.migrate_dmd_positions and ov is not None:
+                sv = build_scoreview_override(
+                    ov,
+                    global_override=cabinet.dmddevice_global_override,
+                    monitors=cabinet.display_monitors,
+                    dmd_origin=cabinet.dmd_origin,
+                    display_ids_by_origin=cabinet.vpx109_display_ids,
+                )
+                if sv.status in {"migrated", "migrated_diff_display"} and sv.settings:
+                    ini_dest = dest / f"{plan.stem}.ini"
+                    existing_idx = next(
+                        (
+                            idx
+                            for idx, tr in enumerate(plan.transfers)
+                            if tr.kind == "ini" and tr.dest == ini_dest
+                        ),
+                        None,
+                    )
+                    existing_text: str | None = None
+                    src_label = ""
+                    if existing_idx is not None:
+                        existing_tr = plan.transfers[existing_idx]
+                        if existing_tr.source is not None and existing_tr.source.is_file():
+                            try:
+                                existing_text = read_text(existing_tr.source)
+                                src_label = existing_tr.source.name
+                            except OSError:
+                                existing_text = None
+                    merged_ini = merge_ini_section(
+                        existing_text,
+                        "ScoreView",
+                        sv.settings,
+                        header_comment=f"Migrated from VPinMAME/DmdDevice.ini [{ov.section}]",
+                    )
+                    note_text = (
+                        f"merged {src_label} + DmdDevice.ini [ScoreView] ({sv.description})"
+                        if src_label
+                        else f"from DmdDevice.ini [ScoreView] ({sv.description})"
+                    )
+                    new_tr = Transfer(
+                        "CREATE",
+                        None,
+                        ini_dest,
+                        "ini",
+                        note_text,
+                        payload=merged_ini.encode("utf-8"),
+                    )
+                    if existing_idx is not None:
+                        plan.transfers[existing_idx] = new_tr
+                    else:
+                        plan.transfers.append(new_tr)
+                    if sv.status == "migrated":
+                        plan.warnings.append(
+                            f"migrated DmdDevice.ini [{ov.section}] override to {plan.stem}.ini [ScoreView] ({sv.description})"
+                        )
+                    else:
+                        plan.warnings.append(
+                            f"DmdDevice.ini override needs display check: wrote {plan.stem}.ini [ScoreView] ({sv.description}), but {sv.note}"
+                        )
+                elif sv.status == "matches_global":
+                    plan.warnings.append(
+                        f"DmdDevice.ini [{ov.section}] matches global [virtualdmd]; covered by global ScoreView settings"
+                    )
+                elif sv.status == "needs_origin":
+                    plan.warnings.append(
+                        f"DmdDevice.ini has per-ROM override ({summary}); {sv.note}"
+                    )
+                elif sv.status == "diff_display_unknown":
+                    plan.warnings.append(
+                        f"DmdDevice.ini override needs display check ({summary}); {sv.note}"
+                    )
+                else:
+                    plan.warnings.append(
+                        f"DmdDevice.ini has per-ROM override ({summary}); review 10.9 ScoreView settings"
+                    )
+            else:
                 plan.warnings.append(
                     f"DmdDevice.ini has per-ROM override ({summary}); review 10.9 ScoreView settings"
                 )
-                break
 
     if cabinet.vpm_rom_registry:
         for candidate in (plan.rom, plan.base_rom):
@@ -4696,7 +5281,13 @@ class Cabinet:
     zip_member_counts: dict[str, int] = field(default_factory=dict)
     b2s_settings: set[str] = field(default_factory=set)
     dmddevice_settings: dict[str, str] = field(default_factory=dict)
+    dmddevice_overrides: dict[str, DmdDeviceOverride] = field(default_factory=dict)
+    dmddevice_global_override: DmdDeviceOverride | None = None
     dmddevice_global: str | None = None
+    migrate_dmd_positions: bool = False
+    dmd_origin: tuple[int, int] | None = None
+    display_monitors: list[DisplayMonitor] = field(default_factory=list)
+    vpx109_display_ids: dict[tuple[int, int], str] = field(default_factory=dict)
     screenres_summary: str | None = None
     dof_check: DofCheckResult | None = None
     vpm_rom_registry: dict[str, str] = field(default_factory=dict)
@@ -4720,6 +5311,38 @@ class Cabinet:
             raise SystemExit(f"Popper media folder not found: {layout.media_root}")
         skip_menu = bool(getattr(args, "skip_menu_media", False))
         copy_media = True if media_only else (not bool(getattr(args, "no_media", False)))
+        migrate_dmd = bool(getattr(args, "migrate_dmd_positions", False))
+        raw_dmd_origin = getattr(args, "dmd_origin", None)
+        explicit_dmd_origin: tuple[int, int] | None = None
+        if raw_dmd_origin:
+            try:
+                explicit_dmd_origin = parse_dmd_origin(str(raw_dmd_origin))
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from exc
+        dmd_global_ov: DmdDeviceOverride | None = None
+        dmd_overrides: dict[str, DmdDeviceOverride] = {}
+        if not media_only:
+            dmd_global_ov, dmd_overrides = load_dmddevice_overrides(layout.vpinmame)
+        dmd_global_str: str | None = None
+        if dmd_global_ov is not None:
+            g_parts: list[str] = []
+            if dmd_global_ov.left is not None or dmd_global_ov.top is not None:
+                lx = str(dmd_global_ov.left) if dmd_global_ov.left is not None else "?"
+                ty = str(dmd_global_ov.top) if dmd_global_ov.top is not None else "?"
+                g_parts.append(f"X={lx}, Y={ty}")
+            if dmd_global_ov.width is not None or dmd_global_ov.height is not None:
+                gw = str(dmd_global_ov.width) if dmd_global_ov.width is not None else "?"
+                gh = str(dmd_global_ov.height) if dmd_global_ov.height is not None else "?"
+                g_parts.append(f"Size={gw}x{gh}")
+            dmd_global_str = ", ".join(g_parts) if g_parts else None
+        win_monitors: list[DisplayMonitor] = []
+        sv_origin: tuple[int, int] | None = explicit_dmd_origin
+        vpx_display_ids: dict[tuple[int, int], str] = {}
+        if migrate_dmd and not media_only:
+            win_monitors = detect_windows_monitors()
+            ini_sv_origin, vpx_display_ids = load_vpx109_display_origins(layout.dest)
+            if sv_origin is None:
+                sv_origin = ini_sv_origin
         cabinet = cls(
             vpx_root=layout.vpx_root,
             vpinmame=layout.vpinmame,
@@ -4754,8 +5377,14 @@ class Cabinet:
             clone_parents={} if media_only else load_pinmame_clones(layout.vpinmame),
             gamelist_families={} if media_only else load_gamelist_families(layout.vpinmame),
             b2s_settings=set() if media_only else load_b2s_settings(layout.tables),
-            dmddevice_settings={} if media_only else load_dmddevice_settings(layout.vpinmame),
-            dmddevice_global=None if media_only else load_dmddevice_global_geometry(layout.vpinmame),
+            dmddevice_settings={k: v.summary for k, v in dmd_overrides.items()},
+            dmddevice_overrides=dmd_overrides,
+            dmddevice_global_override=dmd_global_ov,
+            dmddevice_global=dmd_global_str,
+            migrate_dmd_positions=migrate_dmd,
+            dmd_origin=sv_origin,
+            display_monitors=win_monitors,
+            vpx109_display_ids=vpx_display_ids,
             screenres_summary=None if media_only else load_screenres_summary(layout.tables),
             dof_check=(
                 None
@@ -4954,6 +5583,9 @@ def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
             data = transfer.payload if transfer.payload is not None else empty_compound_file()
             _atomic_write_bytes(transfer.dest, data)
             return "created"
+        if transfer.kind == "ini" and transfer.payload is not None:
+            _atomic_write_bytes(transfer.dest, transfer.payload)
+            return "created"
         return "skipped"
     assert transfer.source is not None
     source = transfer.source
@@ -5071,6 +5703,8 @@ def _transfer_create_size(transfer: Transfer) -> int:
         return len(transfer.note.encode("utf-8"))
     if transfer.kind == "alias":
         return len(transfer.note.encode("ascii", errors="replace"))
+    if transfer.kind == "ini" and transfer.payload is not None:
+        return len(transfer.payload)
     return 0
 
 
@@ -5202,7 +5836,8 @@ def compute_size_estimates(
 ACTION_WARNING_MARKERS = (
     "VPinSPA",
     ".pac",
-    "DmdDevice.ini",
+    "DmdDevice.ini has",
+    "DmdDevice.ini override needs",
     "B2STableSettings.xml",
     "Popper AltRunMode",
     "Popper custom launch",
@@ -5370,7 +6005,8 @@ def write_html_report(
     esc = html.escape
     total_tables = len(plans)
     CONFIG_OVERRIDE_MARKERS = (
-        "DmdDevice.ini",
+        "DmdDevice.ini has",
+        "DmdDevice.ini override needs",
         "B2STableSettings.xml",
         "Popper AltRunMode",
         "Popper custom launch",
@@ -6184,6 +6820,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--empty-vpreg", action="store_true", help="Write an empty user/VPReg.stg in every table instead of splitting/copying the shared registry")
     parser.add_argument("--no-split-parents", action="store_true", help="Do not copy split-set parent ROM zips")
     parser.add_argument("--parked-b2s", default="auto", help="Restore parked backglasses as .directb2s: 'auto' (XML-sniff any parked file, default), 'none', or comma-separated suffixes like '.BG,.directb2s.bak'")
+    parser.add_argument("--migrate-dmd-positions", action="store_true", help="Convert VPinMAME/DmdDevice.ini per-ROM overrides (disabled DMDs and custom positions/sizes) into per-table [ScoreView] sections in <TableName>.ini")
+    parser.add_argument("--dmd-origin", default=None, help="Optional DMD monitor origin X,Y (e.g. 6400,0) for --migrate-dmd-positions when running off-cabinet (auto-detected on Windows or from VPX 10.9 VPinballX.ini)")
     parser.add_argument("--self-test", action="store_true", help="Run parser checks and exit")
     return parser
 
@@ -6235,6 +6873,8 @@ def run_init(args: argparse.Namespace, explicit_dests: set[str] | None = None) -
         empty_vpreg=bool(args.empty_vpreg),
         split_parents=not args.no_split_parents,
         parked_b2s=args.parked_b2s,
+        migrate_dmd_positions=bool(args.migrate_dmd_positions),
+        dmd_origin=str(args.dmd_origin or ""),
         html_report=not args.no_html,
     )
     _atomic_write_bytes(out_path, content.encode("utf-8"))
@@ -6282,6 +6922,8 @@ def run_interactive(args: argparse.Namespace) -> int:
         dest_tables = cfg.paths.get("dest_tables", args.dest_tables)
         mode = str(cfg.options.get("mode", "copy"))
         copy_media = bool(cfg.options.get("copy_media", True))
+        migrate_dmd = bool(cfg.options.get("migrate_dmd_positions", False))
+        dmd_origin_str = str(cfg.options.get("dmd_origin", "") or "")
     else:
         scan_root_str = args.scan_root or _prompt(
             "Scan a specific backup/drive root? (leave blank to auto-detect this PC)", ""
@@ -6296,6 +6938,8 @@ def run_interactive(args: argparse.Namespace) -> int:
         )
         mode = "hardlink" if args.hardlink else ("move" if args.move else "copy")
         copy_media = not bool(args.no_media)
+        migrate_dmd = bool(args.migrate_dmd_positions)
+        dmd_origin_str = str(args.dmd_origin or "")
 
     while True:
         print_discovery_summary(discovered)
@@ -6344,10 +6988,27 @@ def run_interactive(args: argparse.Namespace) -> int:
     ).casefold()
     copy_media = media_ans in {"y", "yes"}
 
+    dmd_default = "y" if migrate_dmd else "n"
+    dmd_ans = _prompt(
+        "Migrate VPinMAME/DmdDevice.ini per-ROM overrides into per-table [ScoreView] .ini files? (y/n)",
+        dmd_default,
+    ).casefold()
+    migrate_dmd = dmd_ans in {"y", "yes"}
+    if migrate_dmd and sys.platform != "win32":
+        dmd_origin_str = _prompt(
+            "Optional DMD monitor origin X,Y (e.g. 6400,0; leave blank to only convert disabled/size-only entries)",
+            dmd_origin_str,
+        )
+
     save_ans = _prompt(f"Save settings to {config_path}? (y/n)", "y").casefold()
     if save_ans in {"y", "yes"}:
         content = render_config_ini(
-            discovered, dest_tables=dest_tables, mode=mode, copy_media=copy_media
+            discovered,
+            dest_tables=dest_tables,
+            mode=mode,
+            copy_media=copy_media,
+            migrate_dmd_positions=migrate_dmd,
+            dmd_origin=dmd_origin_str,
         )
         _atomic_write_bytes(config_path, content.encode("utf-8"))
         print(f"Saved {config_path}")
@@ -6360,6 +7021,8 @@ def run_interactive(args: argparse.Namespace) -> int:
     args.move = mode == "move"
     args.hardlink = mode == "hardlink"
     args.no_media = not copy_media
+    args.migrate_dmd_positions = migrate_dmd
+    args.dmd_origin = dmd_origin_str or None
     args._layout = None
 
     print("\nWhat would you like to do now?")
@@ -7459,6 +8122,124 @@ def run_self_test() -> int:
         dof_clean = inspect_dof_config(games.parent, scan_root=cabinet_path)
         assert dof_clean is not None and dof_clean.has_directoutputconfig and not dof_clean.issues
         assert "looks ready" in format_dof_checklist_html(dof_clean)
+
+        # DmdDevice.ini -> VPX 10.9 [ScoreView] migration tests
+        assert parse_dmd_origin("6400, 0") == (6400, 0)
+        assert parse_dmd_origin("3840x1080") == (3840, 1080)
+        sv_dmd_ini = rom_dir.parent / "DmdDevice.ini"
+        sv_dmd_ini.write_text(
+            "[virtualdmd]\n"
+            "enabled = true\n"
+            "left = 6472\n"
+            "top = 588\n"
+            "width = 1776\n"
+            "height = 444\n\n"
+            "[taxi_l4]\n"
+            "virtualdmd enabled = false\n\n"
+            "[Hook_500]\n"
+            "virtualdmd width = 1776\n"
+            "virtualdmd height = 222\n\n"
+            "[bbb109]\n"
+            "virtualdmd left = 6491\n"
+            "virtualdmd top = 613\n"
+            "virtualdmd width = 1735\n"
+            "virtualdmd height = 433.75\n\n"
+            "[diner_l4]\n"
+            "virtualdmd enabled = true\n"
+            "virtualdmd left = 4745\n"
+            "virtualdmd top = 1240\n"
+            "virtualdmd width = 764\n"
+            "virtualdmd height = 191\n\n"
+            "[same_global]\n"
+            "virtualdmd left = 6472\n"
+            "virtualdmd top = 588\n"
+            "virtualdmd width = 1776\n"
+            "virtualdmd height = 444\n",
+            encoding="utf-8",
+        )
+        g_ov, ovs = load_dmddevice_overrides(rom_dir.parent)
+        assert g_ov is not None and g_ov.left == 6472 and g_ov.height == 444
+        assert ovs["bbb109"].height == 434
+        # Disabled -> ScoreViewOutput = 0 (works with zero monitor info)
+        sv_off = build_scoreview_override(ovs["taxi_l4"], global_override=g_ov)
+        assert sv_off.status == "migrated" and sv_off.settings == {"ScoreViewOutput": "0"}
+        # Size-only -> inherits global position, works without origin
+        sv_hook = build_scoreview_override(ovs["hook_500"], global_override=g_ov)
+        assert sv_hook.status == "migrated" and sv_hook.settings["ScoreViewHeight"] == "222"
+        assert "ScoreViewWndX" not in sv_hook.settings
+        # Matches global -> skip redundant .ini
+        sv_same = build_scoreview_override(ovs["same_global"], global_override=g_ov)
+        assert sv_same.status == "matches_global"
+        # Position with Windows monitor rects (playfield + backglass + DMD)
+        fake_mons = [
+            DisplayMonitor("DISPLAY1", 0, 0, 3840, 2160, True),
+            DisplayMonitor("DISPLAY2", 3840, 0, 2560, 1440, False),
+            DisplayMonitor("DISPLAY3", 6400, 0, 1920, 1080, False),
+        ]
+        sv_bbb = build_scoreview_override(ovs["bbb109"], global_override=g_ov, monitors=fake_mons)
+        assert sv_bbb.status == "migrated"
+        assert sv_bbb.settings["ScoreViewWndX"] == "91" and sv_bbb.settings["ScoreViewWndY"] == "613"
+        assert sv_bbb.settings["ScoreViewWidth"] == "1735" and sv_bbb.settings["ScoreViewHeight"] == "434"
+        # Different monitor without VPinballX.ini display ID -> migrated_diff_display
+        sv_diner = build_scoreview_override(ovs["diner_l4"], global_override=g_ov, monitors=fake_mons)
+        assert sv_diner.status == "migrated_diff_display"
+        assert sv_diner.settings["ScoreViewWndX"] == "905" and sv_diner.settings["ScoreViewWndY"] == "1240"
+        # Different monitor WITH VPinballX.ini display ID -> sets ScoreViewDisplay cleanly
+        sv_diner2 = build_scoreview_override(
+            ovs["diner_l4"],
+            global_override=g_ov,
+            monitors=fake_mons,
+            display_ids_by_origin={(3840, 0): "Backglass Mon [3840, 0]"},
+        )
+        assert sv_diner2.status == "migrated"
+        assert sv_diner2.settings["ScoreViewDisplay"] == "Backglass Mon [3840, 0]"
+        # Offline --dmd-origin works for DMD monitor and refuses negative coords for other monitor
+        sv_bbb_off = build_scoreview_override(ovs["bbb109"], global_override=g_ov, dmd_origin=(6400, 0))
+        assert sv_bbb_off.status == "migrated" and sv_bbb_off.settings["ScoreViewWndX"] == "91"
+        sv_diner_off = build_scoreview_override(ovs["diner_l4"], global_override=g_ov, dmd_origin=(6400, 0))
+        assert sv_diner_off.status == "diff_display_unknown"
+        # INI merge preserves existing sections, comments, and casing
+        merged = merge_ini_section(
+            "; keep comment\n[Player]\nDayNight = 50\n[ScoreView]\nScoreViewAlpha = 255\nScoreViewOutput = 1\n",
+            "ScoreView",
+            {"ScoreViewOutput": "0", "ScoreViewFullScreen": "0"},
+        )
+        assert "; keep comment" in merged and "DayNight = 50" in merged and "ScoreViewAlpha = 255" in merged
+        assert "ScoreViewOutput = 0" in merged and "ScoreViewFullScreen = 0" in merged
+        assert merged.count("ScoreViewOutput") == 1
+        # End-to-end plan + execute merging legacy table .ini + creating new .ini
+        legacy_ini = games / "Attack.ini"
+        legacy_ini.write_text("[TableOption]\nLUT = 3\n", encoding="utf-8")
+        sv_dest = cabinet_path / "sv_out" / "Tables"
+        sv_cab = make_cabinet(
+            tables=games,
+            dest=sv_dest,
+            dmddevice_settings={k: v.summary for k, v in ovs.items()},
+            dmddevice_overrides=ovs,
+            dmddevice_global_override=g_ov,
+            migrate_dmd_positions=True,
+            dmd_origin=(6400, 0),
+        )
+        taxi_vpx = games / "Taxi.vpx"
+        taxi_vpx.write_bytes(b"fake")
+        sv_cab.rom_overrides["attack"] = "bbb109"
+        sv_cab.rom_overrides["taxi"] = "taxi_l4"
+        attack_vpx = games / "Attack.vpx"
+        attack_vpx.write_bytes(b"fake")
+        p_atk = analyze_table(attack_vpx, sv_cab, {})
+        p_taxi = analyze_table(taxi_vpx, sv_cab, {})
+        atk_ini_tr = next(tr for tr in p_atk.transfers if tr.kind == "ini")
+        taxi_ini_tr = next(tr for tr in p_taxi.transfers if tr.kind == "ini")
+        assert atk_ini_tr.action == "CREATE" and atk_ini_tr.payload is not None
+        assert execute_transfer(atk_ini_tr, dry_run=False) == "created"
+        assert execute_transfer(taxi_ini_tr, dry_run=False) == "created"
+        atk_written = (sv_dest / "Attack" / "Attack.ini").read_text(encoding="utf-8")
+        assert "LUT = 3" in atk_written and "ScoreViewWndX = 91" in atk_written and "ScoreViewHeight = 434" in atk_written
+        assert "[ScoreView]" not in legacy_ini.read_text(encoding="utf-8")  # legacy untouched!
+        taxi_written = (sv_dest / "Taxi" / "Taxi.ini").read_text(encoding="utf-8")
+        assert "ScoreViewOutput = 0" in taxi_written
+        assert classify_warning("migrated DmdDevice.ini [bbb109] override to Attack.ini [ScoreView] (X=91)") == "info"
+        assert classify_warning("DmdDevice.ini override needs display check: wrote Diner.ini") == "action"
     print("self-test passed")
     return 0
 
