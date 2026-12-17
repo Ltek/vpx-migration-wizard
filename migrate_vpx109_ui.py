@@ -1248,12 +1248,15 @@ class MigratorAppState:
             )
             explicit = Path(ini_path_str.strip()) if ini_path_str.strip() else None
             ini_path = core.find_vpx109_ini(explicit, dest_tables)
+            vpx_root = Path(self.paths["source_vpx"]) if self.paths.get("source_vpx") else None
+            is_backup = core._is_backup_source(vpx_root, self.scan_root) if explicit is None else False
             check = core.inspect_vpx109_ini(
                 ini_path,
                 dest_tables=dest_tables,
                 dof_check=self.last_dof_check,
                 default_dmd_monitor=self.last_dmd_monitor,
                 display_ids_by_origin=self.last_vpx109_display_ids,
+                off_cabinet=is_backup,
             )
             self.last_vpx109_ini_check = check
             return {"vpx109_ini_check": core.vpx109_ini_check_to_dict(check)}
@@ -1772,6 +1775,10 @@ def render_spa_html(
       </div>
       <button id="btn-unlock-paths" type="button" class="btn-sm" style="display:none;">Edit Paths / Rescan</button>
     </div>
+  </div>
+
+  <div class="muted" style="font-size:12px; margin-bottom:10px;">
+    <strong>Tip:</strong> Install and launch <strong>VPX 10.9</strong> once on your cabinet before scanning so it creates <code>%APPDATA%\VPinballX\10.9\VPinballX.ini</code> with your cabinet displays &mdash; the migrator can then automatically review &amp; fix your rendering priorities, Windowed ScoreView, and DOF settings.
   </div>
 
   <div class="lockable">
@@ -2365,16 +2372,21 @@ def render_spa_html(
     const listEl = document.getElementById('vpx109-ini-fixes');
     const btnApply = document.getElementById('btn-apply-vpx109-ini');
     if (!box) return;
-    if (!chk || (!chk.exists && !chk.ini_path)) {{
+    if (!chk) {{
       box.style.display = 'none';
       return;
     }}
     box.style.display = 'block';
     pathEl.value = chk.ini_path || '';
     if (!chk.exists) {{
-      badge.className = 'badge b-empty';
-      badge.textContent = 'Not found';
-      statusEl.textContent = 'VPinballX.ini not found at that path. Enter a custom -PrefPath VPinballX.ini path and click Re-check.';
+      badge.className = 'badge b-shared';
+      badge.textContent = chk.off_cabinet ? 'Not verified (backup / off-cabinet)' : 'Not found';
+      box.open = true;
+      if (chk.off_cabinet) {{
+        statusEl.innerHTML = '<strong>Warning:</strong> Scanning a backup drive or running off-cabinet &mdash; cannot verify your cabinet&#39;s <code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code>. Install and launch VPX 10.9 once on your cabinet and run the migrator there (or enter a copied <code>VPinballX.ini</code> path above and click <strong>Re-check</strong>).';
+      }} else {{
+        statusEl.innerHTML = '<strong>Recommended:</strong> <code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code> was not found. Install and launch VPX 10.9 once before migrating so it creates <code>VPinballX.ini</code> with your cabinet monitors, then click <strong>Re-check</strong> (or enter a custom <code>-PrefPath</code> path above).';
+      }}
       listEl.innerHTML = '';
       btnApply.disabled = true;
       return;
@@ -2396,7 +2408,10 @@ def render_spa_html(
       badge.className = 'badge b-split';
       badge.textContent = 'Recommended settings OK';
     }}
-    statusEl.innerHTML = 'Applying fixes always saves a timestamped backup (<code>VPinballX.ini.bak-YYYYMMDD-HHMMSS</code>) next to the file first and leaves all other settings untouched.';
+    const backupWarn = chk.off_cabinet
+      ? ' <span style="color:var(--warn);"><strong>Note:</strong> Scanning a backup drive &mdash; confirm this <code>VPinballX.ini</code> belongs to your cabinet before applying fixes.</span>'
+      : '';
+    statusEl.innerHTML = 'Applying fixes always saves a timestamped backup (<code>VPinballX.ini.bak-YYYYMMDD-HHMMSS</code>) next to the file first and leaves all other settings untouched.' + backupWarn;
     const fixes = chk.fixes || [];
     listEl.innerHTML = fixes.map(fx => {{
       const isOk = !fx.needs_fix;

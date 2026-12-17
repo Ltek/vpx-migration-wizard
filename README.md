@@ -8,6 +8,8 @@ Safely migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet i
 
 ## ⚡ Quick Start
 
+> **Before you start (recommended):** Install **VPX 10.9** (`VPinballX_BGFX64.exe`) and launch it **once** on your cabinet before running the migrator. That creates `%APPDATA%\VPinballX\10.9\VPinballX.ini` with your cabinet's display IDs so the migrator can automatically check and fix your ScoreView/Backglass/Topper rendering priorities, Windowed ScoreView, DOF path, and display mappings.
+
 ### Windows (Recommended — No Python Required)
 1. Download a Windows portable ZIP from the [Releases page](https://github.com/sharkusk/vpx109-migrator/releases) (bundles the official signed Python.org embeddable runtime):
    - **`vpx109-migrator-*-win64-portable.zip`** (~11 MB — slim; auto-uses `PinUPSystem\Recordings\ffmpeg.exe` if present).
@@ -34,11 +36,11 @@ python3 migrate_vpx109.py
 ## ✨ New & Improved
 
 - **Windows Portable ZIPs:** Ready-to-run builds (slim `11 MB` or bundled with `ffmpeg.exe`) — no Python install needed.
-- **`VPinballX.ini` Health Check & Fixer:** Checks `%APPDATA%\VPinballX\10.9\VPinballX.ini` (ScoreView priorities, Windowed mode, DOFPath, Frontend folder) and applies selected fixes with a timestamped backup.
-- **`DmdDevice.ini`, `B2STableSettings.xml` & PinMAME Overrides:** Auto-migrates `[ScoreView]`, `[Plugin.B2S]`, and `[Plugin.PinMAME] Cheat=1` into per-table `.ini` files (preserving existing 10.9 tweaks).
+- **`VPinballX.ini` Health Check & Fixer:** Checks `%APPDATA%\VPinballX\10.9\VPinballX.ini` (`[ScoreView]`, `[Backglass]`, and `[Topper]` rendering priorities, Windowed ScoreView, `DOFPath`, Frontend folder) and applies selected fixes with a timestamped backup — or warns if run off-cabinet / before 10.9 has been launched.
+- **`DmdDevice.ini`, `B2STableSettings.xml` & PinMAME Overrides:** Auto-migrates `[ScoreView]`, `[Plugin.B2S]`, and `[Plugin.PinMAME] Cheat=1` into per-table `.ini` files (preserving existing 10.9 tweaks), and auto-fixes off-DMD-screen `DmdDevice.ini` overrides on 3-screen B2S tables (like *Diner*).
 - **Frontend `(ScoreView)` Videos & Dual-Mode `.nix` Layouts:** Maps Popper's full-screen `FullDMD`/`Menu` videos to `(ScoreView)` for VPX 10.9's Mini Frontend while keeping `.nix` in-game static frames separate as `(Nixie)`.
-- **3-Screen B2S & DOF Pre-Flight Checks:** Sets `Priority.B2S = 40` only on self-contained 3-screen B2S tables (leaving frame-only DMDs on `Nixie`), and checks DirectOutput before you launch.
-- **Smarter Incremental Re-Scans:** Highlights `NEW` files at the top and excludes existing 10.9 files from `Est. New Space`.
+- **3-Screen B2S, Empty PuP Cleanup & Serum `.cROMc` Checks:** Sets `Priority.B2S = 40` only on self-contained 3-screen B2S tables, skips and cleans up empty / `PUPHideNext.txt`-only `PUPVideos` folders, warns on legacy Serum `.cRZ`/`.cROM` packs (10.9 requires `.cROMc`), and checks DirectOutput before you launch.
+- **Smarter Incremental Re-Scans:** Highlights `NEW` / `CLEANUP` items at the top, labels untouched tables `Already Migrated`, and excludes existing 10.9 files from `Est. New Space`.
 
 ---
 

@@ -3947,6 +3947,7 @@ class Vpx109IniCheckResult:
     exists: bool
     fixes: list[Vpx109IniFix] = field(default_factory=list)
     error: str = ""
+    off_cabinet: bool = False
 
     @property
     def pending_tier1_count(self) -> int:
@@ -3955,6 +3956,29 @@ class Vpx109IniCheckResult:
     @property
     def pending_total_count(self) -> int:
         return sum(1 for fx in self.fixes if fx.needs_fix)
+
+
+def _is_backup_source(vpx_root: Path | None = None, scan_root: Path | None = None) -> bool:
+    """Return True when scanning off-cabinet (non-Windows, explicit scan_root, or removable/backup drive)."""
+
+    if sys.platform != "win32":
+        return True
+    if scan_root is not None:
+        return True
+    if vpx_root is not None:
+        if any("backup" in part.casefold() for part in vpx_root.parts):
+            return True
+        drive = vpx_root.drive
+        if drive:
+            try:
+                import ctypes
+
+                drive_type = ctypes.windll.kernel32.GetDriveTypeW(f"{drive}\\")  # type: ignore[attr-defined]
+                if drive_type == 2:  # DRIVE_REMOVABLE
+                    return True
+            except Exception:
+                pass
+    return False
 
 
 def find_vpx109_ini(
@@ -4007,17 +4031,20 @@ def inspect_vpx109_ini(
     dof_check: DofCheckResult | None = None,
     default_dmd_monitor: DisplayMonitor | None = None,
     display_ids_by_origin: dict[tuple[int, int], str] | None = None,
+    off_cabinet: bool = False,
 ) -> Vpx109IniCheckResult:
     """Inspect VPX 10.9's global ``VPinballX.ini`` for common cabinet misconfigurations."""
 
     if ini_path is None:
-        return Vpx109IniCheckResult(ini_path=None, exists=False)
+        return Vpx109IniCheckResult(ini_path=None, exists=False, off_cabinet=off_cabinet)
     if not ini_path.is_file():
-        return Vpx109IniCheckResult(ini_path=ini_path, exists=False)
+        return Vpx109IniCheckResult(ini_path=ini_path, exists=False, off_cabinet=off_cabinet)
     try:
         ini = read_ini_values(ini_path)
     except OSError as exc:
-        return Vpx109IniCheckResult(ini_path=ini_path, exists=True, error=str(exc))
+        return Vpx109IniCheckResult(
+            ini_path=ini_path, exists=True, error=str(exc), off_cabinet=off_cabinet
+        )
 
     def _get(sec: str, key: str) -> str:
         return ini.get(sec.casefold(), {}).get(key.casefold(), "")
@@ -4200,7 +4227,9 @@ def inspect_vpx109_ini(
         )
     )
 
-    return Vpx109IniCheckResult(ini_path=ini_path, exists=True, fixes=fixes)
+    return Vpx109IniCheckResult(
+        ini_path=ini_path, exists=True, fixes=fixes, off_cabinet=off_cabinet
+    )
 
 
 def apply_vpx109_ini_fixes(
@@ -4245,6 +4274,7 @@ def vpx109_ini_check_to_dict(check: Vpx109IniCheckResult | None) -> dict[str, An
         "ini_path": str(check.ini_path) if check.ini_path is not None else "",
         "exists": check.exists,
         "error": check.error,
+        "off_cabinet": bool(check.off_cabinet),
         "pending_tier1": check.pending_tier1_count,
         "pending_total": check.pending_total_count,
         "fixes": [
@@ -4266,16 +4296,41 @@ def vpx109_ini_check_to_dict(check: Vpx109IniCheckResult | None) -> dict[str, An
 def format_vpx109_ini_checklist_html(check: Vpx109IniCheckResult | None) -> str | None:
     """Format a read-only ``VPinballX.ini`` health summary item for the HTML report."""
 
-    if check is None or not check.exists or check.ini_path is None:
+    if check is None:
         return None
     esc = html.escape
+    if not check.exists or check.ini_path is None:
+        if check.off_cabinet:
+            return (
+                "<strong>VPX 10.9 <code>VPinballX.ini</code> health check</strong> "
+                "<span class='badge b-shared'>Not verified (backup / off-cabinet)</span> &mdash; "
+                "cannot inspect your cabinet's <code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code> "
+                "from a backup drive or non-Windows machine. <strong>Recommended:</strong> install and "
+                "launch VPX 10.9 once on your cabinet, then run the migrator there (or pass "
+                "<code>--vpx109-ini</code> pointing to a copy of your cabinet's <code>VPinballX.ini</code>) "
+                "so ScoreView/Backglass/Topper priorities, Windowed ScoreView, DOFPath, and display IDs can be verified."
+            )
+        return (
+            "<strong>VPX 10.9 <code>VPinballX.ini</code> health check</strong> "
+            "<span class='badge b-shared'>Not found</span> &mdash; "
+            "<code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code> does not exist yet. "
+            "<strong>Recommended:</strong> install and launch VPX 10.9 once before migrating so it "
+            "creates <code>VPinballX.ini</code> with your cabinet displays, then re-run (or click "
+            "<strong>Re-check</strong> in the Web UI) to review and auto-fix rendering priorities, "
+            "Windowed ScoreView, DOFPath, and Frontend folder."
+        )
     pending = [fx for fx in check.fixes if fx.tier == 1 and fx.needs_fix]
+    backup_note = (
+        " <em>(Scanning a backup source &mdash; confirm this INI belongs to your cabinet.)</em>"
+        if check.off_cabinet
+        else ""
+    )
     if not pending:
         return (
             f"<strong>VPX 10.9 <code>VPinballX.ini</code> health check</strong> "
             f"<span class='badge b-split'>OK</span> &mdash; "
             f"<code>{esc(str(check.ini_path))}</code> already has the recommended "
-            f"ScoreView priorities, Windowed mode, DOF path, and Frontend folder."
+            f"ScoreView/Backglass/Topper priorities, Windowed mode, DOF path, and Frontend folder.{backup_note}"
         )
     items_html: list[str] = []
     for fx in pending:
@@ -4288,7 +4343,7 @@ def format_vpx109_ini_checklist_html(check: Vpx109IniCheckResult | None) -> str 
     return (
         f"<strong>VPX 10.9 <code>VPinballX.ini</code> health check</strong> "
         f"<span class='badge b-shared'>{len(pending)} recommended fix(es)</span> &mdash; "
-        f"inspected <code>{esc(str(check.ini_path))}</code> (re-run with <code>--fix-vpx109-ini</code> "
+        f"inspected <code>{esc(str(check.ini_path))}</code>{backup_note} (re-run with <code>--fix-vpx109-ini</code> "
         f"or click <strong>Apply Selected Fixes</strong> in the Web UI to update with an automatic backup):"
         f"<ul style='margin:6px 0 4px 18px;padding:0'>{''.join(items_html)}</ul>"
     )
@@ -4297,13 +4352,27 @@ def format_vpx109_ini_checklist_html(check: Vpx109IniCheckResult | None) -> str 
 def format_vpx109_ini_checklist_cli(check: Vpx109IniCheckResult | None) -> str | None:
     """Format a read-only ``VPinballX.ini`` health summary block for CLI output."""
 
-    if check is None or not check.exists or check.ini_path is None:
+    if check is None:
         return None
+    if not check.exists or check.ini_path is None:
+        if check.off_cabinet:
+            return (
+                "VPX 10.9 VPinballX.ini health check [WARNING: NOT VERIFIED - BACKUP / OFF-CABINET]:\n"
+                "     Running against a backup drive or non-Windows system; %APPDATA%\\VPinballX\\10.9\\VPinballX.ini\n"
+                "     could not be inspected. Install and launch VPX 10.9 once on your cabinet, then run on the\n"
+                "     cabinet (or pass --vpx109-ini PATH) to verify rendering priorities, DOFPath, and display IDs."
+            )
+        return (
+            "VPX 10.9 VPinballX.ini health check [WARNING: NOT FOUND]:\n"
+            "     %APPDATA%\\VPinballX\\10.9\\VPinballX.ini does not exist yet. Recommended: install and launch\n"
+            "     VPX 10.9 once before migrating so it creates VPinballX.ini with your monitors, then re-run\n"
+            "     to verify ScoreView/Backglass/Topper priorities, Windowed ScoreView, and DOFPath."
+        )
     pending = [fx for fx in check.fixes if fx.tier == 1 and fx.needs_fix]
     if not pending:
         return (
             f"VPX 10.9 VPinballX.ini health check ({check.ini_path}): "
-            "all recommended ScoreView / DOF / Frontend settings look good."
+            "all recommended ScoreView / Backglass / Topper / DOF / Frontend settings look good."
         )
     lines = [
         f"VPX 10.9 VPinballX.ini health check ({check.ini_path}) [RECOMMENDED FIXES: {len(pending)}]:"
@@ -6966,6 +7035,8 @@ class Cabinet:
                 scan_root=Path(args.scan_root) if getattr(args, "scan_root", None) else None,
             )
         )
+        scan_root_path = Path(args.scan_root) if getattr(args, "scan_root", None) else None
+        is_backup = _is_backup_source(layout.vpx_root, scan_root_path)
         vpx109_ini_res = (
             None
             if media_only
@@ -6975,6 +7046,7 @@ class Cabinet:
                 dof_check=dof_check_res,
                 default_dmd_monitor=default_dmd_mon,
                 display_ids_by_origin=vpx_display_ids,
+                off_cabinet=is_backup,
             )
         )
         cabinet = cls(
@@ -10359,6 +10431,16 @@ def run_self_test() -> int:
             dof_check=fake_dof,
         )
         assert ini_chk_after.pending_tier1_count == 0, ini_chk_after.fixes
+        # Off-cabinet / missing VPinballX.ini warning formatting
+        backup_ini_chk = inspect_vpx109_ini(None, off_cabinet=True)
+        assert not backup_ini_chk.exists and backup_ini_chk.off_cabinet
+        backup_html = format_vpx109_ini_checklist_html(backup_ini_chk)
+        backup_cli = format_vpx109_ini_checklist_cli(backup_ini_chk)
+        assert backup_html and "Not verified" in backup_html and "backup" in backup_html.lower()
+        assert backup_cli and "NOT VERIFIED" in backup_cli
+        fresh_cab_chk = inspect_vpx109_ini(None, off_cabinet=False)
+        fresh_html = format_vpx109_ini_checklist_html(fresh_cab_chk)
+        assert fresh_html and "launch VPX 10.9 once" in fresh_html
 
         # Serum legacy .cRZ/.cROM vs .cROMc warning test
         ac_root = cabinet_path / "altcolor_test"
