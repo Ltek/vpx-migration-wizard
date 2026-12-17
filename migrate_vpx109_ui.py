@@ -317,6 +317,7 @@ def _default_options() -> dict[str, Any]:
         "split_parents": True,
         "parked_b2s": "auto",
         "migrate_dmd_positions": False,
+        "force_dmd_ini": False,
         "dmd_origin": "",
         "html_report": True,
     }
@@ -410,7 +411,7 @@ def _serialize_plan(
         "copied": sum(1 for t in plan.transfers if t.status == "copied"),
         "moved": sum(1 for t in plan.transfers if t.status == "moved"),
         "hardlinked": sum(1 for t in plan.transfers if t.status == "hardlinked"),
-        "created": sum(1 for t in plan.transfers if t.status == "created"),
+        "created": sum(1 for t in plan.transfers if t.status in {"created", "updated"}),
         "skipped": sum(1 for t in plan.transfers if t.status.startswith("skipped")),
         "failed": sum(1 for t in plan.transfers if t.status == "error"),
     }
@@ -703,6 +704,7 @@ class MigratorAppState:
         args.no_split_parents = not bool(options.get("split_parents", True))
         args.parked_b2s = str(options.get("parked_b2s", "auto")).strip() or "auto"
         args.migrate_dmd_positions = bool(options.get("migrate_dmd_positions", False))
+        args.force_dmd_ini = bool(options.get("force_dmd_ini", False)) and args.migrate_dmd_positions
         args.dmd_origin = str(options.get("dmd_origin", "") or "").strip() or None
         args.no_html = not bool(options.get("html_report", True))
         args.execute = bool(execute)
@@ -808,6 +810,7 @@ class MigratorAppState:
                 split_parents=bool(self.options.get("split_parents", True)),
                 parked_b2s=str(self.options.get("parked_b2s", "auto")),
                 migrate_dmd_positions=bool(self.options.get("migrate_dmd_positions", False)),
+                force_dmd_ini=bool(self.options.get("force_dmd_ini", False)),
                 dmd_origin=str(self.options.get("dmd_origin", "") or ""),
                 html_report=bool(self.options.get("html_report", True)),
             )
@@ -1348,7 +1351,7 @@ class MigratorAppState:
                         moved += 1
                     elif status == "hardlinked":
                         hardlinked += 1
-                    elif status == "created":
+                    elif status in {"created", "updated"}:
                         created += 1
                     elif status.startswith("skipped"):
                         skipped += 1
@@ -1579,6 +1582,7 @@ def render_spa_html(
   .act-link {{ background:#22432f; color:#7ee787; }}
   .act-move {{ background:#4a2b17; color:#ffa657; }}
   .act-create {{ background:#352550; color:#d2a8ff; }}
+  .act-update {{ background:#3d2f14; color:#ffd66b; }}
   .exec-bar {{
     position:fixed; left:0; right:0; bottom:0; z-index:20;
     background:rgba(18,23,32,.96); border-top:1px solid var(--border);
@@ -1691,10 +1695,12 @@ def render_spa_html(
       <label class="toggle" title="Converts virtualdmd enabled=false to ScoreViewOutput=0 and custom DMD positions/sizes into monitor-relative [ScoreView] settings in &lt;TableName&gt;.ini (merging safely with any existing table .ini)."><input id="opt-migrate_dmd_positions" type="checkbox"><span>Migrate <code>DmdDevice.ini</code> overrides &rarr; <code>[ScoreView]</code></span></label>
     </div>
 
-    <div class="row" id="row-dmd_origin" style="margin:6px 0 10px 0; display:none;">
-      <label for="opt-dmd_origin" class="muted" style="font-size:12px;">DMD monitor origin (optional <code>X,Y</code>):</label>
-      <input id="opt-dmd_origin" type="text" placeholder="Auto on Windows / VPinballX.ini (e.g. 6400,0)" style="width:270px;">
-      <span class="muted" style="font-size:11px;">Only needed when scanning a backup off-cabinet</span>
+    <div class="row" id="row-dmd_origin" style="margin:6px 0 10px 0; display:none; flex-wrap:wrap; gap:12px;">
+      <label class="toggle" title="Merges [ScoreView] into already-existing 10.9 &lt;TableName&gt;.ini files without overwriting your other 10.9 table settings."><input id="opt-force_dmd_ini" type="checkbox"><span>Update <code>[ScoreView]</code> in existing 10.9 <code>.ini</code> files</span></label>
+      <div class="row" style="gap:6px;">
+        <label for="opt-dmd_origin" class="muted" style="font-size:12px;">DMD monitor origin (optional <code>X,Y</code>):</label>
+        <input id="opt-dmd_origin" type="text" placeholder="Auto on Windows / VPinballX.ini (e.g. 6400,0)" style="width:270px;">
+      </div>
     </div>
 
     <div class="row" style="justify-content:space-between;">
@@ -1957,6 +1963,7 @@ def render_spa_html(
       split_parents: document.getElementById('opt-split_parents').checked,
       empty_vpreg: document.getElementById('opt-empty_vpreg').checked,
       migrate_dmd_positions: document.getElementById('opt-migrate_dmd_positions').checked,
+      force_dmd_ini: document.getElementById('opt-force_dmd_ini').checked,
       dmd_origin: (document.getElementById('opt-dmd_origin').value || '').trim(),
       parked_b2s: parked,
       html_report: true,
@@ -1969,7 +1976,7 @@ def render_spa_html(
       r.checked = r.value === mode;
       r.closest('.mode-card').classList.toggle('active', r.checked);
     }});
-    for (const k of ['copy_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions']) {{
+    for (const k of ['copy_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini']) {{
       const el = document.getElementById('opt-' + k);
       if (el) el.checked = Boolean(opts[k]);
     }}
@@ -2122,8 +2129,10 @@ def render_spa_html(
     const migDmd = document.getElementById('opt-migrate_dmd_positions').checked;
     const rowOrigin = document.getElementById('row-dmd_origin');
     const inpOrigin = document.getElementById('opt-dmd_origin');
+    const chkForce = document.getElementById('opt-force_dmd_ini');
     if (rowOrigin) rowOrigin.style.display = migDmd ? 'flex' : 'none';
     if (inpOrigin) inpOrigin.disabled = scanLocked || !migDmd;
+    if (chkForce) chkForce.disabled = scanLocked || !migDmd;
   }}
 
   function setScanLocked(locked) {{

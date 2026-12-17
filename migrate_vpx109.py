@@ -274,13 +274,14 @@ class ScriptInfo:
 
 @dataclass
 class Transfer:
-    action: str  # COPY, MOVE, LINK, or CREATE
+    action: str  # COPY, MOVE, LINK, CREATE, or UPDATE
     source: Path | None
     dest: Path
     kind: str
     note: str = ""
     shared: bool = False
     payload: bytes | None = None
+    merge_section: tuple[str, dict[str, str], str] | None = None
     status: str = ""
     size_bytes: int = 0
 
@@ -2777,6 +2778,27 @@ def merge_ini_section(
     return eol.join(out) + eol
 
 
+def ini_section_matches(path: Path, section: str, expected: dict[str, str]) -> bool:
+    """Return True if ``path`` exists and ``[section]`` already contains all ``expected`` key=value pairs."""
+
+    if not path.is_file() or not expected:
+        return False
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read_string(read_text(path))
+    except (OSError, configparser.Error):
+        return False
+    sec_map = {s.strip().casefold(): s for s in parser.sections()}
+    sec_name = sec_map.get(section.casefold())
+    if sec_name is None:
+        return False
+    existing = {k.strip().casefold(): v.strip() for k, v in parser.items(sec_name)}
+    for key, val in expected.items():
+        if existing.get(key.casefold()) != val.strip():
+            return False
+    return True
+
+
 def load_screenres_summary(tables_dir: Path) -> str | None:
     """Summarize playfield & backglass dimensions from legacy B2S ``ScreenRes.txt``."""
 
@@ -3754,6 +3776,7 @@ def render_config_ini(
     split_parents: bool = True,
     parked_b2s: str = "auto",
     migrate_dmd_positions: bool = False,
+    force_dmd_ini: bool = False,
     dmd_origin: str = "",
     html_report: bool = True,
 ) -> str:
@@ -3799,6 +3822,7 @@ def render_config_ini(
             f"split_parents = {'true' if split_parents else 'false'}",
             f"parked_b2s = {parked_b2s}",
             f"migrate_dmd_positions = {'true' if migrate_dmd_positions else 'false'}",
+            f"force_dmd_ini = {'true' if force_dmd_ini else 'false'}",
             "# Optional: DMD monitor origin X,Y (e.g. 6400,0) when migrating DmdDevice.ini off-cabinet",
             f"dmd_origin = {dmd_origin}",
             f"html_report = {'true' if html_report else 'false'}",
@@ -3857,6 +3881,7 @@ def load_config_ini(path: Path) -> ConfigOverrides:
                 "empty_vpreg",
                 "split_parents",
                 "migrate_dmd_positions",
+                "force_dmd_ini",
                 "html_report",
             }:
                 cfg.options[k] = _parse_bool(cleaned, False)
@@ -3901,6 +3926,7 @@ def apply_config_to_args(
         "skip_menu_media",
         "empty_vpreg",
         "migrate_dmd_positions",
+        "force_dmd_ini",
     ):
         if opt_key in cfg.options and opt_key not in explicit_dests:
             setattr(args, opt_key, bool(cfg.options[opt_key]))
@@ -4282,25 +4308,49 @@ def _table_file_transfers(
                                 src_label = existing_tr.source.name
                             except OSError:
                                 existing_text = None
-                    merged_ini = merge_ini_section(
-                        existing_text,
-                        "ScoreView",
-                        sv.settings,
-                        header_comment=f"Migrated from VPinMAME/DmdDevice.ini [{ov.section}]",
-                    )
-                    note_text = (
-                        f"merged {src_label} + DmdDevice.ini [ScoreView] ({sv.description})"
-                        if src_label
-                        else f"from DmdDevice.ini [ScoreView] ({sv.description})"
-                    )
-                    new_tr = Transfer(
-                        "CREATE",
-                        None,
-                        ini_dest,
-                        "ini",
-                        note_text,
-                        payload=merged_ini.encode("utf-8"),
-                    )
+                    header_comment = f"Migrated from VPinMAME/DmdDevice.ini [{ov.section}]"
+                    if cabinet.force_dmd_ini and ini_dest.is_file() and not ini_section_matches(
+                        ini_dest, "ScoreView", sv.settings
+                    ):
+                        try:
+                            dest_text = read_text(ini_dest)
+                        except OSError:
+                            dest_text = existing_text
+                        merged_ini = merge_ini_section(
+                            dest_text,
+                            "ScoreView",
+                            sv.settings,
+                            header_comment=header_comment,
+                        )
+                        new_tr = Transfer(
+                            "UPDATE",
+                            None,
+                            ini_dest,
+                            "ini",
+                            f"update [ScoreView] in existing {plan.stem}.ini ({sv.description})",
+                            payload=merged_ini.encode("utf-8"),
+                            merge_section=("ScoreView", dict(sv.settings), header_comment),
+                        )
+                    else:
+                        merged_ini = merge_ini_section(
+                            existing_text,
+                            "ScoreView",
+                            sv.settings,
+                            header_comment=header_comment,
+                        )
+                        note_text = (
+                            f"merged {src_label} + DmdDevice.ini [ScoreView] ({sv.description})"
+                            if src_label
+                            else f"from DmdDevice.ini [ScoreView] ({sv.description})"
+                        )
+                        new_tr = Transfer(
+                            "CREATE",
+                            None,
+                            ini_dest,
+                            "ini",
+                            note_text,
+                            payload=merged_ini.encode("utf-8"),
+                        )
                     if existing_idx is not None:
                         plan.transfers[existing_idx] = new_tr
                     else:
@@ -5285,6 +5335,7 @@ class Cabinet:
     dmddevice_global_override: DmdDeviceOverride | None = None
     dmddevice_global: str | None = None
     migrate_dmd_positions: bool = False
+    force_dmd_ini: bool = False
     dmd_origin: tuple[int, int] | None = None
     display_monitors: list[DisplayMonitor] = field(default_factory=list)
     vpx109_display_ids: dict[tuple[int, int], str] = field(default_factory=dict)
@@ -5311,7 +5362,8 @@ class Cabinet:
             raise SystemExit(f"Popper media folder not found: {layout.media_root}")
         skip_menu = bool(getattr(args, "skip_menu_media", False))
         copy_media = True if media_only else (not bool(getattr(args, "no_media", False)))
-        migrate_dmd = bool(getattr(args, "migrate_dmd_positions", False))
+        force_dmd = bool(getattr(args, "force_dmd_ini", False))
+        migrate_dmd = bool(getattr(args, "migrate_dmd_positions", False)) or force_dmd
         raw_dmd_origin = getattr(args, "dmd_origin", None)
         explicit_dmd_origin: tuple[int, int] | None = None
         if raw_dmd_origin:
@@ -5382,6 +5434,7 @@ class Cabinet:
             dmddevice_global_override=dmd_global_ov,
             dmddevice_global=dmd_global_str,
             migrate_dmd_positions=migrate_dmd,
+            force_dmd_ini=force_dmd,
             dmd_origin=sv_origin,
             display_monitors=win_monitors,
             vpx109_display_ids=vpx_display_ids,
@@ -5567,6 +5620,20 @@ def _atomic_write_bytes(dest: Path, data: bytes) -> None:
 
 
 def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
+    if transfer.action == "UPDATE":
+        if dry_run:
+            return "planned"
+        transfer.dest.parent.mkdir(parents=True, exist_ok=True)
+        if transfer.merge_section is not None:
+            sec, updates, comment = transfer.merge_section
+            existing_text = read_text(transfer.dest) if transfer.dest.is_file() else None
+            merged = merge_ini_section(existing_text, sec, updates, header_comment=comment)
+            _atomic_write_bytes(transfer.dest, merged.encode("utf-8"))
+            return "updated"
+        if transfer.payload is not None:
+            _atomic_write_bytes(transfer.dest, transfer.payload)
+            return "updated"
+        return "skipped"
     if transfer.action == "CREATE":
         if dry_run:
             return "planned"
@@ -5825,7 +5892,7 @@ def compute_size_estimates(
                 estimate.move_bytes += size
             elif transfer.action == "LINK":
                 estimate.link_bytes += size
-            elif transfer.action == "CREATE":
+            elif transfer.action in {"CREATE", "UPDATE"}:
                 estimate.create_bytes += size
                 table_new += size
         plan.size_bytes = table_total
@@ -5892,7 +5959,9 @@ def detect_existing_migrations(
             continue
         if not media_only and not (plan.dest_dir / plan.vpx.name).is_file():
             continue
-        missing_dest = sum(1 for tr in plan.transfers if not tr.dest.exists())
+        missing_dest = sum(
+            1 for tr in plan.transfers if tr.action == "UPDATE" or not tr.dest.exists()
+        )
         if missing_dest == 0:
             already_migrated.add(plan.stem)
         else:
@@ -6369,6 +6438,7 @@ def write_html_report(
   .act-link {{ background:#22432f; color:#7ee787; }}
   .act-move {{ background:#4a2b17; color:#ffa657; }}
   .act-create {{ background:#352550; color:#d2a8ff; }}
+  .act-update {{ background:#3d2f14; color:#ffd66b; }}
 </style>
 </head>
 <body>
@@ -6586,16 +6656,20 @@ def print_summary(
         move_count = sum(1 for plan in selected for item in plan.transfers if item.action == "MOVE")
         link_count = sum(1 for plan in selected for item in plan.transfers if item.action == "LINK")
         create_count = sum(1 for plan in selected for item in plan.transfers if item.action == "CREATE")
+        update_count = sum(1 for plan in selected for item in plan.transfers if item.action == "UPDATE")
         parts = [f"COPY: {copy_count}", f"MOVE: {move_count}"]
         if link_count:
             parts.append(f"LINK: {link_count}")
         parts.append(f"CREATE: {create_count}")
+        if update_count:
+            parts.append(f"UPDATE: {update_count}")
         print("  Planned " + "   ".join(parts))
     else:
         copied = sum(1 for plan in selected for item in plan.transfers if item.status == "copied")
         moved = sum(1 for plan in selected for item in plan.transfers if item.status == "moved")
         linked = sum(1 for plan in selected for item in plan.transfers if item.status == "hardlinked")
         created = sum(1 for plan in selected for item in plan.transfers if item.status == "created")
+        updated = sum(1 for plan in selected for item in plan.transfers if item.status == "updated")
         skipped = sum(
             1 for plan in selected for item in plan.transfers if item.status.startswith("skipped")
         )
@@ -6603,7 +6677,10 @@ def print_summary(
         parts = [f"copied: {copied}", f"moved: {moved}"]
         if linked:
             parts.append(f"hardlinked: {linked}")
-        parts.extend([f"created: {created}", f"skipped: {skipped}", f"failed: {failed}"])
+        parts.append(f"created: {created}")
+        if updated:
+            parts.append(f"updated: {updated}")
+        parts.extend([f"skipped: {skipped}", f"failed: {failed}"])
         print("  Completed " + "   ".join(parts))
     print(
         f"  total table footprint: {format_bytes(size_estimate.total_bytes)} "
@@ -6821,6 +6898,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-split-parents", action="store_true", help="Do not copy split-set parent ROM zips")
     parser.add_argument("--parked-b2s", default="auto", help="Restore parked backglasses as .directb2s: 'auto' (XML-sniff any parked file, default), 'none', or comma-separated suffixes like '.BG,.directb2s.bak'")
     parser.add_argument("--migrate-dmd-positions", action="store_true", help="Convert VPinMAME/DmdDevice.ini per-ROM overrides (disabled DMDs and custom positions/sizes) into per-table [ScoreView] sections in <TableName>.ini")
+    parser.add_argument("--force-dmd-ini", action="store_true", help="Also merge [ScoreView] into already-existing 10.9 <TableName>.ini files (preserves all other 10.9 table settings; implies --migrate-dmd-positions)")
     parser.add_argument("--dmd-origin", default=None, help="Optional DMD monitor origin X,Y (e.g. 6400,0) for --migrate-dmd-positions when running off-cabinet (auto-detected on Windows or from VPX 10.9 VPinballX.ini)")
     parser.add_argument("--self-test", action="store_true", help="Run parser checks and exit")
     return parser
@@ -6873,7 +6951,8 @@ def run_init(args: argparse.Namespace, explicit_dests: set[str] | None = None) -
         empty_vpreg=bool(args.empty_vpreg),
         split_parents=not args.no_split_parents,
         parked_b2s=args.parked_b2s,
-        migrate_dmd_positions=bool(args.migrate_dmd_positions),
+        migrate_dmd_positions=bool(args.migrate_dmd_positions or args.force_dmd_ini),
+        force_dmd_ini=bool(args.force_dmd_ini),
         dmd_origin=str(args.dmd_origin or ""),
         html_report=not args.no_html,
     )
@@ -6923,6 +7002,7 @@ def run_interactive(args: argparse.Namespace) -> int:
         mode = str(cfg.options.get("mode", "copy"))
         copy_media = bool(cfg.options.get("copy_media", True))
         migrate_dmd = bool(cfg.options.get("migrate_dmd_positions", False))
+        force_dmd = bool(cfg.options.get("force_dmd_ini", False))
         dmd_origin_str = str(cfg.options.get("dmd_origin", "") or "")
     else:
         scan_root_str = args.scan_root or _prompt(
@@ -6938,7 +7018,8 @@ def run_interactive(args: argparse.Namespace) -> int:
         )
         mode = "hardlink" if args.hardlink else ("move" if args.move else "copy")
         copy_media = not bool(args.no_media)
-        migrate_dmd = bool(args.migrate_dmd_positions)
+        force_dmd = bool(args.force_dmd_ini)
+        migrate_dmd = bool(args.migrate_dmd_positions) or force_dmd
         dmd_origin_str = str(args.dmd_origin or "")
 
     while True:
@@ -6994,11 +7075,19 @@ def run_interactive(args: argparse.Namespace) -> int:
         dmd_default,
     ).casefold()
     migrate_dmd = dmd_ans in {"y", "yes"}
-    if migrate_dmd and sys.platform != "win32":
-        dmd_origin_str = _prompt(
-            "Optional DMD monitor origin X,Y (e.g. 6400,0; leave blank to only convert disabled/size-only entries)",
-            dmd_origin_str,
-        )
+    if migrate_dmd:
+        force_ans = _prompt(
+            "Also merge [ScoreView] into already-existing 10.9 <TableName>.ini files (preserves other 10.9 settings)? (y/n)",
+            "y" if force_dmd else "n",
+        ).casefold()
+        force_dmd = force_ans in {"y", "yes"}
+        if sys.platform != "win32":
+            dmd_origin_str = _prompt(
+                "Optional DMD monitor origin X,Y (e.g. 6400,0; leave blank to only convert disabled/size-only entries)",
+                dmd_origin_str,
+            )
+    else:
+        force_dmd = False
 
     save_ans = _prompt(f"Save settings to {config_path}? (y/n)", "y").casefold()
     if save_ans in {"y", "yes"}:
@@ -7008,6 +7097,7 @@ def run_interactive(args: argparse.Namespace) -> int:
             mode=mode,
             copy_media=copy_media,
             migrate_dmd_positions=migrate_dmd,
+            force_dmd_ini=force_dmd,
             dmd_origin=dmd_origin_str,
         )
         _atomic_write_bytes(config_path, content.encode("utf-8"))
@@ -7022,6 +7112,7 @@ def run_interactive(args: argparse.Namespace) -> int:
     args.hardlink = mode == "hardlink"
     args.no_media = not copy_media
     args.migrate_dmd_positions = migrate_dmd
+    args.force_dmd_ini = force_dmd
     args.dmd_origin = dmd_origin_str or None
     args._layout = None
 
@@ -7234,7 +7325,7 @@ def run(args: argparse.Namespace) -> int:
                         table_failed += 1
                         plan.warnings.append(f"transfer failed for {transfer.dest.name}: {exc}")
                     transfer.status = status
-                    if status not in {"copied", "moved", "hardlinked", "created", "planned"}:
+                    if status not in {"copied", "moved", "hardlinked", "created", "updated", "planned"}:
                         if status != "error":
                             plan.warnings.append(f"{transfer.dest.name}: {status}")
                 if table_failed == 0:
@@ -8240,6 +8331,40 @@ def run_self_test() -> int:
         assert "ScoreViewOutput = 0" in taxi_written
         assert classify_warning("migrated DmdDevice.ini [bbb109] override to Attack.ini [ScoreView] (X=91)") == "info"
         assert classify_warning("DmdDevice.ini override needs display check: wrote Diner.ini") == "action"
+
+        # --force-dmd-ini updates existing 10.9 .ini in-place without clobbering 10.9 table settings
+        (sv_dest / "Attack" / "Attack.vpx").write_bytes(b"fake")
+        (sv_dest / "Attack" / "Attack.ini").write_text("[TableOption]\nDayNight = 42\n", encoding="utf-8")
+        sv_cab_force = make_cabinet(
+            tables=games,
+            dest=sv_dest,
+            dmddevice_settings={k: v.summary for k, v in ovs.items()},
+            dmddevice_overrides=ovs,
+            dmddevice_global_override=g_ov,
+            migrate_dmd_positions=True,
+            force_dmd_ini=True,
+            dmd_origin=(6400, 0),
+        )
+        sv_cab_force.rom_overrides["attack"] = "bbb109"
+        p_atk_force = analyze_table(attack_vpx, sv_cab_force, {})
+        upd_tr = next(tr for tr in p_atk_force.transfers if tr.kind == "ini")
+        assert upd_tr.action == "UPDATE"
+        # Populate other dest files so only the UPDATE transfer is pending
+        for tr in p_atk_force.transfers:
+            if tr.kind != "ini":
+                tr.dest.parent.mkdir(parents=True, exist_ok=True)
+                tr.dest.write_bytes(b"x")
+        mig_before, part_before = detect_existing_migrations([p_atk_force])
+        assert "Attack" not in mig_before and part_before.get("Attack") == 1
+        assert execute_transfer(upd_tr, dry_run=False) == "updated"
+        updated_text = (sv_dest / "Attack" / "Attack.ini").read_text(encoding="utf-8")
+        assert "DayNight = 42" in updated_text and "ScoreViewWndX = 91" in updated_text
+        # Subsequent scan sees matching [ScoreView] and marks table cleanly migrated
+        p_atk_after = analyze_table(attack_vpx, sv_cab_force, {})
+        after_tr = next(tr for tr in p_atk_after.transfers if tr.kind == "ini")
+        assert after_tr.action == "CREATE"
+        mig_after, part_after = detect_existing_migrations([p_atk_after])
+        assert "Attack" in mig_after and "Attack" not in part_after
     print("self-test passed")
     return 0
 
