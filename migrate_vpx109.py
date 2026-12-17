@@ -97,7 +97,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.7-rc7"
+__version__ = "1.0.7"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -5599,16 +5599,81 @@ def _table_file_transfers(
                     b2s_has_dmd=b2s_has_3rd_dmd,
                 )
 
+    pup_screens: PupScreensInfo | None = (
+        inspect_pup_screens(plan.pup_dir) if plan.pup_dir is not None else None
+    )
+    if pup_screens is not None and pup_screens.custompos_issue:
+        plan.warnings.append(
+            f"{pup_screens.custompos_issue}; review in VPX 10.9 (or report upstream to vpinball)"
+        )
+    use_pup_scoreview = bool(pup_screens is not None and pup_screens.has_active_scoreview)
+
     # B2S owns the ScoreView window ONLY for Type A (self-contained B2S scores/overlay) or when
-    # DmdDevice.ini explicitly disabled virtualdmd alongside a 3-screen B2S (e.g. Centaur).
+    # DmdDevice.ini explicitly disabled virtualdmd alongside a 3-screen B2S (e.g. Centaur),
+    # and only when no PuP-Pack actively owns ScoreView.
     # Type B 3-screen frames (DMDImage without B2S scores, e.g. Fish Tales / Big Bang Bar) stay on Nixie!
-    use_b2s_scoreview = b2s_has_3rd_dmd and (
+    use_b2s_scoreview = (not use_pup_scoreview) and b2s_has_3rd_dmd and (
         b2s_self_contained_dmd or (matched_dmd_ov is not None and matched_dmd_ov.enabled is False)
     )
 
+    if use_pup_scoreview and plan.pup_dir is not None and pup_screens is not None:
+        dmd_ini_handled = True
+        existing_ini_path = dest / f"{plan.stem}.ini"
+        cur_pup_prio = ""
+        if existing_ini_path.is_file():
+            try:
+                cur_pup_prio = read_ini_values(existing_ini_path).get("scoreview", {}).get("priority.pup", "")
+            except OSError:
+                cur_pup_prio = ""
+        _apply_scoreview_ini(
+            {"Priority.PUP": "40"},
+            f"Priority.PUP=40 (PuP-Pack ScoreView Screen {pup_screens.scoreview_screen_num})",
+            "Prioritize PuP-Pack videos on ScoreView",
+            "PuP-Pack",
+            force_update=existing_ini_path.is_file() and not cur_pup_prio,
+        )
+        displays_note = ""
+        if not pup_screens.has_displays_pup and not (matched_dmd_ov and matched_dmd_ov.enabled is False):
+            _cw, _ch, def_dx, def_dy, def_dw, def_dh = cabinet.default_dmd_cutout
+            cut_x, cut_y, cut_w, cut_h = def_dx, def_dy, def_dw, def_dh
+            if matched_sv_plan is not None and matched_sv_plan.status == "migrated" and matched_sv_plan.settings:
+                svs = matched_sv_plan.settings
+                if "ScoreViewWndX" in svs and "ScoreViewWndY" in svs and "ScoreViewDisplay" not in svs:
+                    cut_x = int(svs["ScoreViewWndX"])
+                    cut_y = int(svs["ScoreViewWndY"])
+                if "ScoreViewWidth" in svs:
+                    cut_w = int(svs["ScoreViewWidth"])
+                if "ScoreViewHeight" in svs:
+                    cut_h = int(svs["ScoreViewHeight"])
+            displays_dest = dest / "pupvideos" / plan.pup_dir.name / "displays.pup"
+            displays_payload = render_pup_displays_json((cut_x, cut_y, cut_w, cut_h)).encode("utf-8")
+            plan.transfers.append(
+                Transfer(
+                    "CREATE",
+                    None,
+                    displays_dest,
+                    "pup_displays",
+                    f"ScoreView DMD overlay ({cut_x},{cut_y} {cut_w}x{cut_h})",
+                    payload=displays_payload,
+                )
+            )
+            displays_note = (
+                f" and created pupvideos/{plan.pup_dir.name}/displays.pup "
+                f"(DMD overlay {cut_x},{cut_y} {cut_w}x{cut_h})"
+            )
+        plan.warnings.append(
+            f"detected PuP-Pack ScoreView (Screen {pup_screens.scoreview_screen_num}): "
+            f"set Priority.PUP=40 in {plan.stem}.ini [ScoreView]{displays_note}"
+        )
+
     # Plan optional dual-mode Nixie .nix FullDMD layout (static PNG on direct launch, DMD-only on Popper)
     nix_planned = False
-    if cabinet.generate_nix and not use_b2s_scoreview and not (matched_dmd_ov and matched_dmd_ov.enabled is False):
+    if (
+        cabinet.generate_nix
+        and not use_b2s_scoreview
+        and not use_pup_scoreview
+        and not (matched_dmd_ov and matched_dmd_ov.enabled is False)
+    ):
         static_img, video_bg, existing_bg_rel = _find_dmd_bg_media()
         nix_bg_rel: str | None = existing_bg_rel
         if static_img is not None:
@@ -5705,11 +5770,14 @@ def _table_file_transfers(
                 f"generated {plan.stem}.nix FullDMD layout (16:9 static background + 4:1 Popper DMD-only; cutout {cut_x},{cut_y} {cut_w}x{cut_h})"
             )
 
-    if matched_dmd_ov is not None or (
-        cabinet.dmddevice_settings
-        and any(
-            c and c.casefold() in cabinet.dmddevice_settings
-            for c in (plan.rom, plan.base_rom, plan.pup_pack, plan.stem)
+    if not use_pup_scoreview and (
+        matched_dmd_ov is not None
+        or (
+            cabinet.dmddevice_settings
+            and any(
+                c and c.casefold() in cabinet.dmddevice_settings
+                for c in (plan.rom, plan.base_rom, plan.pup_pack, plan.stem)
+            )
         )
     ):
         summary = (
@@ -6346,6 +6414,122 @@ def _plan_color_files(
             continue
         used_names.add(key)
         _add(plan, "COPY", path, dest_root / renamed, kind, rename_note)
+
+
+@dataclass
+class PupScreensInfo:
+    """VPX 10.9 ScoreView & CustomPos inspection summary for a PuP-Pack's ``screens.pup``."""
+
+    has_screens_pup: bool = False
+    has_active_scoreview: bool = False
+    scoreview_screen_num: int | None = None
+    custompos_issue: str = ""
+    has_displays_pup: bool = False
+
+
+def render_pup_displays_json(cutout: tuple[int, int, int, int]) -> str:
+    """Render a VPX 10.9 ``displays.pup`` JSON file placing the default DMD over ScoreView."""
+
+    x, y, w, h = cutout
+    payload = {
+        "Displays": [
+            {
+                "Target": "ScoreView",
+                "X": int(x),
+                "Y": int(y),
+                "W": int(w),
+                "H": int(h),
+            }
+        ]
+    }
+    return json.dumps(payload, indent=4) + "\n"
+
+
+def inspect_pup_screens(pup_dir: Path) -> PupScreensInfo:
+    """Inspect ``screens.pup`` (and ``displays.pup``) for VPX 10.9 ScoreView ownership & CustomPos issues."""
+
+    info = PupScreensInfo(
+        has_displays_pup=_find_child_ci(pup_dir, "displays.pup", want_dir=False) is not None
+    )
+    screens_path = _find_child_ci(pup_dir, "screens.pup", want_dir=False)
+    if screens_path is None:
+        return info
+    info.has_screens_pup = True
+    # sn -> (active_cf, parent_sn_or_None)
+    screens: dict[int, tuple[str, int | None]] = {}
+    try:
+        text = read_text(screens_path)
+    except OSError:
+        return info
+    rows = list(csv.reader(text.splitlines()))
+    for row in rows[1:]:
+        if len(row) < 6:
+            continue
+        raw_num = row[0].strip()
+        if not raw_num.isdigit():
+            continue
+        sn = int(raw_num)
+        active = row[5].strip().casefold()
+        cpos = row[7].strip() if len(row) > 7 else ""
+        src_tok = cpos.split(",", 1)[0].strip() if cpos else ""
+        src = int(src_tok) if src_tok.isdigit() else None
+        parent = src if (src is not None and src != sn) else None
+        screens[sn] = (active, parent)
+
+    def _is_visual_active(act: str) -> bool:
+        return act not in {"", "off", "musiconly"}
+
+    # 1. Detect CustomPos cycles (e.g. eatpm_l4_pup Screen 5 <-> Screen 2), which VPX 10.9 rejects
+    for sn in sorted(screens):
+        visited: list[int] = []
+        cur: int | None = sn
+        while cur is not None and cur in screens:
+            if cur in visited:
+                cycle = visited[visited.index(cur) :] + [cur]
+                info.custompos_issue = (
+                    f"pupvideos/{pup_dir.name}/screens.pup has a CustomPos cycle "
+                    f"(screens {' -> '.join(str(x) for x in cycle)}); VPX 10.9's PUP plugin "
+                    "rejects cyclic CustomPos and may not render ScoreView videos"
+                )
+                break
+            visited.append(cur)
+            cur = screens[cur][1]
+        if info.custompos_issue:
+            break
+
+    # 2. Detect Screen 5 remapped onto Backglass (2/6) while active child screens target Screen 5
+    if not info.custompos_issue and 5 in screens and screens[5][1] in {2, 6}:
+        children_on_5 = [
+            sn
+            for sn, (act, parent) in screens.items()
+            if sn != 5 and parent == 5 and _is_visual_active(act)
+        ]
+        if children_on_5:
+            info.custompos_issue = (
+                f"pupvideos/{pup_dir.name}/screens.pup positions Screen 5 onto Backglass while "
+                f"active FullDMD child screen(s) ({', '.join(str(s) for s in sorted(children_on_5))}) "
+                "target Screen 5; VPX 10.9's PUP plugin will not render ScoreView"
+            )
+
+    # 3. Check whether PUP has a valid active ScoreView root (Screen 5 preferred, else Screen 1)
+    if not info.custompos_issue:
+        for sv_id in (5, 1):
+            if sv_id in screens:
+                act, parent = screens[sv_id]
+                if parent is None and _is_visual_active(act):
+                    info.has_active_scoreview = True
+                    info.scoreview_screen_num = sv_id
+                    break
+            else:
+                has_active_child = any(
+                    parent == sv_id and _is_visual_active(act)
+                    for act, parent in screens.values()
+                )
+                if has_active_child:
+                    info.has_active_scoreview = True
+                    info.scoreview_screen_num = sv_id
+                    break
+    return info
 
 
 _PUP_PLACEHOLDER_FILES = frozenset({"thumbs.db", "desktop.ini", ".ds_store", "puphidenext.txt"})
@@ -7337,7 +7521,7 @@ def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
             data = transfer.payload if transfer.payload is not None else empty_compound_file()
             _atomic_write_bytes(transfer.dest, data)
             return "created"
-        if transfer.kind in {"ini", "nix"} and transfer.payload is not None:
+        if transfer.kind in {"ini", "nix", "pup_displays"} and transfer.payload is not None:
             _atomic_write_bytes(transfer.dest, transfer.payload)
             return "created"
         return "skipped"
@@ -7459,7 +7643,7 @@ def _transfer_create_size(transfer: Transfer) -> int:
         return len(transfer.note.encode("ascii", errors="replace"))
     if transfer.action == "EXTRACT":
         return 262144  # Estimated ~256 KB PNG extracted frame
-    if transfer.kind in {"ini", "nix"} and transfer.payload is not None:
+    if transfer.kind in {"ini", "nix", "pup_displays"} and transfer.payload is not None:
         return len(transfer.payload)
     return 0
 
@@ -7602,6 +7786,7 @@ ACTION_WARNING_MARKERS = (
     "VPinSPA",
     ".pac",
     "requires a .cROMc",
+    "screens.pup",
     "DmdDevice.ini has",
     "DmdDevice.ini override needs",
     "B2STableSettings.xml; review",
@@ -10515,6 +10700,100 @@ def run_self_test() -> int:
         assert ini_section_matches(stale_diner_ini, "ScoreView", clean_sv)
         fresh_diner_txt = merge_ini_section(None, "ScoreView", clean_sv)
         assert "Priority.B2S = 40" in fresh_diner_txt and "ScoreViewDisplay" not in fresh_diner_txt
+
+        # PUP screens.pup inspection: cycle warning, Backglass-only overlay, and active FullDMD auto-fix
+        pup_sv_root = cabinet_path / "pup_screens_test"
+        # 1. Cycle (eatpm_l4_pup style)
+        cyc_dir = pup_sv_root / "eatpm_l4_pup"
+        cyc_dir.mkdir(parents=True)
+        (cyc_dir / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\n"
+            '5,Overlay,,,0,ForceBack,,"2,0,0,100,100"\n'
+            '7,FullDMD,FullDMD,bg.mp4,0,ForceBack,,"5,0,0,100,100"\n'
+            '2,Topper,,,0,ForceOn,,"5,12,50,75,35"\n',
+            encoding="utf-8",
+        )
+        cyc_info = inspect_pup_screens(cyc_dir)
+        assert cyc_info.custompos_issue and "cycle" in cyc_info.custompos_issue.lower()
+        assert not cyc_info.has_active_scoreview
+        assert classify_warning(cyc_info.custompos_issue) == "action"
+
+        # 2. Backglass-only overlay (bttf_a27 style: Screen 5 on 2, NO children on 5)
+        bg_only_dir = pup_sv_root / "bttf_a27"
+        bg_only_dir.mkdir(parents=True)
+        (bg_only_dir / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\n"
+            '2,Backglass,,,0,show,,"2,6,9,89,75"\n'
+            '5,Overlay,,,0,ForcePop,,"2,0,0,100,100"\n',
+            encoding="utf-8",
+        )
+        bg_info = inspect_pup_screens(bg_only_dir)
+        assert not bg_info.custompos_issue and not bg_info.has_active_scoreview
+
+        # 3. Standard FullDMD PUP pack (IM_LOTB / gotg style) -> Priority.PUP=40 + displays.pup
+        fdmd_dir = pup_sv_root / "im_lotb"
+        fdmd_dir.mkdir(parents=True)
+        (fdmd_dir / "screens.pup").write_text(
+            "ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\n"
+            "2,Backglass,,,0,ForceBack,,\n"
+            "5,FullDMD,,,0,ForceBack,,\n",
+            encoding="utf-8",
+        )
+        fdmd_info = inspect_pup_screens(fdmd_dir)
+        assert fdmd_info.has_active_scoreview and fdmd_info.scoreview_screen_num == 5
+        assert not fdmd_info.custompos_issue and not fdmd_info.has_displays_pup
+        disp_json = json.loads(render_pup_displays_json((72, 588, 1776, 444)))
+        assert disp_json["Displays"] == [{"Target": "ScoreView", "X": 72, "Y": 588, "W": 1776, "H": 444}]
+
+        pup_dest_dir = cabinet_path / "pup_sv_dest" / "Iron Maiden"
+        pup_sv_cab = Cabinet(
+            vpx_root=cabinet_path,
+            vpinmame=cabinet_path,
+            tables=cabinet_path,
+            music=cabinet_path,
+            pov_dir=cabinet_path,
+            scripts_dir=cabinet_path,
+            user_dir=cabinet_path,
+            media_root=cabinet_path,
+            pup_root=pup_sv_root,
+            dest=cabinet_path / "pup_sv_dest",
+            vpxtool=None,
+            cache=DirCache(),
+            aliases={},
+            zips={},
+            nvram={},
+            cfg={},
+            altsound={},
+            altcolor={},
+            pupvideos={"im_lotb": fdmd_dir},
+            povs={},
+            scripts={},
+            user_files={},
+            dmd_dirs={},
+            media={},
+            media_labels={},
+            music_by_name={},
+            empty_vpreg=False,
+            parked_b2s=("off", ()),
+            split_parents=False,
+            default_dmd_cutout=(1920, 1080, 72, 588, 1776, 444),
+        )
+        im_plan = TablePlan(
+            stem="Iron Maiden",
+            vpx=cabinet_path / "Iron Maiden.vpx",
+            dest_dir=pup_dest_dir,
+            rom="im_lotb",
+            pup_pack="im_lotb",
+            pup_explicit=True,
+        )
+        _table_file_transfers(im_plan, pup_sv_cab, ScriptInfo(pup_packs=["im_lotb"]), [], "", None)
+        im_ini_tr = next((tr for tr in im_plan.transfers if tr.kind == "ini"), None)
+        im_disp_tr = next((tr for tr in im_plan.transfers if tr.kind == "pup_displays"), None)
+        assert im_ini_tr is not None and im_ini_tr.payload is not None
+        assert "Priority.PUP = 40" in im_ini_tr.payload.decode("utf-8")
+        assert im_disp_tr is not None and im_disp_tr.dest == pup_dest_dir / "pupvideos" / "im_lotb" / "displays.pup"
+        assert execute_transfer(im_disp_tr, dry_run=False) == "created"
+        assert json.loads(im_disp_tr.dest.read_text(encoding="utf-8"))["Displays"][0]["W"] == 1776
 
         # Empty and placeholder-only PUPVideos folders: skip on fresh runs, remove on subsequent runs
         pup_src = cabinet_path / "pup_test_src"
