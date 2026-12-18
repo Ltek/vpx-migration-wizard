@@ -91,6 +91,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Iterable, Iterator, Sequence
 
+import vpx109_finish
 import vpx109_install
 import vpx109_layout
 import vpx109_popper
@@ -3868,20 +3869,16 @@ def format_dof_checklist_html(dof_check: DofCheckResult | None) -> str:
     bullets = "".join(f"<li>{esc(issue)}</li>" for issue in dof_check.issues)
     fix_bits: list[str] = []
     if dof_check.junction_cmd:
-        files_str = (
-            ", ".join(f"<code>{esc(f)}</code>" for f in dof_check.files_to_update)
-            if dof_check.files_to_update
-            else "<code>GlobalConfig_B2SServer.xml</code>"
-        )
         old_name = dof_check.config_dir.name if dof_check.config_dir else "Config"
         fix_bits.append(
-            f"<strong>Option A (non-breaking &mdash; keeps 10.8 &amp; DOFLinx working):</strong> "
-            f"create a Windows junction: <code>{esc(dof_check.junction_cmd)}</code>"
+            f"<strong>Fix (keeps 10.8 &amp; DOFLinx working):</strong> create a Windows junction: "
+            f"<code>{esc(dof_check.junction_cmd)}</code>. <code>directoutputconfig</code> becomes a second "
+            f"name for <code>{esc(old_name)}</code>; don't delete either of them."
         )
         fix_bits.append(
-            f"<strong>Option B (if you rename <code>{esc(old_name)}</code> &rarr; "
-            f"<code>directoutputconfig</code>):</strong> update paths in {files_str} "
-            "(plus your DOF Config Tool download folder and any 10.8 B2S/DOF shortcuts)."
+            f"<strong>Don't rename <code>{esc(old_name)}</code>:</strong> the DirectOutput that VPX 10.8 uses "
+            f"(through B2S Server) finds its config only in a folder named <code>{esc(old_name)}</code>, so "
+            "renaming it breaks DOF for 10.8."
         )
     fix_html = "".join(f"<li>{bit}</li>" for bit in fix_bits)
     return (
@@ -3917,12 +3914,14 @@ def format_dof_checklist_cli(dof_check: DofCheckResult | None) -> str:
         lines.append(f"     - {issue}")
     if dof_check.junction_cmd:
         lines.append(f"     - Non-breaking fix (keeps 10.8 & DOFLinx working): {dof_check.junction_cmd}")
-        if dof_check.files_to_update:
-            old_name = dof_check.config_dir.name if dof_check.config_dir else "Config"
-            lines.append(
-                f"     - Or if renaming '{old_name}' -> 'directoutputconfig', update: "
-                + ", ".join(dof_check.files_to_update)
-            )
+        old_name = dof_check.config_dir.name if dof_check.config_dir else "Config"
+        lines.append(
+            f"     - 'directoutputconfig' becomes a second name for '{old_name}'; don't delete either."
+        )
+        lines.append(
+            f"     - Don't rename '{old_name}': the DirectOutput VPX 10.8 uses finds its config only there, "
+            "so renaming breaks DOF for 10.8."
+        )
     return "\n".join(lines)
 
 
@@ -9020,6 +9019,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--popper-emulator", choices=("manual", "auto"), default="manual", help="Popper: 'manual' shows the emulator values to enter yourself; 'auto' backs up PUPDatabase.db and adds/updates the emulator row")
     parser.add_argument("--restore-popper-db", default=None, metavar="FILE", help="Put a PUPDatabase.db backup (made by --popper-emulator auto) back; Popper must be closed")
     parser.add_argument("--yes", action="store_true", help="Do not ask for confirmation before writing the Popper database (--popper-emulator auto --execute)")
+    parser.add_argument("--check-10.8-removal", dest="check_removal", action="store_true", help="Read-only check: is it safe to delete the VPX 10.8 folder? Lists what is linked, copied or only in 10.8, and what still points into it")
     parser.add_argument("--vpx109-root", default=None, help="Single-folder VPX 10.9 install, e.g. C:\\vPinball (program, Settings\\10.9 and Tables live under it)")
     parser.add_argument("--vpx109-pref-path", default=None, help="Settings folder VPX 10.9 is started with via -PrefPath (default: <vpx109-root>\\Settings\\10.9)")
     parser.add_argument("--fix-vpx109-ini", action="store_true", help="Apply recommended Tier 1 fixes (ScoreView priorities, Windowed mode, DOFPath, Frontend TableFolders) to VPX 10.9 VPinballX.ini with an automatic timestamped backup")
@@ -10369,9 +10369,10 @@ def run_self_test() -> int:
         assert any("GlobalConfig_b2SServer.xml" in f for f in dof_res.files_to_update)
         assert any("DOFLinx.ini" in f and "DIRECTOUTPUTCONFIG" in f for f in dof_res.files_to_update)
         dof_html = format_dof_checklist_html(dof_res)
-        assert "DOF action needed" in dof_html and "mklink /J" in dof_html and "DOFLinx.ini" in dof_html
+        assert "DOF action needed" in dof_html and "mklink /J" in dof_html and "breaks DOF for 10.8" in dof_html
+        assert "Option B" not in dof_html and "second name" in dof_html
         dof_cli = format_dof_checklist_cli(dof_res)
-        assert "[DOF ACTION NEEDED]" in dof_cli and "DOFLinx.ini" in dof_cli
+        assert "[DOF ACTION NEEDED]" in dof_cli and "Don't rename" in dof_cli
 
         # Rename Config -> directoutputconfig without updating CabinetConfigFilePattern
         dof_direct = dof_root / "directoutputconfig"
@@ -11132,6 +11133,7 @@ def run_self_test() -> int:
     vpx109_layout.integration_self_test(sys.modules[__name__])
     vpx109_install.self_test(sys.modules[__name__])
     vpx109_popper.self_test()
+    vpx109_finish.self_test()
     print("self-test passed")
     return 0
 
@@ -11177,6 +11179,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.vpx109_root = args.vpx109_root or str(args.install_vpx109)
             code = vpx109_popper.run_popper_cli(this, args, assume_yes=bool(args.yes))
         return code
+    if getattr(args, "check_removal", False):
+        return vpx109_finish.run_cli(this, args)
     if getattr(args, "restore_popper_db", None) or getattr(args, "popper_emulator", "manual") == "auto":
         return vpx109_popper.run_popper_cli(this, args, assume_yes=bool(args.yes))
     return run(args)
