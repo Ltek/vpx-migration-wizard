@@ -91,6 +91,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Iterable, Iterator, Sequence
 
+import vpx109_layout
+
 try:
     import olefile
 except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg with zero deps
@@ -2625,15 +2627,11 @@ def resolve_cabinet_monitors(
 
 def load_vpx109_display_origins(
     dest_tables: Path | None = None,
+    pref_path: str | Path | None = None,
 ) -> tuple[tuple[int, int] | None, dict[tuple[int, int], str]]:
     """Read configured VPX 10.9 display IDs (``Name [X, Y]``) from ``VPinballX.ini`` if present."""
 
-    candidates: list[Path] = []
-    appdata = os.environ.get("APPDATA")
-    if appdata:
-        candidates.append(Path(appdata) / "VPinballX" / "10.9" / "VPinballX.ini")
-    if dest_tables is not None:
-        candidates.append(dest_tables.parent / "VPinballX.ini")
+    candidates: list[Path] = vpx109_layout.ini_search_order(None, pref_path)
 
     scoreview_origin: tuple[int, int] | None = None
     display_ids: dict[tuple[int, int], str] = {}
@@ -3948,6 +3946,7 @@ class Vpx109IniCheckResult:
     fixes: list[Vpx109IniFix] = field(default_factory=list)
     error: str = ""
     off_cabinet: bool = False
+    warnings: list[str] = field(default_factory=list)
 
     @property
     def pending_tier1_count(self) -> int:
@@ -3984,21 +3983,16 @@ def _is_backup_source(vpx_root: Path | None = None, scan_root: Path | None = Non
 def find_vpx109_ini(
     explicit: Path | None = None,
     dest_tables: Path | None = None,
+    pref_path: str | Path | None = None,
 ) -> Path | None:
-    """Locate VPX 10.9's global ``VPinballX.ini`` (explicit path, ``%APPDATA%\\VPinballX\\10.9``, or dest parent)."""
+    """Locate VPX 10.9's global ``VPinballX.ini``.
 
-    if explicit is not None:
-        return explicit
-    appdata = os.environ.get("APPDATA")
-    if appdata:
-        cand = Path(appdata) / "VPinballX" / "10.9" / "VPinballX.ini"
-        if cand.is_file():
-            return cand
-    if dest_tables is not None:
-        cand = dest_tables.parent / "VPinballX.ini"
-        if cand.is_file():
-            return cand
-    return None
+    Order: explicit path, ``<pref_path>\\VPinballX.ini`` (the ``-PrefPath`` folder), then
+    ``%APPDATA%\\VPinballX\\10.9``.  ``dest_tables`` is accepted for old callers but no longer used:
+    a ``VPinballX.ini`` next to the exe switches VPX to the shared-folder ("AppOnly") layout.
+    """
+
+    return vpx109_layout.find_ini(explicit, pref_path)
 
 
 def read_ini_values(path: Path) -> dict[str, dict[str, str]]:
@@ -4275,6 +4269,7 @@ def vpx109_ini_check_to_dict(check: Vpx109IniCheckResult | None) -> dict[str, An
         "exists": check.exists,
         "error": check.error,
         "off_cabinet": bool(check.off_cabinet),
+        "warnings": list(check.warnings),
         "pending_tier1": check.pending_tier1_count,
         "pending_total": check.pending_total_count,
         "fixes": [
@@ -4320,6 +4315,9 @@ def format_vpx109_ini_checklist_html(check: Vpx109IniCheckResult | None) -> str 
             "Windowed ScoreView, DOFPath, and Frontend folder."
         )
     pending = [fx for fx in check.fixes if fx.tier == 1 and fx.needs_fix]
+    warn_html = "".join(
+        f"<div><span class='badge b-shared'>Warning</span> {esc(w)}</div>" for w in check.warnings
+    )
     backup_note = (
         " <em>(Scanning a backup source &mdash; confirm this INI belongs to your cabinet.)</em>"
         if check.off_cabinet
@@ -4331,6 +4329,7 @@ def format_vpx109_ini_checklist_html(check: Vpx109IniCheckResult | None) -> str 
             f"<span class='badge b-split'>OK</span> &mdash; "
             f"<code>{esc(str(check.ini_path))}</code> already has the recommended "
             f"ScoreView/Backglass/Topper priorities, Windowed mode, DOF path, and Frontend folder.{backup_note}"
+            f"{warn_html}"
         )
     items_html: list[str] = []
     for fx in pending:
@@ -4345,7 +4344,7 @@ def format_vpx109_ini_checklist_html(check: Vpx109IniCheckResult | None) -> str 
         f"<span class='badge b-shared'>{len(pending)} recommended fix(es)</span> &mdash; "
         f"inspected <code>{esc(str(check.ini_path))}</code>{backup_note} (re-run with <code>--fix-vpx109-ini</code> "
         f"or click <strong>Apply Selected Fixes</strong> in the Web UI to update with an automatic backup):"
-        f"<ul style='margin:6px 0 4px 18px;padding:0'>{''.join(items_html)}</ul>"
+        f"<ul style='margin:6px 0 4px 18px;padding:0'>{''.join(items_html)}</ul>{warn_html}"
     )
 
 
@@ -4369,10 +4368,12 @@ def format_vpx109_ini_checklist_cli(check: Vpx109IniCheckResult | None) -> str |
             "     to verify ScoreView/Backglass/Topper priorities, Windowed ScoreView, and DOFPath."
         )
     pending = [fx for fx in check.fixes if fx.tier == 1 and fx.needs_fix]
+    warn_cli = "".join(f"\n     WARNING: {w}" for w in check.warnings)
     if not pending:
         return (
             f"VPX 10.9 VPinballX.ini health check ({check.ini_path}): "
             "all recommended ScoreView / Backglass / Topper / DOF / Frontend settings look good."
+            f"{warn_cli}"
         )
     lines = [
         f"VPX 10.9 VPinballX.ini health check ({check.ini_path}) [RECOMMENDED FIXES: {len(pending)}]:"
@@ -4385,6 +4386,8 @@ def format_vpx109_ini_checklist_cli(check: Vpx109IniCheckResult | None) -> str |
         )
         lines.append(f"     - [{fx.section}] {diffs}")
     lines.append("     Pass --fix-vpx109-ini (with --execute) to apply with an automatic timestamped backup.")
+    if warn_cli:
+        lines.append(warn_cli.lstrip("\n"))
     return "\n".join(lines)
 
 
@@ -4518,6 +4521,7 @@ class ConfigOverrides:
     exclude: set[str] = field(default_factory=set)
     rom_overrides: dict[str, str] = field(default_factory=dict)
     pup_overrides: dict[str, str] = field(default_factory=dict)
+    vpx109: dict[str, str] = field(default_factory=dict)
 
 
 PATH_CONFIG_KEYS: tuple[tuple[str, str, str], ...] = (
@@ -4838,9 +4842,15 @@ def discover_cabinet(
 
 
 def suggest_dest_tables(
-    discovered: dict[str, DiscoveredPath], scan_root: Path | None = None
+    discovered: dict[str, DiscoveredPath], scan_root: Path | None = None, root: str = ""
 ) -> str:
-    """Choose a sensible default ``dest_tables`` folder matching the scan root or cabinet drive."""
+    """Choose a sensible default ``dest_tables`` folder matching the scan root or cabinet drive.
+
+    With a single-folder install (``root``) the tables go to ``<root>\\Tables``.
+    """
+
+    if root:
+        return vpx109_layout.suggest_tables_folder(root)
 
     mount_parents = {"/Volumes", "/mnt", "/media"}
     if scan_root is not None:
@@ -4882,6 +4892,8 @@ def render_config_ini(
     generate_nix: bool = False,
     dmd_origin: str = "",
     html_report: bool = True,
+    vpx109_root: str = "",
+    vpx109_pref_path: str = "",
 ) -> str:
     """Format a human-readable, commented ``migrate_vpx109.ini`` file."""
 
@@ -4910,6 +4922,12 @@ def render_config_ini(
             f"dest_tables = {dest_tables}",
             "# Optional custom CSV report path (default: <dest_tables parent>/migration_report.csv)",
             "report =",
+            "",
+            "[vpx109]",
+            "# Single-folder VPX 10.9 install (leave empty to use %APPDATA%\\VPinballX\\10.9)",
+            f"root = {vpx109_root}",
+            "# Settings folder passed to VPX with -PrefPath (default: <root>\\Settings\\10.9)",
+            f"pref_path = {vpx109_pref_path}",
             "",
             "[options]",
             "# Transfer mode: copy | hardlink | move",
@@ -4969,6 +4987,11 @@ def load_config_ini(path: Path) -> ConfigOverrides:
             cleaned = val.strip()
             if cleaned:
                 cfg.paths[key.strip().casefold()] = cleaned
+    if parser.has_section("vpx109"):
+        for key, val in parser.items("vpx109"):
+            cleaned = val.strip()
+            if cleaned:
+                cfg.vpx109[key.strip().casefold()] = cleaned
     if parser.has_section("options"):
         for key, val in parser.items("options"):
             k = key.strip().casefold()
@@ -5021,6 +5044,9 @@ def apply_config_to_args(
     for key, val in cfg.paths.items():
         if hasattr(args, key) and key not in explicit_dests:
             setattr(args, key, val)
+    for v_key in ("root", "pref_path"):
+        if v_key in cfg.vpx109 and f"vpx109_{v_key}" not in explicit_dests:
+            setattr(args, f"vpx109_{v_key}", cfg.vpx109[v_key])
     mode = str(cfg.options.get("mode", "")).casefold()
     if mode == "move" and "move" not in explicit_dests and "hardlink" not in explicit_dests:
         args.move = True
@@ -7293,7 +7319,13 @@ class Cabinet:
         ffmpeg_bin: str | None = None
         raw_vpx109_ini = getattr(args, "vpx109_ini", None)
         explicit_vpx109_ini = Path(str(raw_vpx109_ini)) if raw_vpx109_ini else None
-        detected_vpx109_ini = None if media_only else find_vpx109_ini(explicit_vpx109_ini, layout.dest)
+        wiz_layout = vpx109_layout.layout_from_args(args)
+        vpx109_layout.set_active(wiz_layout)
+        detected_vpx109_ini = (
+            None
+            if media_only
+            else find_vpx109_ini(explicit_vpx109_ini, layout.dest, wiz_layout.pref_path)
+        )
         if (migrate_dmd or gen_nix or detected_vpx109_ini is not None) and not media_only:
             win_monitors = detect_windows_monitors()
             pinup_monitors, pinup_dmd_rect = load_pinup_monitors(
@@ -7305,7 +7337,7 @@ class Cabinet:
             resolved_monitors, default_dmd_mon = resolve_cabinet_monitors(
                 win_monitors, pinup_monitors, pinup_dmd_rect, dmd_global_ov
             )
-            ini_sv_origin, vpx_display_ids = load_vpx109_display_origins(layout.dest)
+            ini_sv_origin, vpx_display_ids = load_vpx109_display_origins(layout.dest, wiz_layout.pref_path)
             if sv_origin is None:
                 sv_origin = ini_sv_origin
                 if sv_origin is None and default_dmd_mon is not None:
@@ -7342,6 +7374,8 @@ class Cabinet:
                 off_cabinet=is_backup,
             )
         )
+        if vpx109_ini_res is not None:
+            vpx109_ini_res.warnings = vpx109_layout.health_warnings(wiz_layout, detected_vpx109_ini)
         cabinet = cls(
             vpx_root=layout.vpx_root,
             vpinmame=layout.vpinmame,
@@ -8303,7 +8337,7 @@ def write_html_report(
     checklist_items: list[tuple[str, str, str | None]] = [
         (
             "install-109",
-            f"Verify VPX 10.9 x64 (BGFX) is installed in <code>{esc(root_label)}</code> alongside your existing 10.8 install (if not already installed, install and launch it once so it creates <code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code>). Settings stay isolated from 10.8; for a custom local folder pass <code>-PrefPath \"&lt;folder&gt;\"</code> instead of placing an empty <code>VPinballX.ini</code> next to the exe.",
+            vpx109_layout.install_note_html(root_label),
             None,
         ),
         (
@@ -8347,7 +8381,7 @@ def write_html_report(
                 "nix-dual-mode",
                 f"<strong>Dual-mode FullDMD (<code>.nix</code> static PNG + Popper <code>KeepDisplays</code> video) for {nix_tables} table(s):</strong> "
                 "Keep ScoreView in <strong>Windowed</strong> mode in both configs: for direct launches (<code>VPinballX.ini</code>), size the ScoreView window to your full 3rd screen (e.g. <code>1920x1080</code> at <code>X=0, Y=0</code>) so Nixie picks the 16:9 static FullDMD background from <code>&lt;TableName&gt;.nix</code>. "
-                "For PinUP Popper, copy <code>VPinballX.ini</code> &rarr; <code>VPinballX_Popper.ini</code>, set <code>[Global] ProfileName = _Popper</code> and size the <strong>Windowed</strong> ScoreView to your 4:1 DMD cutout so Popper's <code>KeepDisplays</code> video plays behind it, and launch VPX 10.9 from Popper with <code>-Ini \"%APPDATA%\\VPinballX\\10.9\\VPinballX_Popper.ini\" -play \"[GAMEFULLNAME]\"</code>.",
+                "For PinUP Popper, copy <code>VPinballX.ini</code> &rarr; <code>VPinballX_Popper.ini</code>, set <code>[Global] ProfileName = _Popper</code> and size the <strong>Windowed</strong> ScoreView to your 4:1 DMD cutout so Popper's <code>KeepDisplays</code> video plays behind it, and launch VPX 10.9 from Popper with " + vpx109_layout.popper_launch_html() + ".",
                 None,
             )
         )
@@ -8784,14 +8818,12 @@ def print_checklist(
     dof_block = format_dof_checklist_cli(dof_check)
     ini_cli = format_vpx109_ini_checklist_cli(vpx109_ini_check)
     ini_block = f"\n  9. {ini_cli}" if ini_cli else ""
+    install_cli = vpx109_layout.install_note_cli(str(root), str(source_vpx))
+    popper_cli = vpx109_layout.popper_emulator_cli().replace("{root}", str(root))
     print(
         f"""
 PinUP Popper checklist (this script does not edit PUPDatabase.db)
-  1. Verify VPX 10.9 x64 (BGFX) is installed in {root} alongside {source_vpx}
-     (if not already installed, install and launch it once so it creates
-     %AppData%\\VPinballX\\10.9\\VPinballX.ini isolated from 10.8). To use a
-     custom local settings folder instead, pass -PrefPath "<folder>" (do not
-     place an empty VPinballX.ini next to the exe).
+{install_cli}
   2. Run VPinballX_BGFX64.exe once. Set the Tables folder to {dest} and lay out
      the playfield, backglass, and ScoreView (DMD) once globally via F12 /
      Display Settings (keep ScoreView in Windowed mode). While a B2S table is
@@ -8803,9 +8835,7 @@ PinUP Popper checklist (this script does not edit PUPDatabase.db)
                   Frontend images from covering live B2S/PUP backglasses)
        Topper:    PUP = 20, Nixie = 10, Frontend = 0
      ScreenRes.txt is not copied.{sr_line}{dmd_line}
-  3. In Popper, add a new emulator. Point it at {root}. Do not reuse
-     Scripts\\vpx_launch.bat. Launch VPinballX_BGFX64.exe with -play "[GAMEFULLNAME]".
-     Turn on subfolder scanning when you import tables.
+{popper_cli}
   4. During the transition, widen the Visual Pinball playlist SQL so it includes
      both the 10.8 emulator id and the new 10.9 emulator id.
   5. Update PinUpMenu.exe for 10.9 raw keyboard input, or set RawKeyboard=0 in
@@ -8970,6 +9000,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--generate-nix", action="store_true", help="Generate dual-mode Nixie <TableName>.nix FullDMD layouts from Popper DMD media (16:9 static PNG for direct launch + 4:1 DMD-only for Popper .mp4; uses ffmpeg/PinUPSystem\\Recordings\\ffmpeg.exe if present)")
     parser.add_argument("--dmd-origin", default=None, help="Optional DMD monitor origin X,Y (e.g. 6400,0) for --migrate-dmd-positions when running off-cabinet (auto-detected on Windows or from VPX 10.9 VPinballX.ini)")
     parser.add_argument("--vpx109-ini", default=None, help="Optional path to VPX 10.9 global VPinballX.ini (auto-detected from %%APPDATA%%\\VPinballX\\10.9\\VPinballX.ini on Windows)")
+    parser.add_argument("--vpx109-root", default=None, help="Single-folder VPX 10.9 install, e.g. C:\\vPinball (program, Settings\\10.9 and Tables live under it)")
+    parser.add_argument("--vpx109-pref-path", default=None, help="Settings folder VPX 10.9 is started with via -PrefPath (default: <vpx109-root>\\Settings\\10.9)")
     parser.add_argument("--fix-vpx109-ini", action="store_true", help="Apply recommended Tier 1 fixes (ScoreView priorities, Windowed mode, DOFPath, Frontend TableFolders) to VPX 10.9 VPinballX.ini with an automatic timestamped backup")
     parser.add_argument("--self-test", action="store_true", help="Run parser checks and exit")
     return parser
@@ -9008,7 +9040,7 @@ def run_init(args: argparse.Namespace, explicit_dests: set[str] | None = None) -
     dest_tables = (
         args.dest_tables
         if (explicit_dests and "dest_tables" in explicit_dests)
-        else suggest_dest_tables(discovered, scan_root)
+        else suggest_dest_tables(discovered, scan_root, str(getattr(args, "vpx109_root", None) or ""))
     )
     mode = "hardlink" if args.hardlink else ("move" if args.move else "copy")
     content = render_config_ini(
@@ -9027,6 +9059,8 @@ def run_init(args: argparse.Namespace, explicit_dests: set[str] | None = None) -
         generate_nix=bool(args.generate_nix),
         dmd_origin=str(args.dmd_origin or ""),
         html_report=not args.no_html,
+        vpx109_root=str(getattr(args, "vpx109_root", None) or ""),
+        vpx109_pref_path=str(getattr(args, "vpx109_pref_path", None) or ""),
     )
     _atomic_write_bytes(out_path, content.encode("utf-8"))
     print(f"\nWrote config file: {out_path.resolve()}")
@@ -9180,6 +9214,8 @@ def run_interactive(args: argparse.Namespace) -> int:
             force_dmd_ini=force_dmd,
             generate_nix=gen_nix,
             dmd_origin=dmd_origin_str,
+            vpx109_root=str(getattr(args, "vpx109_root", None) or ""),
+            vpx109_pref_path=str(getattr(args, "vpx109_pref_path", None) or ""),
         )
         _atomic_write_bytes(config_path, content.encode("utf-8"))
         print(f"Saved {config_path}")
@@ -11073,6 +11109,7 @@ def run_self_test() -> int:
         _plan_cleanup_empty_pup(p_after)
         mig_after, part_after = detect_existing_migrations([p_after])
         assert "Bad Cats" in mig_after and not part_after, (mig_after, part_after)
+    vpx109_layout.integration_self_test(sys.modules[__name__])
     print("self-test passed")
     return 0
 

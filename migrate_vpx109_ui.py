@@ -41,6 +41,7 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 import migrate_vpx109 as core
+import vpx109_layout
 
 
 PRIMARY_PATH_KEYS: tuple[str, ...] = (
@@ -486,13 +487,7 @@ def _build_checklist(
     items: list[dict[str, Any]] = [
         {
             "id": "install-109",
-            "html": (
-                f"Verify VPX 10.9 x64 (BGFX) is installed in <code>{esc(root_label)}</code> alongside your "
-                "existing 10.8 install (if not already installed, install and launch it once so it creates "
-                "<code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code>). Settings stay isolated from 10.8; "
-                "for a custom local folder pass <code>-PrefPath \"&lt;folder&gt;\"</code> instead of "
-                "placing an empty <code>VPinballX.ini</code> next to the exe."
-            ),
+            "html": vpx109_layout.install_note_html(root_label),
             "jump": None,
         },
         {
@@ -566,7 +561,8 @@ def _build_checklist(
                     "<code>[Global] ProfileName = _Popper</code> and size the <strong>Windowed</strong> "
                     "ScoreView to your 4:1 DMD cutout so Popper's <code>KeepDisplays</code> video plays behind "
                     "it, and launch VPX 10.9 from Popper with "
-                    "<code>-Ini \"%APPDATA%\\VPinballX\\10.9\\VPinballX_Popper.ini\" -play \"[GAMEFULLNAME]\"</code>."
+                    + vpx109_layout.popper_launch_html()
+                    + "."
                 ),
                 "jump": None,
             }
@@ -663,6 +659,8 @@ class MigratorAppState:
         self.paths: dict[str, str] = {k: "" for k, _lbl, _kind in core.PATH_CONFIG_KEYS}
         self.paths["dest_tables"] = ""
         self.paths["report"] = ""
+        self.paths["vpx109_root"] = ""
+        self.paths["vpx109_pref_path"] = ""
         self._last_suggested_dest: str = ""
         self.provenance: dict[str, str] = {}
         self.options: dict[str, Any] = _default_options()
@@ -728,6 +726,11 @@ class MigratorAppState:
         args.dest_tables = dest_val
         rep_val = (paths.get("report") or "").strip()
         args.report = rep_val or None
+        args.vpx109_root = (paths.get("vpx109_root") or "").strip() or None
+        args.vpx109_pref_path = (paths.get("vpx109_pref_path") or "").strip() or None
+        vpx109_layout.set_active(
+            vpx109_layout.layout_from_values(args.vpx109_root, args.vpx109_pref_path)
+        )
         args.scan_root = self.scan_root or None
 
         mode = str(options.get("mode", "copy")).strip().casefold()
@@ -775,7 +778,9 @@ class MigratorAppState:
                 else:
                     self.paths[key] = ""
                     self.provenance[key] = "not found"
-            suggested_dest = core.suggest_dest_tables(discovered, scan_root=scan_root)
+            suggested_dest = core.suggest_dest_tables(
+                discovered, scan_root=scan_root, root=self.paths.get("vpx109_root", "")
+            )
             current_dest = (self.paths.get("dest_tables") or "").strip()
             if current_dest in {"", core.DEFAULT_DEST_TABLES, self._last_suggested_dest}:
                 self.paths["dest_tables"] = suggested_dest
@@ -797,6 +802,8 @@ class MigratorAppState:
             if loaded.paths.get("dest_tables"):
                 self.paths["dest_tables"] = loaded.paths["dest_tables"]
             self.paths["report"] = loaded.paths.get("report", "")
+            self.paths["vpx109_root"] = loaded.vpx109.get("root", "")
+            self.paths["vpx109_pref_path"] = loaded.vpx109.get("pref_path", "")
             opts = _default_options()
             for opt_key in opts:
                 if opt_key in loaded.options:
@@ -822,6 +829,9 @@ class MigratorAppState:
                     self.provenance[key] = self.provenance.get(key, "manual")
             self.paths["dest_tables"] = (paths.get("dest_tables") or "").strip() or core.DEFAULT_DEST_TABLES
             self.paths["report"] = (paths.get("report") or "").strip()
+            for v_key in ("vpx109_root", "vpx109_pref_path"):
+                if v_key in paths:
+                    self.paths[v_key] = (paths.get(v_key) or "").strip()
             for k in _default_options():
                 if k in options:
                     self.options[k] = options[k]
@@ -857,6 +867,8 @@ class MigratorAppState:
                 generate_nix=bool(self.options.get("generate_nix", False)),
                 dmd_origin=str(self.options.get("dmd_origin", "") or ""),
                 html_report=bool(self.options.get("html_report", True)),
+                vpx109_root=self.paths.get("vpx109_root", ""),
+                vpx109_pref_path=self.paths.get("vpx109_pref_path", ""),
             )
             if self.paths["report"]:
                 content = content.replace("report =\n", f"report = {self.paths['report']}\n", 1)
@@ -915,7 +927,7 @@ class MigratorAppState:
             "orphans": list(self.last_orphans),
             "report_paths": dict(self.last_report_paths),
             "hardlink_issue": self._hardlink_issue(),
-            "vpx109_ini_check": core.vpx109_ini_check_to_dict(self.last_vpx109_ini_check),
+            "vpx109_ini_check": self._ini_payload(self.last_vpx109_ini_check),
         }
 
     def get_state_payload(self, include_tables: bool = True) -> dict[str, Any]:
@@ -976,6 +988,9 @@ class MigratorAppState:
                 self.paths["dest_tables"] = (paths.get("dest_tables") or "").strip() or core.DEFAULT_DEST_TABLES
             if "report" in paths:
                 self.paths["report"] = (paths.get("report") or "").strip()
+            for v_key in ("vpx109_root", "vpx109_pref_path"):
+                if v_key in paths:
+                    self.paths[v_key] = (paths.get(v_key) or "").strip()
             for k in _default_options():
                 if k in options:
                     self.options[k] = options[k]
@@ -1243,7 +1258,8 @@ class MigratorAppState:
                 Path(self.paths["dest_tables"]) if self.paths.get("dest_tables") else None
             )
             explicit = Path(ini_path_str.strip()) if ini_path_str.strip() else None
-            ini_path = core.find_vpx109_ini(explicit, dest_tables)
+            wiz = self._wiz_layout()
+            ini_path = core.find_vpx109_ini(explicit, dest_tables, wiz.pref_path)
             vpx_root = Path(self.paths["source_vpx"]) if self.paths.get("source_vpx") else None
             is_backup = core._is_backup_source(vpx_root, self.scan_root) if explicit is None else False
             check = core.inspect_vpx109_ini(
@@ -1254,8 +1270,54 @@ class MigratorAppState:
                 display_ids_by_origin=self.last_vpx109_display_ids,
                 off_cabinet=is_backup,
             )
+            check.warnings = vpx109_layout.health_warnings(wiz, ini_path)
             self.last_vpx109_ini_check = check
-            return {"vpx109_ini_check": core.vpx109_ini_check_to_dict(check)}
+            return {"vpx109_ini_check": self._ini_payload(check)}
+
+    def set_vpx109_paths(self, paths: Any) -> None:
+        """Take over the install / settings folders typed in the page (before a re-check)."""
+
+        if not isinstance(paths, dict):
+            return
+        with self.lock:
+            for v_key in ("vpx109_root", "vpx109_pref_path"):
+                if v_key in paths:
+                    self.paths[v_key] = str(paths.get(v_key) or "").strip()
+
+    def _wiz_layout(self) -> "vpx109_layout.Vpx109Layout":
+        lay = vpx109_layout.layout_from_values(
+            self.paths.get("vpx109_root", ""), self.paths.get("vpx109_pref_path", "")
+        )
+        vpx109_layout.set_active(lay)
+        return lay
+
+    def _ini_payload(self, check: core.Vpx109IniCheckResult | None) -> dict[str, Any] | None:
+        data = core.vpx109_ini_check_to_dict(check)
+        if data is None or check is None:
+            return data
+        lay = self._wiz_layout()
+        data["pref_ini"] = lay.ini if lay.pref_path else ""
+        data["can_save_to_pref"] = bool(
+            lay.pref_path
+            and check.ini_path is not None
+            and check.exists
+            and vpx109_layout.ini_outside_pref_note(check.ini_path, lay)
+        )
+        return data
+
+    def save_ini_to_pref(self) -> dict[str, Any]:
+        """Save the checked (fixed) ``VPinballX.ini`` as ``<pref_path>\\VPinballX.ini`` with a backup."""
+
+        with self.lock:
+            chk = self.last_vpx109_ini_check
+            if chk is None or chk.ini_path is None:
+                raise ValueError("Check a VPinballX.ini first.")
+            lay = self._wiz_layout()
+            dest, backup = vpx109_layout.copy_ini_to_pref(chk.ini_path, lay)
+        res = self.check_vpx109_ini(str(dest))
+        res["saved_to"] = str(dest)
+        res["backup_path"] = str(backup) if backup else ""
+        return res
 
     def apply_vpx109_ini_fixes(
         self, fix_ids: list[str], ini_path_str: str = ""
@@ -1274,7 +1336,7 @@ class MigratorAppState:
                 self.last_vpx109_ini_check.ini_path
                 if self.last_vpx109_ini_check is not None
                 else None
-            ) or core.find_vpx109_ini(None, dest_tables)
+            ) or core.find_vpx109_ini(None, dest_tables, self._wiz_layout().pref_path)
             if ini_path is None or not ini_path.is_file():
                 raise ValueError("VPinballX.ini not found. Specify its path first.")
             current_check = core.inspect_vpx109_ini(
@@ -1304,7 +1366,7 @@ class MigratorAppState:
                     f"Updated {keys_updated} setting(s) in {ini_path.name} "
                     f"(backup saved as {backup_path.name})."
                 ),
-                "vpx109_ini_check": core.vpx109_ini_check_to_dict(refreshed),
+                "vpx109_ini_check": self._ini_payload(refreshed),
             }
 
     def set_transfer_mode(self, mode: str) -> dict[str, Any]:
@@ -1781,6 +1843,22 @@ def render_spa_html(
   <div class="lockable">
     <div class="grid-2" style="margin-bottom:12px;">
       <div class="field">
+        <label><span>VPX 10.9 Install Folder</span><span class="status-dot">optional: single-folder install</span></label>
+        <div class="input-row">
+          <input id="path-vpx109_root" type="text" placeholder="C:\vPinball">
+          <button type="button" class="btn-sm browse-btn" data-browse="vpx109_root" data-kind="dir">Browse&hellip;</button>
+        </div>
+      </div>
+      <div class="field">
+        <label><span>VPX 10.9 Settings Folder (-PrefPath)</span><span class="status-dot">default: install folder\Settings\10.9</span></label>
+        <div class="input-row">
+          <input id="path-vpx109_pref_path" type="text" placeholder="C:\vPinball\Settings\10.9">
+          <button type="button" class="btn-sm browse-btn" data-browse="vpx109_pref_path" data-kind="dir">Browse&hellip;</button>
+        </div>
+      </div>
+    </div>
+    <div class="grid-2" style="margin-bottom:12px;">
+      <div class="field">
         <label><span>Destination VPX 10.9 Tables Folder</span><span class="status-dot">target directory</span></label>
         <div class="input-row">
           <input id="path-dest_tables" type="text" placeholder="C:\VisualPinball109\Tables">
@@ -1892,6 +1970,8 @@ def render_spa_html(
         <button id="btn-apply-vpx109-ini" type="button" class="btn-primary btn-sm">Apply Selected Fixes (creates backup)</button>
       </div>
       <div id="vpx109-ini-status" class="muted" style="font-size:12px; margin-bottom:8px;"></div>
+      <div id="vpx109-ini-warnings" style="font-size:12px; margin-bottom:8px;"></div>
+      <button id="btn-save-ini-to-pref" type="button" class="btn-sm" style="display:none; margin-bottom:8px;">Save this file as the settings file VPX reads</button>
       <div id="vpx109-ini-fixes" class="chk-list" style="padding:0;"></div>
     </div>
   </details>
@@ -2088,6 +2168,8 @@ def render_spa_html(
   function collectPaths() {{
     const out = {{
       dest_tables: document.getElementById('path-dest_tables').value.trim(),
+      vpx109_root: document.getElementById('path-vpx109_root').value.trim(),
+      vpx109_pref_path: document.getElementById('path-vpx109_pref_path').value.trim(),
       report: (appState && appState.paths && appState.paths.report) || '',
     }};
     document.querySelectorAll('input[data-path-key]').forEach(inp => {{
@@ -2260,7 +2342,7 @@ def render_spa_html(
     const inputEl = getTargetInput(fsCtx.targetKey);
     if (chosen && inputEl) {{
       inputEl.value = chosen;
-      if (fsCtx.targetKey !== 'scan_root' && fsCtx.targetKey !== 'config_path' && fsCtx.targetKey !== 'dest_tables') {{
+      if (fsCtx.targetKey !== 'scan_root' && fsCtx.targetKey !== 'config_path' && fsCtx.targetKey !== 'dest_tables' && fsCtx.targetKey !== 'vpx109_root' && fsCtx.targetKey !== 'vpx109_pref_path') {{
         refreshPathStatuses();
       }}
     }}
@@ -2375,6 +2457,13 @@ def render_spa_html(
     }}
     box.style.display = 'block';
     pathEl.value = chk.ini_path || '';
+    const warnEl = document.getElementById('vpx109-ini-warnings');
+    const warns = chk.warnings || [];
+    warnEl.innerHTML = warns.map(w => `<div style="color:var(--warn); margin-bottom:4px;"><strong>Warning:</strong> ${{esc(w)}}</div>`).join('');
+    if (warns.length) box.open = true;
+    const saveBtn = document.getElementById('btn-save-ini-to-pref');
+    saveBtn.style.display = chk.can_save_to_pref ? 'inline-block' : 'none';
+    if (chk.can_save_to_pref) saveBtn.textContent = 'Save this file as ' + (chk.pref_ini || 'the settings file VPX reads');
     if (!chk.exists) {{
       badge.className = 'badge b-shared';
       badge.textContent = chk.off_cabinet ? 'Not verified (backup / off-cabinet)' : 'Not found';
@@ -2382,7 +2471,7 @@ def render_spa_html(
       if (chk.off_cabinet) {{
         statusEl.innerHTML = '<strong>Warning:</strong> Scanning a backup drive or running off-cabinet &mdash; cannot verify your cabinet&#39;s <code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code>. Install and launch VPX 10.9 once on your cabinet and run the migrator there (or enter a copied <code>VPinballX.ini</code> path above and click <strong>Re-check</strong>).';
       }} else {{
-        statusEl.innerHTML = '<strong>Recommended:</strong> <code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code> was not found. Install and launch VPX 10.9 once before migrating so it creates <code>VPinballX.ini</code> with your cabinet monitors, then click <strong>Re-check</strong> (or enter a custom <code>-PrefPath</code> path above).';
+        statusEl.innerHTML = '<strong>Recommended:</strong> <code>' + esc(chk.pref_ini || '%APPDATA%\\VPinballX\\10.9\\VPinballX.ini') + '</code> was not found. Install and launch VPX 10.9 once before migrating so it creates <code>VPinballX.ini</code> with your cabinet monitors, then click <strong>Re-check</strong> (or enter a custom <code>-PrefPath</code> path above).';
       }}
       listEl.innerHTML = '';
       btnApply.disabled = true;
@@ -2838,6 +2927,8 @@ def render_spa_html(
     document.getElementById('config-path').value = appState.config_path || 'migrate_vpx109.ini';
     document.getElementById('scan-root').value = appState.scan_root || '';
     document.getElementById('path-dest_tables').value = (appState.paths && appState.paths.dest_tables) || '';
+    document.getElementById('path-vpx109_root').value = (appState.paths && appState.paths.vpx109_root) || '';
+    document.getElementById('path-vpx109_pref_path').value = (appState.paths && appState.paths.vpx109_pref_path) || '';
     renderPathFields(appState.path_meta, appState.paths, appState.has_browse);
     applyOptionsToUI(appState.options);
     updateProgressUI(appState.job);
@@ -2881,10 +2972,21 @@ def render_spa_html(
       const iniPath = document.getElementById('vpx109-ini-path').value.trim();
       const res = await api('/api/check-vpx109-ini', {{
         method: 'POST',
-        body: JSON.stringify({{ ini_path: iniPath }}),
+        body: JSON.stringify({{ ini_path: iniPath, paths: collectPaths() }}),
       }});
       if (appState.scan_summary) appState.scan_summary.vpx109_ini_check = res.vpx109_ini_check;
       renderVpx109IniCheck(res.vpx109_ini_check);
+    }} catch (err) {{
+      showBanner(err.message, 'err');
+    }}
+  }});
+  document.getElementById('btn-save-ini-to-pref').addEventListener('click', async () => {{
+    hideBanner();
+    try {{
+      const res = await api('/api/save-ini-to-pref', {{ method: 'POST', body: JSON.stringify({{ paths: collectPaths() }}) }});
+      if (appState.scan_summary) appState.scan_summary.vpx109_ini_check = res.vpx109_ini_check;
+      renderVpx109IniCheck(res.vpx109_ini_check);
+      showBanner('Saved ' + res.saved_to + (res.backup_path ? ' (previous file kept as ' + res.backup_path + ')' : ''), 'ok');
     }} catch (err) {{
       showBanner(err.message, 'err');
     }}
@@ -2960,6 +3062,8 @@ def render_spa_html(
       }});
       appState = Object.assign(appState, res);
       document.getElementById('path-dest_tables').value = res.paths.dest_tables || '';
+      document.getElementById('path-vpx109_root').value = res.paths.vpx109_root || '';
+      document.getElementById('path-vpx109_pref_path').value = res.paths.vpx109_pref_path || '';
       renderPathFields(res.path_meta, res.paths, res.has_browse);
       applyOptionsToUI(res.options);
       showBanner('Loaded configuration from ' + res.config_path, 'ok');
@@ -3377,8 +3481,13 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     self._send_json({"ok": True})
                     return
                 if path == "/api/check-vpx109-ini":
+                    state.set_vpx109_paths(body.get("paths"))
                     res = state.check_vpx109_ini(str(body.get("ini_path") or ""))
                     self._send_json(res)
+                    return
+                if path == "/api/save-ini-to-pref":
+                    state.set_vpx109_paths(body.get("paths"))
+                    self._send_json(state.save_ini_to_pref())
                     return
                 if path == "/api/fix-vpx109-ini":
                     fix_ids = body.get("fix_ids") or []
