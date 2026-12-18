@@ -1,0 +1,617 @@
+#!/usr/bin/env python3
+"""VPX Migration Wizard: add or update the "Visual Pinball X 10.9" emulator in Popper's database.
+
+Optional ("Backup + auto-update").  Popper keeps its emulators in the ``Emulators`` table of
+``PUPDatabase.db``.  This module
+
+* refuses to run while Popper is running,
+* backs up the database first and checks the copy,
+* clones the existing 10.8 VPX emulator row as the template (so every column the installed Popper
+  version has gets a valid value), changes only the columns that must differ,
+* shows the full before/after and writes only when the caller confirms,
+* writes one row in one transaction, re-reads it, runs ``PRAGMA integrity_check`` and puts the
+  backup back automatically if anything is wrong.
+
+It never touches the 10.8 emulator row, the ``Games`` table, playlists or any other table.
+Standard library only (Python 3.9+).
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+import sqlite3
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+import vpx109_install as inst
+import vpx109_layout as lay
+
+EMU_NAME = "Visual Pinball X 10.9"
+MARKER_NOTE = "Added by VPX Migration Wizard"
+EXE_RE = re.compile(r'"?([^\s"]*?)VPinballX[A-Za-z0-9_]*\.exe"?', re.IGNORECASE)
+POPPER_PROCESSES = {"pinupmenu.exe", "pinuppopper.exe", "pinupplayer.exe"}
+
+
+# --------------------------------------------------------------------------- data
+
+
+@dataclass
+class PopperPlan:
+    db_path: str
+    layout: lay.Vpx109Layout
+    mode: str = "insert"  # insert | update
+    can_auto: bool = True
+    reason: str = ""  # why auto is not possible
+    columns: list[str] = field(default_factory=list)
+    template: dict[str, Any] = field(default_factory=dict)  # the 10.8 row (read-only)
+    before: dict[str, Any] | None = None  # our existing row (update mode)
+    after: dict[str, Any] = field(default_factory=dict)
+    changes: list[tuple[str, str, str]] = field(default_factory=list)  # column, before, after
+    manual_script: str = ""
+    notes: list[str] = field(default_factory=list)
+    pk: str = "EMUID"
+    emu_id: int | None = None
+
+
+# --------------------------------------------------------------------------- db helpers
+
+
+def _open_ro(db: Path) -> sqlite3.Connection:
+    return sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)
+
+
+def _columns(con: sqlite3.Connection) -> list[tuple[str, str, int]]:
+    """``(name, declared type, pk flag)`` for the Emulators table."""
+
+    return [(str(r[1]), str(r[2]).upper(), int(r[5])) for r in con.execute("PRAGMA table_info(Emulators)")]
+
+
+def _s(value: Any) -> str:
+    return "" if value is None else str(value)
+
+
+def popper_running(lister: Callable[[], set[str]] | None = None) -> list[str]:
+    found = (lister or inst.list_processes)()
+    return sorted(n for n in found if n in POPPER_PROCESSES or n.startswith("pupcloud"))
+
+
+def backup_database(db: Path) -> Path:
+    """Copy the database (and any -wal / -shm) to ``<db>.bak-<stamp>`` and check the copy."""
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    bak = db.with_name(f"{db.name}.bak-{stamp}")
+    n = 2
+    while bak.exists():
+        bak = db.with_name(f"{db.name}.bak-{stamp}-{n}")
+        n += 1
+    shutil.copy2(db, bak)
+    for suffix in ("-wal", "-shm"):
+        side = Path(str(db) + suffix)
+        if side.is_file():
+            shutil.copy2(side, Path(str(bak) + suffix))
+    con = _open_ro(bak)
+    try:
+        res = con.execute("PRAGMA integrity_check").fetchone()
+        if not res or str(res[0]).casefold() != "ok":
+            raise OSError(f"the backup {bak.name} did not pass the integrity check; nothing was changed")
+        con.execute("SELECT COUNT(*) FROM Emulators").fetchone()
+    except sqlite3.Error as exc:
+        raise OSError(f"the backup {bak.name} cannot be read ({exc}); nothing was changed") from exc
+    finally:
+        con.close()
+    return bak
+
+
+def restore_database(db: Path, backup: Path, *, process_lister: Callable[[], set[str]] | None = None) -> Path:
+    """Put ``backup`` back as ``db``.  The current file is kept as ``<db>.before-restore-<stamp>``."""
+
+    hits = popper_running(process_lister)
+    if hits:
+        raise OSError("Close Popper first: " + ", ".join(hits))
+    if not backup.is_file():
+        raise OSError(f"{backup} does not exist")
+    con = _open_ro(backup)
+    try:
+        res = con.execute("PRAGMA integrity_check").fetchone()
+        if not res or str(res[0]).casefold() != "ok":
+            raise OSError(f"{backup.name} did not pass the integrity check; not restoring it")
+    except sqlite3.Error as exc:
+        raise OSError(f"{backup.name} is not a readable database ({exc})") from exc
+    finally:
+        con.close()
+    keep = db.with_name(f"{db.name}.before-restore-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+    if db.is_file():
+        shutil.copy2(db, keep)
+    _copy_over(backup, db)
+    return keep
+
+
+def _copy_over(backup: Path, db: Path) -> None:
+    for suffix in ("-wal", "-shm"):
+        side = Path(str(db) + suffix)
+        side.unlink(missing_ok=True)
+    shutil.copy2(backup, db)
+    for suffix in ("-wal", "-shm"):
+        side_bak = Path(str(backup) + suffix)
+        if side_bak.is_file():
+            shutil.copy2(side_bak, Path(str(db) + suffix))
+
+
+# --------------------------------------------------------------------------- script rewriting
+
+
+def rewrite_script(text: str, layout: lay.Vpx109Layout, popper_ini: bool = False) -> tuple[str, bool]:
+    """Point a launch/close script at the 10.9 exe. ``(new text, recognised)``.
+
+    Recognised means the script contains a ``VPinballX*.exe`` call.  The exe path becomes
+    ``<root>\\VPinballX_BGFX64.exe``, ``-PrefPath`` (and ``-Ini``) are added right after it unless
+    present, and the table argument becomes ``[GAMEFULLNAME]``.
+    """
+
+    if not EXE_RE.search(text):
+        return text, False
+
+    def fix_line(line: str) -> str:
+        if not EXE_RE.search(line):
+            return line
+        extra = ""
+        low = line.casefold()
+        if layout.pref_path and "-prefpath" not in low:
+            extra += f' -PrefPath "{layout.pref_path}"'
+        if popper_ini and "-ini" not in low:
+            extra += f' -Ini "{layout.popper_ini}"'
+        out = EXE_RE.sub(lambda m: f'"{layout.exe}"{extra}', line, count=1)
+        out = re.sub(r'(-play\s+"?)\[GAMENAME\](")?', lambda m: f'{m.group(1)}[GAMEFULLNAME]{m.group(2) or ""}', out, flags=re.IGNORECASE)
+        return out
+
+    lines = text.splitlines(keepends=True)
+    return "".join(fix_line(ln) for ln in lines), True
+
+
+# --------------------------------------------------------------------------- plan
+
+
+def _find_template(rows: list[dict[str, Any]], cols: list[str]) -> dict[str, Any] | None:
+    """The legacy VPX row: name mentions Visual Pinball, not 10.9 and not ours."""
+
+    for row in rows:
+        name = _s(row.get("EmuName"))
+        if "visual pinball" in name.casefold() and "10.9" not in name:
+            return row
+    return None
+
+
+def _is_ours(row: dict[str, Any], layout: lay.Vpx109Layout) -> bool:
+    if _s(row.get("EmuName")).strip() != EMU_NAME:
+        return False
+    if MARKER_NOTE.casefold() in _s(row.get("Description")).casefold():
+        return True
+    return lay.same_path(_s(row.get("DirGames")), layout.tables)
+
+
+def plan_popper(
+    db: Path,
+    layout: lay.Vpx109Layout,
+    popper_media_visual_pinball: str = "",
+    *,
+    popper_ini: bool = False,
+) -> PopperPlan:
+    plan = PopperPlan(db_path=str(db), layout=layout)
+    if not db.is_file():
+        plan.can_auto, plan.reason = False, f"{db} does not exist"
+        return plan
+    if not layout.root:
+        plan.can_auto, plan.reason = False, "set the install folder first"
+        return plan
+    try:
+        con = _open_ro(db)
+    except sqlite3.Error as exc:
+        plan.can_auto, plan.reason = False, f"cannot open the database ({exc})"
+        return plan
+    try:
+        meta = _columns(con)
+        if not meta:
+            plan.can_auto, plan.reason = False, "the database has no Emulators table"
+            return plan
+        plan.columns = [m[0] for m in meta]
+        pk_cols = [m[0] for m in meta if m[2] == 1]
+        plan.pk = pk_cols[0] if pk_cols else next((c for c in plan.columns if c.casefold() == "emuid"), plan.columns[0])
+        cur = con.execute("SELECT * FROM Emulators ORDER BY 1")
+        names = [d[0] for d in cur.description]
+        rows = [dict(zip(names, r)) for r in cur.fetchall()]
+    except sqlite3.Error as exc:
+        plan.can_auto, plan.reason = False, f"cannot read the Emulators table ({exc})"
+        return plan
+    finally:
+        con.close()
+
+    colset = {c.casefold(): c for c in plan.columns}
+    if "emuname" not in colset:
+        plan.can_auto, plan.reason = False, "the Emulators table has no EmuName column"
+        return plan
+    template = _find_template(rows, plan.columns)
+    if template is None:
+        plan.can_auto, plan.reason = False, "no Visual Pinball 10.8 emulator was found to copy"
+        return plan
+    plan.template = dict(template)
+    ours = next((r for r in rows if _is_ours(r, layout)), None)
+    base = dict(ours if ours is not None else template)
+    if ours is not None:
+        plan.mode, plan.before, plan.emu_id = "update", dict(ours), ours.get(plan.pk)
+    new = dict(base)
+
+    def put(name: str, value: Any) -> None:
+        col = colset.get(name.casefold())
+        if col is not None:
+            new[col] = value
+
+    put("EmuName", EMU_NAME)
+    put("EmuDisplay", EMU_NAME)
+    put("EmuLaunchDir", layout.root)
+    put("DirGames", layout.tables)
+    put("DirRoms", "")
+    if popper_media_visual_pinball:
+        put("DirMedia", popper_media_visual_pinball)
+    # subfolder scan: any column that says so; keep the template's type (0/1 or 'true')
+    sub_cols = [c for c in plan.columns if "subfolder" in c.casefold() or "recurs" in c.casefold()]
+    for c in sub_cols:
+        old = template.get(c)
+        new[c] = "true" if isinstance(old, str) and old.casefold() in {"true", "false"} else 1
+    if not sub_cols:
+        plan.notes.append("No sub-folder scan column was found: tick 'subfolders' for the new emulator in Popper.")
+    if "description" in colset:
+        new[colset["description"]] = MARKER_NOTE
+    if plan.pk in new and plan.mode == "insert":
+        new[plan.pk] = None  # SQLite assigns EMUID
+
+    # scripts: any other text column that calls a VPinballX*.exe
+    unrecognised: list[str] = []
+    for col in plan.columns:
+        if col == plan.pk or col.casefold() in {"emuname", "emudisplay", "emulaunchdir", "dirgames", "dirroms", "dirmedia", "description"}:
+            continue
+        val = new.get(col)
+        if not isinstance(val, str) or not val.strip():
+            continue
+        if "script" in col.casefold() or EXE_RE.search(val):
+            fixed, recognised = rewrite_script(val, layout, popper_ini)
+            if recognised:
+                new[col] = fixed
+            elif "launch" in col.casefold() and "script" in col.casefold():
+                unrecognised.append(col)
+                plan.manual_script += f"[{col}]\n{val}\n"
+    if unrecognised:
+        plan.can_auto = False
+        plan.reason = (
+            "the launch script is not in a form the wizard recognises ("
+            + ", ".join(unrecognised)
+            + "); add the emulator by hand in Popper's setup and paste the values shown"
+        )
+    plan.after = new
+    for col in plan.columns:
+        b = _s((plan.before or {}).get(col)) if plan.before is not None else _s(template.get(col))
+        a = _s(new.get(col))
+        if col == plan.pk:
+            continue
+        if plan.mode == "insert" or a != b:
+            if a != _s(template.get(col)) or plan.mode == "update":
+                plan.changes.append((col, b, a))
+    return plan
+
+
+def format_before_after(plan: PopperPlan) -> str:
+    out = [f"Popper database: {plan.db_path}"]
+    if not plan.can_auto:
+        out.append(f"  Not automatic: {plan.reason}")
+        if plan.manual_script:
+            out.append("  Existing script:\n" + plan.manual_script)
+        return "\n".join(out)
+    out.append(
+        "  Update the emulator this wizard added before:"
+        if plan.mode == "update"
+        else "  Add a new emulator (copy of your 10.8 VPX emulator with these columns changed):"
+    )
+    if not plan.changes:
+        out.append("  (nothing to change)")
+    for col, before, after in plan.changes:
+        out.append(f"  {col}:")
+        out.append(f"      before: {before if before != '' else '(empty)'}")
+        out.append(f"      after:  {after if after != '' else '(empty)'}")
+    out.extend("  Note: " + n for n in plan.notes)
+    out.append("  The 10.8 emulator row, the Games table and all playlists stay untouched.")
+    return "\n".join(out)
+
+
+def plan_to_dict(plan: PopperPlan) -> dict[str, Any]:
+    return {
+        "db_path": plan.db_path,
+        "mode": plan.mode,
+        "can_auto": plan.can_auto,
+        "reason": plan.reason,
+        "manual_script": plan.manual_script,
+        "notes": list(plan.notes),
+        "changes": [{"column": c, "before": b, "after": a} for c, b, a in plan.changes],
+    }
+
+
+# --------------------------------------------------------------------------- apply
+
+
+def apply_popper(
+    plan: PopperPlan,
+    *,
+    process_lister: Callable[[], set[str]] | None = None,
+) -> tuple[Path, str]:
+    """Write the emulator row.  Returns ``(backup path, message)``.  Restores the backup on failure."""
+
+    if not plan.can_auto:
+        raise OSError(f"not automatic: {plan.reason}")
+    hits = popper_running(process_lister)
+    if hits:
+        raise OSError("Close Popper first (it holds the database open): " + ", ".join(hits))
+    db = Path(plan.db_path)
+    backup = backup_database(db)
+    try:
+        con = sqlite3.connect(str(db), isolation_level=None, timeout=10)
+        try:
+            con.execute("BEGIN IMMEDIATE")
+            if plan.mode == "update":
+                cols = [c for c in plan.columns if c != plan.pk]
+                sets = ", ".join(f'"{c}" = ?' for c in cols)
+                con.execute(
+                    f'UPDATE Emulators SET {sets} WHERE "{plan.pk}" = ?',
+                    [plan.after.get(c) for c in cols] + [plan.emu_id],
+                )
+            else:
+                cols = [c for c in plan.columns if c != plan.pk]
+                names = ", ".join(f'"{c}"' for c in cols)
+                marks = ", ".join("?" for _ in cols)
+                con.execute(f"INSERT INTO Emulators ({names}) VALUES ({marks})", [plan.after.get(c) for c in cols])
+            con.execute("COMMIT")
+        except BaseException:
+            try:
+                con.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            con.close()
+        problem = verify_written(plan)
+    except (sqlite3.Error, OSError) as exc:
+        problem = f"write failed: {exc}"
+    if problem:
+        _copy_over(backup, db)
+        raise OSError(f"{problem}. The backup {backup.name} was put back; nothing is changed.")
+    return backup, (
+        f"{'Updated' if plan.mode == 'update' else 'Added'} the '{EMU_NAME}' emulator. Backup: {backup}. "
+        "In Popper run Games Manager > Scan for new games on the new emulator."
+    )
+
+
+def verify_written(plan: PopperPlan) -> str:
+    """Re-open read-only, check the row and the database. Returns a problem text or ''."""
+
+    con = _open_ro(Path(plan.db_path))
+    try:
+        res = con.execute("PRAGMA integrity_check").fetchone()
+        if not res or str(res[0]).casefold() != "ok":
+            return "the database did not pass the integrity check after writing"
+        cur = con.execute("SELECT * FROM Emulators WHERE EmuName = ?", (EMU_NAME,))
+        names = [d[0] for d in cur.description]
+        rows = [dict(zip(names, r)) for r in cur.fetchall()]
+    except sqlite3.Error as exc:
+        return f"cannot re-read the database ({exc})"
+    finally:
+        con.close()
+    mine = [r for r in rows if _is_ours(r, plan.layout)]
+    if len(mine) != 1:
+        return f"expected one '{EMU_NAME}' row after writing, found {len(mine)}"
+    for col, _before, after in plan.changes:
+        if _s(mine[0].get(col)) != after:
+            return f"column {col} was not written as planned"
+    return ""
+
+
+# --------------------------------------------------------------------------- CLI
+
+
+def run_popper_cli(core: Any, args: Any, *, assume_yes: bool = False, input_fn: Callable[[str], str] = input) -> int:
+    """``--popper-emulator auto`` (dry run unless ``--execute``) and ``--restore-popper-db``."""
+
+    restore = getattr(args, "restore_popper_db", None)
+    paths = {k: str(getattr(args, k, "") or "") for k, _l, _k in core.PATH_CONFIG_KEYS}
+    if not paths.get("source_popper_db"):
+        found = core.discover_cabinet(scan_root=None, explicit_popper_db=None)
+        paths = {k: str(v.path) for k, v in found.items() if v.path is not None}
+    db_raw = paths.get("source_popper_db", "")
+    if not db_raw:
+        print("ERROR: PUPDatabase.db was not found; pass --source-popper-db.")
+        return 2
+    db = Path(db_raw)
+    if restore:
+        try:
+            keep = restore_database(db, Path(restore))
+        except OSError as exc:
+            print(f"ERROR: {exc}")
+            return 1
+        print(f"Restored {db} from {restore}. The file it replaced is kept as {keep}.")
+        return 0
+    layout = lay.layout_from_args(args)
+    media = lay.join_path(paths["source_popper_media"], "Visual Pinball X") if paths.get("source_popper_media") else ""
+    plan = plan_popper(db, layout, media)
+    print(format_before_after(plan))
+    if not plan.can_auto:
+        print(inst.format_popper_manual(layout, inst.InstallInputs(layout.root, "", popper_media=paths.get("source_popper_media", ""))))
+        return 2
+    if not getattr(args, "execute", False):
+        print("\n[DRY-RUN] Nothing was written. Add --execute to write after a backup.")
+        return 0
+    if not assume_yes and input_fn("\nWrite this to the Popper database after a backup? [y/N] ").strip().casefold() not in {"y", "yes"}:
+        print("Cancelled; nothing was changed.")
+        return 1
+    try:
+        _bak, msg = apply_popper(plan)
+    except OSError as exc:
+        print(f"ERROR: {exc}")
+        return 1
+    print(msg)
+    return 0
+
+
+# --------------------------------------------------------------------------- self test
+
+
+def _make_db(path: Path, schema: str) -> None:
+    con = sqlite3.connect(str(path))
+    if schema == "old":
+        con.execute(
+            "CREATE TABLE Emulators (EMUID INTEGER PRIMARY KEY, EmuName TEXT, EmuLaunchDir TEXT, DirGames TEXT, "
+            "DirRoms TEXT, DirMedia TEXT, IgnoreFileScan TEXT, KeepDisplays TEXT)"
+        )
+        con.execute(
+            "INSERT INTO Emulators VALUES (1, 'Visual Pinball X', 'C:\\VP108', 'C:\\VP108\\Tables', 'C:\\VP108\\VPinMAME\\roms', "
+            "'C:\\PinUPSystem\\POPMedia\\Visual Pinball X', 'a;b', '5')"
+        )
+    else:
+        con.execute(
+            "CREATE TABLE Emulators (EMUID INTEGER PRIMARY KEY AUTOINCREMENT, EmuName TEXT, EmuDisplay TEXT, "
+            "EmuLaunchDir TEXT, DirGames TEXT, DirRoms TEXT, DirMedia TEXT, IgnoreFileScan TEXT, KeepDisplays TEXT, "
+            "Visible INTEGER, GamesExt TEXT, SubFolderScan INTEGER, LaunchScript TEXT, CloseScript TEXT, Description TEXT)"
+        )
+        con.execute(
+            "INSERT INTO Emulators (EmuName, EmuDisplay, EmuLaunchDir, DirGames, DirRoms, DirMedia, IgnoreFileScan, KeepDisplays, "
+            "Visible, GamesExt, SubFolderScan, LaunchScript, CloseScript, Description) VALUES "
+            "('Visual Pinball X', 'Visual Pinball X', 'C:\\VP108', 'C:\\VP108\\Tables', 'C:\\VP108\\VPinMAME\\roms', "
+            "'C:\\PinUPSystem\\POPMedia\\Visual Pinball X', '', '5', 1, 'vpx', 0, "
+            "'\"C:\\VP108\\VPinballX64.exe\" -minimized -play \"[GAMENAME]\"', 'taskkill /im VPinballX64.exe /f', 'my own')"
+        )
+        con.execute(
+            "INSERT INTO Emulators (EmuName, EmuDisplay, EmuLaunchDir, DirGames, DirRoms, DirMedia, Visible, SubFolderScan, "
+            "LaunchScript, CloseScript, Description) VALUES ('Future Pinball', 'Future Pinball', 'C:\\FP', 'C:\\FP\\T', '', '', 1, 0, 'fp.exe', '', '')"
+        )
+    con.commit()
+    con.close()
+
+
+def self_test() -> None:
+    import tempfile
+
+    layout = lay.layout_from_values("C:\\vPinball", "")
+    # script rewriting
+    new, ok = rewrite_script('"C:\\VP108\\VPinballX64.exe" -minimized -play "[GAMENAME]"', layout)
+    assert ok and new == '"C:\\vPinball\\VPinballX_BGFX64.exe" -PrefPath "C:\\vPinball\\Settings\\10.9" -minimized -play "[GAMEFULLNAME]"', new
+    assert rewrite_script("echo hi", layout) == ("echo hi", False)
+    again, _ = rewrite_script(new, layout)
+    assert again.count("-PrefPath") == 1  # not added twice
+    assert "-Ini" in rewrite_script('"x\\VPinballX.exe" -play "[GAMEFULLNAME]"', layout, popper_ini=True)[0]
+
+    never_running: Callable[[], set[str]] = lambda: set()  # noqa: E731
+    media = "C:\\PinUPSystem\\POPMedia\\Visual Pinball X"
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        # ---- old schema (few columns)
+        old_db = base / "old.db"
+        _make_db(old_db, "old")
+        before_bytes = old_db.read_bytes()
+        p_old = plan_popper(old_db, layout, media)
+        assert p_old.can_auto and p_old.mode == "insert", p_old.reason
+        assert old_db.read_bytes() == before_bytes, "planning must not write"
+        assert p_old.after["EmuName"] == EMU_NAME and p_old.after["DirGames"] == "C:\\vPinball\\Tables"
+        assert p_old.after["DirRoms"] == "" and p_old.after["IgnoreFileScan"] == "a;b"  # cloned, not rebuilt
+        assert "No sub-folder scan column" in " ".join(p_old.notes)
+        # running Popper is refused
+        try:
+            apply_popper(p_old, process_lister=lambda: {"pinuppopper.exe"})
+            raise AssertionError("must refuse while Popper runs")
+        except OSError as exc:
+            assert "Close Popper" in str(exc)
+        bak, msg = apply_popper(p_old, process_lister=never_running)
+        assert bak.is_file() and "Added" in msg
+        con = sqlite3.connect(str(old_db))
+        rows = con.execute("SELECT EMUID, EmuName, EmuLaunchDir, DirGames FROM Emulators ORDER BY EMUID").fetchall()
+        con.close()
+        assert rows[0] == (1, "Visual Pinball X", "C:\\VP108", "C:\\VP108\\Tables"), "10.8 row untouched"
+        assert rows[1][1:] == (EMU_NAME, "C:\\vPinball", "C:\\vPinball\\Tables") and rows[1][0] == 2
+        # second run updates our row instead of adding another
+        p_again = plan_popper(old_db, layout, media)
+        assert p_again.mode == "update" and not [c for c in p_again.changes if c[1] != c[2]]
+        # restore puts the first backup back
+        keep = restore_database(old_db, bak, process_lister=never_running)
+        assert old_db.read_bytes() == bak.read_bytes() and keep.is_file()
+
+        # ---- new schema (many columns, scripts, flags)
+        new_db = base / "new.db"
+        _make_db(new_db, "new")
+        p_new = plan_popper(new_db, layout, media)
+        assert p_new.can_auto, p_new.reason
+        a = p_new.after
+        assert a["EmuDisplay"] == EMU_NAME and a["Visible"] == 1 and a["GamesExt"] == "vpx"  # copied columns
+        assert a["SubFolderScan"] == 1 and a["Description"] == MARKER_NOTE
+        assert "-PrefPath" in a["LaunchScript"] and "[GAMEFULLNAME]" in a["LaunchScript"]
+        assert "VPinballX64.exe" not in a["LaunchScript"]
+        assert "taskkill" in a["CloseScript"]  # no 10.9 exe in the close script: left as in the template
+        text = format_before_after(p_new)
+        assert "LaunchScript" in text and "before:" in text and "after:" in text
+        apply_popper(p_new, process_lister=never_running)
+        con = sqlite3.connect(str(new_db))
+        n_future = con.execute("SELECT COUNT(*) FROM Emulators WHERE EmuName = 'Future Pinball'").fetchone()[0]
+        n_vpx = con.execute("SELECT COUNT(*) FROM Emulators WHERE EmuName LIKE 'Visual Pinball X%'").fetchone()[0]
+        con.close()
+        assert n_future == 1 and n_vpx == 2
+        p_up = plan_popper(new_db, layout, media)
+        assert p_up.mode == "update"
+        apply_popper(p_up, process_lister=never_running)
+        con = sqlite3.connect(str(new_db))
+        assert con.execute("SELECT COUNT(*) FROM Emulators WHERE EmuName LIKE 'Visual Pinball X%'").fetchone()[0] == 2
+        con.close()
+
+        # ---- unrecognised launch script: no automatic write
+        odd_db = base / "odd.db"
+        _make_db(odd_db, "new")
+        con = sqlite3.connect(str(odd_db))
+        con.execute("UPDATE Emulators SET LaunchScript = 'run_my_launcher.bat [GAMEFULLNAME]' WHERE EMUID = 1")
+        con.commit()
+        con.close()
+        p_odd = plan_popper(odd_db, layout, media)
+        assert not p_odd.can_auto and "not in a form" in p_odd.reason and "run_my_launcher" in p_odd.manual_script
+        try:
+            apply_popper(p_odd, process_lister=never_running)
+            raise AssertionError("must refuse")
+        except OSError:
+            pass
+
+        # ---- failure after writing restores the backup automatically
+        bad_db = base / "bad.db"
+        _make_db(bad_db, "new")
+        snapshot = bad_db.read_bytes()
+        p_bad = plan_popper(bad_db, layout, media)
+        p_bad.changes.append(("EmuName", "x", "this will not match"))  # makes the re-read check fail
+        try:
+            apply_popper(p_bad, process_lister=never_running)
+            raise AssertionError("verification must fail")
+        except OSError as exc:
+            assert "put back" in str(exc), exc
+        con = sqlite3.connect(str(bad_db))
+        assert con.execute("SELECT COUNT(*) FROM Emulators").fetchone()[0] == 2
+        con.close()
+        assert bad_db.read_bytes()[:16] == snapshot[:16]
+        # ---- a corrupt database is never written
+        junk = base / "junk.db"
+        junk.write_bytes(b"not a database" * 100)
+        pj = plan_popper(junk, layout, media)
+        assert not pj.can_auto
+        # ---- no 10.8 emulator to copy
+        empty = base / "empty.db"
+        con = sqlite3.connect(str(empty))
+        con.execute("CREATE TABLE Emulators (EMUID INTEGER PRIMARY KEY, EmuName TEXT)")
+        con.execute("INSERT INTO Emulators VALUES (1, 'Future Pinball')")
+        con.commit()
+        con.close()
+        assert not plan_popper(empty, layout, media).can_auto
+    print("vpx109_popper self-test passed")
+
+
+if __name__ == "__main__":
+    self_test()

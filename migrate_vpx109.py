@@ -93,6 +93,7 @@ from typing import Any, BinaryIO, Iterable, Iterator, Sequence
 
 import vpx109_install
 import vpx109_layout
+import vpx109_popper
 
 try:
     import olefile
@@ -9017,6 +9018,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--install-vpx109", default=None, metavar="ROOT", help="Install VPX 10.9 into ROOT (e.g. C:\\vPinball) from --vpx109-zip: program, Settings\\10.9, launcher. Dry run unless --execute")
     parser.add_argument("--vpx109-zip", default=None, help="The VPX 10.9 release zip: VPinballX-10.9.*-windows-x64-Release.zip (BGFX x64)")
     parser.add_argument("--popper-emulator", choices=("manual", "auto"), default="manual", help="Popper: 'manual' shows the emulator values to enter yourself; 'auto' backs up PUPDatabase.db and adds/updates the emulator row")
+    parser.add_argument("--restore-popper-db", default=None, metavar="FILE", help="Put a PUPDatabase.db backup (made by --popper-emulator auto) back; Popper must be closed")
+    parser.add_argument("--yes", action="store_true", help="Do not ask for confirmation before writing the Popper database (--popper-emulator auto --execute)")
     parser.add_argument("--vpx109-root", default=None, help="Single-folder VPX 10.9 install, e.g. C:\\vPinball (program, Settings\\10.9 and Tables live under it)")
     parser.add_argument("--vpx109-pref-path", default=None, help="Settings folder VPX 10.9 is started with via -PrefPath (default: <vpx109-root>\\Settings\\10.9)")
     parser.add_argument("--fix-vpx109-ini", action="store_true", help="Apply recommended Tier 1 fixes (ScoreView priorities, Windowed mode, DOFPath, Frontend TableFolders) to VPX 10.9 VPinballX.ini with an automatic timestamped backup")
@@ -11128,6 +11131,7 @@ def run_self_test() -> int:
         assert "Bad Cats" in mig_after and not part_after, (mig_after, part_after)
     vpx109_layout.integration_self_test(sys.modules[__name__])
     vpx109_install.self_test(sys.modules[__name__])
+    vpx109_popper.self_test()
     print("self-test passed")
     return 0
 
@@ -11166,8 +11170,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             eprint(f"loaded config: {cfg_path}")
             explicit = _explicit_cli_dests(parser, raw_argv)
             apply_config_to_args(args, load_config_ini(cfg_path), explicit)
+    this = sys.modules[__name__]
     if getattr(args, "install_vpx109", None):
-        return vpx109_install.run_install_cli(sys.modules[__name__], args)
+        code = vpx109_install.run_install_cli(this, args)
+        if code == 0 and getattr(args, "popper_emulator", "manual") == "auto":
+            args.vpx109_root = args.vpx109_root or str(args.install_vpx109)
+            code = vpx109_popper.run_popper_cli(this, args, assume_yes=bool(args.yes))
+        return code
+    if getattr(args, "restore_popper_db", None) or getattr(args, "popper_emulator", "manual") == "auto":
+        return vpx109_popper.run_popper_cli(this, args, assume_yes=bool(args.yes))
     return run(args)
 
 
