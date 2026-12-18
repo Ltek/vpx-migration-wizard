@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Build the release ZIPs into release/ (git-ignored).  Replaces upstream's GitHub Actions workflow.
+#
+#   tools/package.sh            scripts-only ZIP (needs Python 3.9+ on the PC)
+#   tools/package.sh --portable also the Windows portable ZIPs (downloads the Python.org embeddable
+#                               runtime and the LGPL FFmpeg build; needs curl and unzip)
+#
+# The version comes from __version__ in migrate_vpx109.py (for example 1.0.7-ltek.1).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+PYTHON_EMBED_URL="https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
+FFMPEG_LGPL_URL="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip"
+
+VERSION="$(python3 -c "import re,sys;print(re.search(r'__version__ = \"([^\"]+)\"', open('migrate_vpx109.py').read()).group(1))")"
+FILES=(migrate_vpx109.py migrate_vpx109_ui.py vpx109_layout.py vpx109_install.py vpx109_popper.py
+       vpx109_finish.py vpx109_wizard.py vpx109_guide_page.py vpx109_audit.py
+       run_migrator_ui.bat run_migrator.bat README.md CHANGELOG.md LICENSE)
+
+for f in "${FILES[@]}"; do [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }; done
+python3 migrate_vpx109.py --self-test >/dev/null
+python3 migrate_vpx109_ui.py --self-test >/dev/null 2>&1
+
+rm -rf build release
+mkdir -p build release
+NAME="vpx-migration-wizard-v$VERSION"
+
+mkdir -p "build/$NAME"
+cp "${FILES[@]}" "build/$NAME/"
+(cd build && python3 -c "import shutil,sys;shutil.make_archive('../release/$NAME','zip','.','$NAME')")
+echo "built release/$NAME.zip"
+
+if [ "${1:-}" = "--portable" ]; then
+  command -v curl >/dev/null && command -v unzip >/dev/null || { echo "--portable needs curl and unzip" >&2; exit 1; }
+  curl -fsSL -o build/python-embed.zip "$PYTHON_EMBED_URL"
+  curl -fsSL -o build/ffmpeg-lgpl.zip "$FFMPEG_LGPL_URL"
+  PORT="$NAME-win64-portable"
+  mkdir -p "build/$PORT/python"
+  cp "${FILES[@]}" "build/$PORT/"
+  unzip -q build/python-embed.zip -d "build/$PORT/python"
+  # let the embedded Python import the sibling modules in the parent folder
+  for pth in build/"$PORT"/python/python*._pth; do printf '..\r\n' >> "$pth"; done
+  cp -r "build/$PORT" "build/$PORT-ffmpeg"
+  mkdir -p "build/$PORT-ffmpeg/tools"
+  unzip -q build/ffmpeg-lgpl.zip -d build/ffmpeg-extract
+  cp "$(find build/ffmpeg-extract -name ffmpeg.exe | head -1)" "build/$PORT-ffmpeg/tools/ffmpeg.exe"
+  LIC="$(find build/ffmpeg-extract -name LICENSE.txt | head -1 || true)"
+  [ -n "$LIC" ] && cp "$LIC" "build/$PORT-ffmpeg/tools/FFMPEG_LICENSE.txt"
+  printf '%s\r\n' "This bundle includes an unmodified LGPL build of FFmpeg (tools\\ffmpeg.exe)" \
+    "used solely as an external CLI tool for optional MP4->PNG frame extraction." \
+    "Source & build scripts: https://github.com/BtbN/FFmpeg-Builds" \
+    "Upstream FFmpeg source: https://ffmpeg.org/download.html" > "build/$PORT-ffmpeg/tools/FFMPEG_NOTICE.txt"
+  for d in "$PORT" "$PORT-ffmpeg"; do
+    (cd build && python3 -c "import shutil;shutil.make_archive('../release/$d','zip','.','$d')")
+    echo "built release/$d.zip"
+  done
+fi
+rm -rf build

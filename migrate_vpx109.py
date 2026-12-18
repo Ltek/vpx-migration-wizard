@@ -8956,7 +8956,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Migrate Visual Pinball 10.8 tables into VPX 10.9 per-table folders.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--version", action="version", version=f"vpx109-migrator {__version__}")
+    parser.add_argument("--version", action="version", version=f"vpx-migration-wizard {__version__}")
     parser.add_argument("--init", nargs="?", const=DEFAULT_CONFIG_NAME, default=None, metavar="FILE", help=f"Scan cabinet paths and write an editable config file (default: {DEFAULT_CONFIG_NAME})")
     parser.add_argument("--scan-root", default=None, help="Root folder or backup drive to scan during --init or --interactive")
     parser.add_argument("--config", default=None, help=f"Path to INI config file (default: auto-loads ./{DEFAULT_CONFIG_NAME} if present)")

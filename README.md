@@ -2,40 +2,96 @@
 
 # VPX Migration Wizard
 
-> Based on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT). The original tool and its history are his; this copy adds a single-folder VPX 10.9 install, a step-by-step guide and a "safe to delete 10.8?" check. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+Move a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet to **VPX 10.9** step by step, without breaking the old install: one folder for VPX 10.9, tables migrated with hardlinks, a saved checklist for testing them, and a read-only check that tells you when it is safe to delete 10.8.
 
-_Below: the original README, updated as the changes land._
+> Based on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT). The scanner, the per-table migration and the reports are his work and his history is kept in this repository. This version adds the single-folder install, the Migration guide, the table checklist and audit, an optional Popper emulator step and the "safe to delete 10.8?" check. What changed is in [CHANGELOG.md](CHANGELOG.md).
 
-Safely migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's self-contained per-table folder layout** — non-destructively, with a browser UI and zero dependencies.
-
-[Quick Start](#-quick-start) · [New & Improved](#-new--improved) · [Video Demo](#-video-demo) · [Features](#-features) · [CLI Options](#-cli-reference) · [Post-Migration](#-after-migrating)
+[Quick Start](#-quick-start) · [Migration guide](#-the-migration-guide) · [Single-folder install](#-single-folder-install) · [Safe to delete 10.8?](#-safe-to-delete-108) · [Features](#-features) · [CLI Options](#-cli-reference) · [Post-Migration](#-after-migrating)
 
 ---
 
 ## ⚡ Quick Start
 
-> **Before you start (recommended):** Install **VPX 10.9 x64 (BGFX)** (`VPinballX_BGFX64.exe`) alongside your 10.8 install and launch it **once** on your cabinet before running the migrator. VPX 10.9 automatically isolates its settings in `%APPDATA%\VPinballX\10.9\VPinballX.ini` (pass `-PrefPath "<folder>"` for a custom local folder; do not drop an empty `VPinballX.ini` next to the exe). Launching once records your cabinet's display IDs so the migrator can automatically check and fix your ScoreView/Backglass/Topper rendering priorities, Windowed ScoreView, DOF path, and display mappings.
-
 ### Windows (Recommended — No Python Required)
-1. Download a Windows portable ZIP from the [Releases page](https://github.com/sharkusk/vpx109-migrator/releases) (bundles the official signed Python.org embeddable runtime):
-   - **`vpx109-migrator-*-win64-portable.zip`** (~11 MB — slim; auto-uses `PinUPSystem\Recordings\ffmpeg.exe` if present).
-   - **`vpx109-migrator-*-win64-portable-ffmpeg.zip`** (bundles LGPL `tools\ffmpeg.exe` for `.mp4` → `.png` Nixie frame extraction on PCs without Popper's `ffmpeg.exe`).
+1. Download a Windows portable ZIP from the [Releases page](https://github.com/Ltek/vpx-migration-wizard/releases) (bundles the official signed Python.org embeddable runtime):
+   - **`vpx-migration-wizard-*-win64-portable.zip`** (slim; auto-uses `PinUPSystem\Recordings\ffmpeg.exe` if present).
+   - **`vpx-migration-wizard-*-win64-portable-ffmpeg.zip`** (bundles LGPL `tools\ffmpeg.exe` for `.mp4` → `.png` Nixie frame extraction on PCs without Popper's `ffmpeg.exe`).
 2. Extract anywhere and double-click **`run_migrator_ui.bat`**.
-3. Click **Auto-Discover** → **Scan Cabinet** → review the plan → **Migrate Selected Tables**.
+3. Click **Migration guide** at the top and follow the eight steps. (The original page, **Auto-Discover → Scan Cabinet → Migrate Selected Tables**, is step 6.)
 
 ### macOS / Linux / Existing Python 3.9+
 ```bash
-# Local Web UI (http://127.0.0.1)
+# Local Web UI (http://127.0.0.1), then open /guide
 python3 migrate_vpx109.py --web
 
 # Remote LAN Web UI (control your cabinet from a laptop/tablet; 6-digit PIN protected)
 python3 migrate_vpx109.py --lan
 
-# Guided terminal wizard (or double-click run_migrator.bat on Windows)
-python3 migrate_vpx109.py
+# Where am I? The same steps and saved status as text
+python3 migrate_vpx109.py --guide
 ```
 
-> **Safe by default:** Scanning is read-only, nothing is written until you execute, and your legacy 10.8 install, `PUPDatabase.db`, and DirectOutput files are never modified (unless you explicitly choose **Move**).
+> **Safe by default:** Scanning is read-only, nothing is written until you execute, and your legacy 10.8 install, `DirectOutput` and (unless you choose the automatic Popper step) `PUPDatabase.db` are never modified. Make a full backup first.
+
+---
+
+## 🧭 The Migration Guide
+
+The move takes days or weeks, so the guide (button on the main page, or `/guide`) shows every step and remembers where you are in `migration-status.json` (in the install folder; kept when you update the tool).
+
+| # | Step | What it does |
+| --- | --- | --- |
+| 1 | Before you start | Backup reminder; checks that VPX and Popper are closed. |
+| 2 | Find the cabinet | Auto-Discover on the main page. |
+| 3 | Install VPX 10.9 | Install or update from the release zip into one folder. |
+| 4 | Settings | Creates `Settings\10.9\VPinballX.ini` and runs the `VPinballX.ini` Health Check. |
+| 5 | Popper emulator | Shows the values to enter, or adds the emulator itself after a backup. |
+| 6 | Migrate tables | The original scan and migration; hardlinks when both folders are on one NTFS drive. |
+| 7 | Test in 10.9 | Table checklist: played, Pass / Fail, problem boxes, notes, audit, CSV export. |
+| 8 | Ready to remove 10.8? | The read-only check below. |
+
+Each step shows **Done**, **To do** or **Needs attention** with a one-line summary and a **Re-check** button (a table added to 10.8 turns step 6 back to *To do*). Long lists are collapsible and filterable.
+
+**Table checklist.** One row per migrated table: *Played in 10.9* (from the `VPX` block 10.9 writes into the table's `.info`), **Pass** / **Fail**, thirteen problem boxes each with a "where to look" hint (won't load, ROM, DMD, backglass, PuP pack, colorization, sound, DOF, controls, graphics, high scores, Popper launch, other), a note, and a marker when a linked file in 10.8 and 10.9 has quietly separated. Filter by result, problem, audit result or notes; export to CSV to share a list of problem tables.
+
+**Audit.** *Audit* runs VPX 10.9's own `-Audit` on a table without playing it (scripts, sounds, settings) in a separate settings folder, and shows the errors and warnings. It cannot see ROM, backglass, PuP, DOF or display problems; those need a real play. Close VPX and Popper first and try one table before you audit all of them.
+
+---
+
+## 📦 Single-Folder Install
+
+Everything for VPX 10.9 lives under one folder (default `C:\vPinball`), next to your untouched 10.8 install:
+
+```
+C:\vPinball\
+├── VPinballX_BGFX64.exe, *.dll, plugins\, scripts\, assets\, docs\   (the release zip, unchanged)
+├── VPinballX.cmd                      (launcher: adds -PrefPath)
+├── Settings\10.9\VPinballX.ini        (+ VPinballX_Popper.ini, plugins\ if any)
+├── Tables\<Table>\...                 (migrated tables)
+├── Audit\<Table>.log                  (VPX -Audit output)
+├── migration-status.json, migration_report.html / .csv, removal_check.html
+└── _previous\<version>\               (program files replaced by the last update)
+```
+
+- Download `VPinballX-10.9.*-windows-x64-Release.zip` (BGFX x64) from the VPX 10.9 release page. Other builds (Legacy, GL, x86) are refused with a message naming the right file. The wizard shows the zip's SHA-256 so you can compare it with the one GitHub lists.
+- Update the same way: the old program files move to `_previous\<version>\`; `Settings\` and `Tables\` are never touched.
+- Start VPX with `VPinballX.cmd` (or with `-PrefPath "C:\vPinball\Settings\10.9"`). **Never put a `VPinballX.ini` next to the exe:** VPX then keeps every table in one shared `user` folder and ignores each table's own `VPReg.stg`. The Health Check warns if one is there.
+- VPX still creates `%APPDATA%\VPinballX\10.9` at every start, even with `-PrefPath`. That is harmless.
+- CLI: `python migrate_vpx109.py --install-vpx109 C:\vPinball --vpx109-zip <zip>` (dry run; add `--execute`).
+- **Popper:** `--popper-emulator manual` (default) prints the emulator values to enter yourself. `--popper-emulator auto` backs up `PUPDatabase.db`, clones your 10.8 emulator row, shows the full before/after and writes one row only after you confirm; the row is checked afterwards and the backup is put back on any failure. `--restore-popper-db FILE` puts a backup back. Popper must be closed.
+
+### Hardlinks: what to watch for
+
+- While 10.8 and 10.9 are both installed, a linked file is **one file**. A program that edits it in place changes it for both versions. VPX 10.9's own saves are safe (they replace the file), and the migrator copies the files that change during play (`nvram`, `cfg`, `.ini`, `VPReg.stg`, `.info`, `alias.txt`). The risk is other tools: a backglass editor, a PuP-pack editor, a text editor on a `.vbs`. Replace a file (delete and write a new one) instead of editing it in place.
+- Deleting a file through either name deletes only that name; the data goes when the last name goes.
+- Backup tools that don't know hardlinks store each linked file twice, and a restore brings them back as separate copies (twice the disk space).
+- Hardlinks need one NTFS drive. Have a full backup before the first hardlink run and before deleting 10.8.
+
+---
+
+## 🧹 Safe to Delete 10.8?
+
+`python migrate_vpx109.py --check-10.8-removal` (or step 8) is read-only. It sorts every file in the 10.8 folders into **linked** (the same file exists in 10.9, deleting loses nothing), **copied** (an identical or out-of-date copy exists) and **only in 10.8**; lists tables not migrated yet; and finds what still points into 10.8: the 10.9 `VPinballX.ini`, per-table `.ini` files, Popper emulators, the DirectOutput `GlobalConfig_B2SServer.xml` and links under the install folder. It also lists what must **not** be deleted with it (`PinUPSystem`, `POPMedia`, `PUPVideos`, `DirectOutput`) and, in the Baller-installer layout, the one subfolder that is safe. You delete the folder yourself; rename it first, play for a while, then delete it.
 
 ---
 
@@ -266,6 +322,12 @@ Then copy `VisualPinball109\Tables` onto your cabinet PC (on macOS, you can stri
 | `--recursive` / `--include-ignored` | Scan subfolders under Tables, or also include tables on Popper's `IgnoreFileScan` list (`--include-tests` is the old name and still works). |
 | `--empty-vpreg` / `--no-split-parents` | Write empty `user/VPReg.stg` files, or skip split-set parent ROM zips. |
 | `--parked-b2s MODE` | Restore parked backglasses: `auto` (XML-sniff, default), `none`, or comma-separated suffixes. |
+| `--guide` | Show every migration step and where you are (the saved status of the web page `/guide`). |
+| `--vpx109-root DIR` / `--vpx109-pref-path DIR` | Single-folder install and settings folder (`[vpx109] root / pref_path` in the config). A root alone means `<root>\Settings\10.9`. |
+| `--install-vpx109 ROOT` / `--vpx109-zip FILE` | Install or update VPX 10.9 from the release zip (dry run; add `--execute`). |
+| `--popper-emulator manual\|auto` / `--yes` / `--restore-popper-db FILE` | Popper emulator values, or back up and add / update the emulator row; put a backup back. |
+| `--check-10.8-removal` | Read-only check: is it safe to delete the 10.8 folder? |
+| `--verify-all-copies` | Compare every copied file by SHA-256 (play-state files are always compared). |
 | `--no-html` / `--self-test` / `--version` | Skip HTML report, run built-in tests, or print version. |
 
 Run `python migrate_vpx109.py --help` for the full list of `--source-*` path overrides.
@@ -283,4 +345,4 @@ This tool leaves `PUPDatabase.db`, DirectOutput, and your 10.8 install intact so
    - **Backglass:** `PUP = 30` · `B2S = 20` · `Nixie = 10` · `Frontend = 0` *(prevents static Frontend images from covering live animated `.directb2s` / PUP backglasses)*
    - **Topper:** `PUP = 20` · `Nixie = 10` · `Frontend = 0`
 2. **Check DirectOutput (DOF):** Point VPX 10.9's **DOF Folder (`DOFPath`)** at `C:\DirectOutput` and review any DOF Pre-Flight warnings in your migration report (`directoutputconfig` junction & `<IniFilesPath>`).
-3. **Add a VPX 10.9 emulator in PinUP Popper** launching `VPinballX_BGFX64.exe -play "[GAMEFULLNAME]"` with **subfolder scanning** enabled (or `-Ini "%APPDATA%\VPinballX\10.9\VPinballX_Popper.ini"` if using dual-mode `.nix` + Popper `.mp4` backgrounds), and widen your playlist SQL to include both 10.8 and 10.9 while testing.
+3. **Add a VPX 10.9 emulator in PinUP Popper** (step 5 of the guide shows the values or adds it for you) launching `VPinballX_BGFX64.exe -PrefPath "<settings folder>" -play "[GAMEFULLNAME]"` with **subfolder scanning** enabled (add `-Ini "<settings folder>\VPinballX_Popper.ini"` if using dual-mode `.nix` + Popper `.mp4` backgrounds), and widen your playlist SQL to include both 10.8 and 10.9 while testing.
