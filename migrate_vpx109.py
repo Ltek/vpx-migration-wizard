@@ -91,6 +91,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, BinaryIO, Iterable, Iterator, Sequence
 
+import vpx109_audit
 import vpx109_finish
 import vpx109_install
 import vpx109_layout
@@ -11137,6 +11138,7 @@ def run_self_test() -> int:
     vpx109_popper.self_test()
     vpx109_finish.self_test()
     vpx109_wizard.self_test(sys.modules[__name__])
+    vpx109_audit.self_test(sys.modules[__name__])
     print("self-test passed")
     return 0
 

@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""VPX Migration Wizard: automatic table audit (VPX 10.9 ``-Audit``).
+
+VPX 10.9 can check a table without playing it:
+
+    VPinballX_BGFX64.exe -PrefPath <folder> -Audit "<table>.vpx"
+
+It loads the table, runs its built-in static check and writes the findings to ``vpinball.log`` in
+the settings folder (``Error:`` / ``Warning:`` lines after ``Table audit:``, or "No issue
+identified.").  It does not play the table, so ROM, B2S, PuP, DOF and display problems are not
+found: those still need a real play.
+
+* A separate settings folder ``<root>\\Settings\\audit`` is used (a copy of ``VPinballX.ini`` with
+  logging on), so the real settings and log stay untouched and each table gets a clean log.
+* One table at a time, with a timeout; a stuck run is ended and recorded as "Timed out".
+* The full log goes to ``<root>\\Audit\\<Table>.log``, the parsed result into the status file.
+* A table whose ``.vpx`` has not changed since its last audit (same size, date and VPX release) is
+  skipped.
+
+NOTE: how ``-Audit`` behaves on a real cabinet (exits by itself, no window, time per table, log
+format of the installed release) has not been verified yet; the first run is best done on one table.
+
+Standard library only (Python 3.9+).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Callable
+
+import vpx109_install as inst
+import vpx109_layout as lay
+
+DEFAULT_TIMEOUT = 120
+LOG_NAME = "vpinball.log"
+MARKER_RE = re.compile(r"table\s+audit\s*:", re.IGNORECASE)
+ERROR_RE = re.compile(r"\bError\s*:", re.IGNORECASE)
+WARN_RE = re.compile(r"\bWarning\s*:", re.IGNORECASE)
+CLEAN_RE = re.compile(r"no\s+issue\s+identified", re.IGNORECASE)
+
+
+# --------------------------------------------------------------------------- parsing
+
+
+def parse_audit_log(text: str) -> dict[str, Any]:
+    """``{'status': 'ok'|'failed', 'errors', 'warnings', 'findings'}`` from a ``vpinball.log``.
+
+    ``failed`` means the log has no audit block at all (VPX did not get as far as auditing).
+    """
+
+    lines = text.splitlines()
+    start = next((i for i, ln in enumerate(lines) if MARKER_RE.search(ln)), None)
+    if start is None:
+        return {"status": "failed", "errors": 0, "warnings": 0, "findings": []}
+    block = lines[start + 1 :]
+    errors = warnings = 0
+    findings: list[str] = []
+    for ln in block:
+        stripped = ln.strip()
+        if not stripped:
+            continue
+        if ERROR_RE.search(stripped):
+            errors += 1
+            findings.append(stripped)
+        elif WARN_RE.search(stripped):
+            warnings += 1
+            findings.append(stripped)
+        elif not CLEAN_RE.search(stripped):
+            findings.append(stripped)
+    return {"status": "ok", "errors": errors, "warnings": warnings, "findings": findings[:60]}
+
+
+# --------------------------------------------------------------------------- audit settings folder
+
+
+def audit_pref_dir(layout: lay.Vpx109Layout) -> Path:
+    return Path(layout.root) / "Settings" / "audit"
+
+
+def prepare_audit_pref(core: Any, layout: lay.Vpx109Layout) -> Path:
+    """Create ``Settings\\audit`` with a copy of the real ``VPinballX.ini`` and logging switched on."""
+
+    folder = audit_pref_dir(layout)
+    folder.mkdir(parents=True, exist_ok=True)
+    real = Path(layout.pref_path) / lay.INI_NAME
+    text = real.read_text(encoding="utf-8", errors="replace") if real.is_file() else ""
+    text = core.merge_ini_section(text, "Global", {"EnableLog": "1"})
+    core._atomic_write_bytes(folder / lay.INI_NAME, text.encode("utf-8"))
+    return folder
+
+
+# --------------------------------------------------------------------------- one table
+
+
+def vpx_fingerprint(vpx: Path) -> dict[str, Any]:
+    st = vpx.stat()
+    return {"size": st.st_size, "mtime": int(st.st_mtime)}
+
+
+def up_to_date(previous: dict[str, Any] | None, vpx: Path, vpx_version: str) -> bool:
+    if not previous or previous.get("status") not in {"ok", "failed", "timeout"}:
+        return False
+    try:
+        fp = vpx_fingerprint(vpx)
+    except OSError:
+        return False
+    return (
+        previous.get("size") == fp["size"]
+        and previous.get("mtime") == fp["mtime"]
+        and previous.get("vpx_version") == vpx_version
+    )
+
+
+def run_one(
+    layout: lay.Vpx109Layout,
+    pref: Path,
+    vpx: Path,
+    stem: str,
+    *,
+    timeout: int = DEFAULT_TIMEOUT,
+    exe: str | None = None,
+    cancelled: Callable[[], bool] | None = None,
+    vpx_version: str = "",
+) -> dict[str, Any]:
+    """Audit one table.  Returns the result record saved in the status file."""
+
+    exe_path = exe or layout.exe
+    log_file = pref / LOG_NAME
+    log_file.unlink(missing_ok=True)  # a clean log per table
+    started = time.time()
+    status_override = ""
+    out_text = ""
+    try:
+        proc = subprocess.Popen(
+            [exe_path, "-PrefPath", str(pref), "-Audit", str(vpx)],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            cwd=str(Path(exe_path).parent) if Path(exe_path).parent.is_dir() else None,
+        )
+    except OSError as exc:
+        return {"status": "failed", "errors": 0, "warnings": 0, "findings": [f"could not start VPX: {exc}"], "log": ""}
+    while proc.poll() is None:
+        if cancelled is not None and cancelled():
+            proc.kill()
+            proc.wait(timeout=10)
+            status_override = "cancelled"
+            break
+        if time.time() - started > timeout:
+            proc.kill()
+            proc.wait(timeout=10)
+            status_override = "timeout"
+            break
+        time.sleep(0.1)
+    try:
+        out_text = log_file.read_text(encoding="utf-8", errors="replace") if log_file.is_file() else ""
+    except OSError:
+        out_text = ""
+    seconds = round(time.time() - started, 1)
+    if status_override == "cancelled":
+        return {"status": "cancelled"}
+    if status_override == "timeout":
+        parsed = {"status": "timeout", "errors": 0, "warnings": 0, "findings": [f"VPX did not finish within {timeout} s and was ended."]}
+    else:
+        parsed = parse_audit_log(out_text)
+        if parsed["status"] == "failed":
+            parsed["findings"] = ["The log has no 'Table audit:' block (VPX did not audit this table)."]
+    audit_dir = Path(layout.root) / "Audit"
+    audit_dir.mkdir(parents=True, exist_ok=True)
+    safe = re.sub(r'[<>:"/\\|?*]', "_", stem)
+    log_out = audit_dir / f"{safe}.log"
+    log_out.write_text(out_text or "(no log was written)\n", encoding="utf-8")
+    record = dict(parsed)
+    try:
+        record.update(vpx_fingerprint(vpx))
+    except OSError:
+        pass
+    record.update({"log": str(log_out), "at": datetime.now().isoformat(timespec="seconds"), "seconds": seconds, "vpx_version": vpx_version})
+    return record
+
+
+# --------------------------------------------------------------------------- web handler
+
+
+def handle_post(
+    core: Any,
+    state: Any,
+    job: Any,
+    path: str,
+    body: dict[str, Any],
+    load_status: Callable[[Any], dict[str, Any]],
+    save_status: Callable[[Any, Any, dict[str, Any]], None],
+) -> dict[str, Any]:
+    if path != "/api/guide/audit-run":
+        raise ValueError("Unknown request.")
+    layout = lay.layout_from_values(state.paths.get("vpx109_root", ""), state.paths.get("vpx109_pref_path", ""))
+    if not layout.root or not (Path(layout.root) / lay.EXE_NAME).is_file():
+        raise ValueError("Install VPX 10.9 first (step 3): the audit runs the installed VPX.")
+    blockers = inst.running_blockers()
+    if blockers:
+        raise ValueError("Close " + ", ".join(blockers) + " first: the audit must not run next to VPX or Popper.")
+    dest = Path(state.paths.get("dest_tables") or "")
+    stems_req = body.get("stems")
+    force = bool(body.get("force"))
+    timeout = int(body.get("timeout") or DEFAULT_TIMEOUT)
+    version = str(inst.read_marker(Path(layout.root)).get("version") or "")
+    import vpx109_wizard as wiz
+
+    tables = [d for d in wiz.table_dirs(dest)]
+    if isinstance(stems_req, list):
+        wanted = {str(s) for s in stems_req}
+        tables = [d for d in tables if d.name in wanted]
+    if not tables:
+        raise ValueError("No migrated tables to audit.")
+    pref = prepare_audit_pref(core, layout)
+
+    def work(progress: Callable[[int, int, str], None], cancelled: Callable[[], bool]) -> Any:
+        done = skipped = 0
+        counts = {"errors": 0, "warnings": 0, "timeout": 0, "failed": 0}
+        for idx, d in enumerate(tables, start=1):
+            if cancelled():
+                break
+            progress(idx - 1, len(tables), f"Auditing {d.name} ({idx}/{len(tables)})")
+            vpx = next((p for p in sorted(d.glob("*.vpx"))), None)
+            if vpx is None:
+                continue
+            data = load_status(state)
+            prev = data["tables"].get(d.name, {}).get("audit")
+            if not force and up_to_date(prev, vpx, version):
+                skipped += 1
+                continue
+            rec = run_one(layout, pref, vpx, d.name, timeout=timeout, cancelled=cancelled, vpx_version=version)
+            if rec.get("status") == "cancelled":
+                break
+            data = load_status(state)
+            entry = data["tables"].setdefault(d.name, {})
+            entry["audit"] = rec
+            # the audit only informs; the Result stays the user's verdict
+            save_status(core, state, data)
+            done += 1
+            counts["errors"] += int(rec.get("errors") or 0)
+            counts["warnings"] += int(rec.get("warnings") or 0)
+            if rec.get("status") in {"timeout", "failed"}:
+                counts[rec["status"]] += 1
+        progress(len(tables), len(tables), f"Audited {done}, skipped {skipped} unchanged.")
+        return {"audited": done, "skipped": skipped, **counts}
+
+    job.start("audit", work)
+    return {"started": True, "tables": len(tables)}
+
+
+# --------------------------------------------------------------------------- self test
+
+
+FAKE_VPX = r'''#!/usr/bin/env python3
+import sys, time, pathlib
+args = sys.argv[1:]
+pref = pathlib.Path(args[args.index("-PrefPath") + 1])
+vpx = pathlib.Path(args[args.index("-Audit") + 1])
+name = vpx.stem
+log = pref / "vpinball.log"
+if name.startswith("Hang"):
+    time.sleep(60)
+elif name.startswith("NoBlock"):
+    log.write_text("[1] starting\n[2] loaded table\n", encoding="utf-8")
+elif name.startswith("Clean"):
+    log.write_text("[1] starting\n[2] Table audit:\n[3] No issue identified.\n", encoding="utf-8")
+else:
+    log.write_text("[1] starting\n[2] Table audit:\n[3] Error: duplicate declaration of 'x'\n[4] Warning: negative light intensity\n[5] Warning: Execute used\n", encoding="utf-8")
+'''
+
+
+def self_test(core: Any) -> None:
+    import stat
+    import tempfile
+
+    # ---- parser
+    clean = parse_audit_log("a\nTable audit:\nNo issue identified.\n")
+    assert clean == {"status": "ok", "errors": 0, "warnings": 0, "findings": []}, clean
+    mixed = parse_audit_log("x\n[1] Table audit:\n[2] Error: e1\n[3] Warning: w1\n[4] warning: w2\n[5] note something\n")
+    assert mixed["errors"] == 1 and mixed["warnings"] == 2 and len(mixed["findings"]) == 4, mixed
+    assert parse_audit_log("only startup lines\n")["status"] == "failed"
+    assert parse_audit_log("Error: before the audit block\nTable audit:\nNo issue identified.\n")["errors"] == 0
+
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        root = base / "vPinball"
+        pref = root / "Settings" / "10.9"
+        pref.mkdir(parents=True)
+        (pref / lay.INI_NAME).write_text("[Player]\nSyncMode = 1\n", encoding="utf-8")
+        layout = lay.layout_from_values(str(root), "")
+        fake = root / "fake_vpx.py"
+        fake.write_text(FAKE_VPX, encoding="utf-8")
+        fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+
+        audit_pref = prepare_audit_pref(core, layout)
+        txt = (audit_pref / lay.INI_NAME).read_text(encoding="utf-8")
+        assert "EnableLog = 1" in txt and "SyncMode = 1" in txt
+        assert "EnableLog" not in (pref / lay.INI_NAME).read_text(encoding="utf-8"), "real settings stay untouched"
+
+        def table(name: str) -> Path:
+            d = root / "Tables" / name
+            d.mkdir(parents=True, exist_ok=True)
+            (d / f"{name}.vpx").write_bytes(b"V" * 7)
+            return d / f"{name}.vpx"
+
+        exe = str(fake)  # a script with a shebang and the exec bit stands in for VPinballX_BGFX64.exe
+
+        def run(name: str, **kw: Any) -> dict[str, Any]:
+            # the audit starts [exe, ...]; make that a real executable file
+            return run_one(layout, audit_pref, table(name), name, exe=exe, **kw)
+
+        rec = run("Twilight", vpx_version="10.9.0-1")
+        assert rec["status"] == "ok" and rec["errors"] == 1 and rec["warnings"] == 2, rec
+        assert Path(rec["log"]).is_file() and "duplicate declaration" in Path(rec["log"]).read_text(encoding="utf-8")
+        assert Path(rec["log"]).parent == root / "Audit"
+        assert run("Clean One")["errors"] == 0
+        nb = run("NoBlock")
+        assert nb["status"] == "failed" and nb["findings"]
+        assert not (pref / LOG_NAME).exists(), "the real settings folder gets no log"
+        started = time.time()
+        hung = run("Hang", timeout=1)
+        assert hung["status"] == "timeout" and time.time() - started < 10, hung
+        cancelled = run_one(layout, audit_pref, table("Hang2"), "Hang2", exe=exe, cancelled=lambda: True)
+        assert cancelled == {"status": "cancelled"}
+        # a missing exe is a failed record, not a crash
+        gone = run_one(layout, audit_pref, table("Twilight2"), "Twilight2", exe=str(root / "nope.exe"))
+        assert gone["status"] == "failed"
+
+        # unchanged tables are skipped; a changed one or a new VPX release is audited again
+        vpx = root / "Tables" / "Twilight" / "Twilight.vpx"
+        os.utime(vpx, (rec["mtime"], rec["mtime"]))
+        assert up_to_date(rec, vpx, "10.9.0-1")
+        assert not up_to_date(rec, vpx, "10.9.0-2")
+        vpx.write_bytes(b"CHANGED")
+        os.utime(vpx, (1, 1))
+        assert not up_to_date(rec, vpx, "10.9.0-1")
+        assert not up_to_date(None, vpx, "x")
+    print("vpx109_audit self-test passed")
+
+
+if __name__ == "__main__":
+    print("run: python migrate_vpx109.py --self-test")

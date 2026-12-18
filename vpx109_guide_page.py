@@ -255,7 +255,7 @@ BODY.migrate = async (s, el) => {
 BODY.test = async (s, el) => {
   const res = await api('/api/guide/tables');
   TABLES = res.tables;
-  el.innerHTML = `<p>${esc(s.summary)}</p><div id="tbl-ctl"></div><div id="tbl"></div>`;
+  el.innerHTML = `<p>${esc(s.summary)}</p><p class="muted small"><strong>Audit</strong> runs VPX 10.9's own static check (<code>-Audit</code>) on each table without playing it, so scripts, sounds and settings problems show up before you sit at the cabinet. It cannot see ROM, backglass, PuP, DOF or display problems: those still need a real play. Close VPX and Popper first. Try one table with its <em>Audit</em> button before you run <em>Audit all tables</em>; an audit that does not finish is ended after two minutes and shown as Timed out.</p><div id="tbl-ctl"></div><div id="tbl"></div>`;
   drawChecklist(el);
 };
 function auditText(a) {

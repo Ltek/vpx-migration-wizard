@@ -766,6 +766,44 @@ def self_test(core: Any) -> None:
         assert (base / "vPinball" / "removal_check.html").is_file()
         vals = handle_post(st, "/api/guide/popper-manual", {})["values"]
         assert "-PrefPath" in vals["Launch"]
+
+        # audit through the handler, with a stand-in for VPinballX_BGFX64.exe
+        import stat
+
+        import vpx109_audit
+
+        try:
+            handle_post(st, "/api/guide/audit-run", {})
+            raise AssertionError("audit needs the installed VPX")
+        except ValueError as exc:
+            assert "Install VPX 10.9" in str(exc)
+        exe = base / "vPinball" / lay.EXE_NAME
+        exe.write_text(vpx109_audit.FAKE_VPX, encoding="utf-8")
+        exe.chmod(exe.stat().st_mode | stat.S_IEXEC)
+        (base / "vPinball" / "Settings" / "10.9").mkdir(parents=True, exist_ok=True)
+
+        def wait_job() -> dict[str, Any]:
+            for _ in range(400):
+                snap = job_of(st).snapshot()
+                if snap["status"] != "running":
+                    return snap
+                time.sleep(0.02)
+            raise AssertionError("job did not finish")
+
+        assert handle_post(st, "/api/guide/audit-run", {"stems": ["Alpha", "Beta"]})["tables"] == 2
+        snap = wait_job()
+        assert snap["status"] == "done" and snap["result"]["audited"] == 2, snap
+        audits = {r["stem"]: r["audit"] for r in table_rows(st, load_status(st))}
+        assert audits["Alpha"]["errors"] == 1 and audits["Alpha"]["warnings"] == 2
+        assert Path(audits["Beta"]["log"]).is_file()
+        assert "Audit" in export_csv(st).decode("utf-8-sig").splitlines()[0]
+        # unchanged tables are skipped the second time, and "force" runs them again
+        handle_post(st, "/api/guide/audit-run", {})
+        assert wait_job()["result"]["skipped"] >= 2
+        handle_post(st, "/api/guide/audit-run", {"stems": ["Alpha"], "force": True})
+        assert wait_job()["result"]["audited"] == 1
+        # the audit never changes the user's verdict
+        assert {r["stem"]: r["result"] for r in table_rows(st, load_status(st))}["Alpha"] == "pass"
     print("vpx109_wizard self-test passed")
 
 
