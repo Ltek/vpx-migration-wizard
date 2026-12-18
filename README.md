@@ -1,6 +1,10 @@
 ![VPX 10.9 Cabinet Migrator](docs/github-social-preview.jpg)
 
-# VPX 10.9 Cabinet Migrator
+# VPX Migration Wizard
+
+> Based on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT). The original tool and its history are his; this copy adds a single-folder VPX 10.9 install, a step-by-step guide and a "safe to delete 10.8?" check. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+
+_Below: the original README, updated as the changes land._
 
 Safely migrate a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet into **VPX 10.9's self-contained per-table folder layout** — non-destructively, with a browser UI and zero dependencies.
 

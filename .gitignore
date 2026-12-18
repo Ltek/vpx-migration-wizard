@@ -12,3 +12,12 @@ migrate_vpx109.ini
 *migration_report.csv
 *migration_report.html
 *.migrate_tmp
+
+# Packaging output, private files
+release/
+build/
+dist/
+migration-status.json
+HANDOFF*.md
+PLAN-*.md
+logs/
