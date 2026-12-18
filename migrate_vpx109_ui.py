@@ -322,6 +322,7 @@ def _default_options() -> dict[str, Any]:
         "generate_nix": False,
         "dmd_origin": "",
         "html_report": True,
+        "verify_all_copies": False,
     }
 
 
@@ -378,6 +379,8 @@ def _serialize_plan(
         tags.append("dyn-music")
     if any(any(m in w for m in CONFIG_OVERRIDE_MARKERS) for w in plan.warnings):
         tags.append("config-override")
+    if plan.path_too_long:
+        tags.append("path-too-long")
     vpreg_tr = next((t for t in plan.transfers if t.kind == "vpreg"), None)
     vpreg_badge = "empty"
     if vpreg_tr is not None:
@@ -753,6 +756,8 @@ class MigratorAppState:
         args.generate_nix = bool(options.get("generate_nix", False))
         args.dmd_origin = str(options.get("dmd_origin", "") or "").strip() or None
         args.no_html = not bool(options.get("html_report", True))
+        args.verify_all_copies = bool(options.get("verify_all_copies", False))
+        vpx109_layout.set_verify_all(args.verify_all_copies)
         args.execute = bool(execute)
         args.dry_run = not execute
 
@@ -867,6 +872,7 @@ class MigratorAppState:
                 generate_nix=bool(self.options.get("generate_nix", False)),
                 dmd_origin=str(self.options.get("dmd_origin", "") or ""),
                 html_report=bool(self.options.get("html_report", True)),
+                verify_all_copies=bool(self.options.get("verify_all_copies", False)),
                 vpx109_root=self.paths.get("vpx109_root", ""),
                 vpx109_pref_path=self.paths.get("vpx109_pref_path", ""),
             )
@@ -1895,6 +1901,7 @@ def render_spa_html(
   <div class="lockable">
     <div class="toggle-grid">
       <label class="toggle"><input id="opt-copy_media" type="checkbox" checked><span>Include Popper media (<code>medias/</code>)</span></label>
+      <label class="toggle" id="lbl-verify_all_copies"><input id="opt-verify_all_copies" type="checkbox"><span>Check every copied file by SHA-256 (slower)</span></label>
       <label class="toggle" id="lbl-skip_menu_media"><input id="opt-skip_menu_media" type="checkbox"><span>Skip Popper <code>Menu</code> media folder</span></label>
       <label class="toggle"><input id="opt-recursive" type="checkbox"><span>Scan subfolders (<code>--recursive</code>)</span></label>
       <label class="toggle"><input id="opt-include_tests" type="checkbox"><span>Include IgnoreFileScan tables</span></label>
@@ -2188,6 +2195,7 @@ def render_spa_html(
       mode: modeRadio ? modeRadio.value : 'copy',
       copy_media: document.getElementById('opt-copy_media').checked,
       skip_menu_media: document.getElementById('opt-skip_menu_media').checked,
+      verify_all_copies: document.getElementById('opt-verify_all_copies').checked,
       recursive: document.getElementById('opt-recursive').checked,
       include_tests: document.getElementById('opt-include_tests').checked,
       split_parents: document.getElementById('opt-split_parents').checked,
@@ -2207,7 +2215,7 @@ def render_spa_html(
       r.checked = r.value === mode;
       r.closest('.mode-card').classList.toggle('active', r.checked);
     }});
-    for (const k of ['copy_media', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'generate_nix']) {{
+    for (const k of ['copy_media', 'verify_all_copies', 'skip_menu_media', 'recursive', 'include_tests', 'split_parents', 'empty_vpreg', 'migrate_dmd_positions', 'force_dmd_ini', 'generate_nix']) {{
       const el = document.getElementById('opt-' + k);
       if (el) el.checked = Boolean(opts[k]);
     }}
@@ -2646,6 +2654,7 @@ def render_spa_html(
     const dynCnt = countTag('dyn-music');
     const splitCnt = countTag('split-vpreg');
     const errCnt = countTag('errors');
+    const longCnt = countTag('path-too-long');
     const modeLbl = (summary && summary.mode_label || 'copy').toUpperCase();
 
     const migratedCard = migratedCnt > 0
@@ -2681,6 +2690,7 @@ def render_spa_html(
       ['pac', `.pac (${{pacCnt}})`],
     );
     if (spaCnt > 0) pills.push(['vpinspa', `VPinSPA (${{spaCnt}})`]);
+    if (longCnt > 0) pills.push(['path-too-long', `Path too long (${{longCnt}})`]);
     pills.push(
       ['dyn-music', `Dynamic Music (${{dynCnt}})`],
       ['split-vpreg', `Split VPReg (${{splitCnt}})`],

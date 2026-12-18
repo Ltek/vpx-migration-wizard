@@ -318,6 +318,7 @@ class TablePlan:
     selected: bool = True
     error: str = ""
     used_popper: bool = False
+    path_too_long: int = 0
     size_bytes: int = 0
     new_disk_bytes: int = 0
 
@@ -4892,6 +4893,7 @@ def render_config_ini(
     generate_nix: bool = False,
     dmd_origin: str = "",
     html_report: bool = True,
+    verify_all_copies: bool = False,
     vpx109_root: str = "",
     vpx109_pref_path: str = "",
 ) -> str:
@@ -4948,6 +4950,8 @@ def render_config_ini(
             "# Optional: DMD monitor origin X,Y (e.g. 6400,0) when migrating DmdDevice.ini off-cabinet",
             f"dmd_origin = {dmd_origin}",
             f"html_report = {'true' if html_report else 'false'}",
+            "# Compare every copied file by SHA-256 (slower); play-state files are always compared",
+            f"verify_all_copies = {'true' if verify_all_copies else 'false'}",
             "",
             "[exclude]",
             "# Optional: list table names (without .vpx) to skip, one per line as `Table Name = true`",
@@ -5012,6 +5016,7 @@ def load_config_ini(path: Path) -> ConfigOverrides:
                 "force_dmd_ini",
                 "generate_nix",
                 "html_report",
+                "verify_all_copies",
             }:
                 cfg.options["include_tests" if k == "include_ignored" else k] = _parse_bool(cleaned, False)
             elif k == "parked_b2s":
@@ -5060,6 +5065,7 @@ def apply_config_to_args(
         "migrate_dmd_positions",
         "force_dmd_ini",
         "generate_nix",
+        "verify_all_copies",
     ):
         if opt_key in cfg.options and opt_key not in explicit_dests:
             setattr(args, opt_key, bool(cfg.options[opt_key]))
@@ -6995,6 +7001,7 @@ def apply_share_policy(
             if shared:
                 relative = transfer.dest.relative_to(plan.dest_dir).as_posix()
                 plan.shared_overrides.append(relative)
+    vpx109_layout.flag_long_paths(plans)
     return downgraded_move
 
 
@@ -7321,6 +7328,7 @@ class Cabinet:
         explicit_vpx109_ini = Path(str(raw_vpx109_ini)) if raw_vpx109_ini else None
         wiz_layout = vpx109_layout.layout_from_args(args)
         vpx109_layout.set_active(wiz_layout)
+        vpx109_layout.set_verify_all(bool(getattr(args, "verify_all_copies", False)))
         detected_vpx109_ini = (
             None
             if media_only
@@ -7692,12 +7700,15 @@ def _transfer_file(source: Path, dest: Path, action: str) -> str:
     if action == "LINK":
         try:
             os.link(source, dest)
-            return "hardlinked"
+            if vpx109_layout.link_is_same(source, dest):
+                return "hardlinked"
+            dest.unlink(missing_ok=True)  # link reported success but is not the same file: copy instead
         except OSError:
             pass  # Cross-volume or unsupported filesystem; fall back to atomic copy.
     tmp = dest.with_name(f".{dest.name}.migrate_tmp")
     try:
         shutil.copy2(source, tmp)
+        vpx109_layout.verify_copied_file(source, tmp)  # raises OSError; dest stays as it was
         os.replace(tmp, dest)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -7945,6 +7956,7 @@ ACTION_WARNING_MARKERS = (
     "scan failed",
     "transfer failed",
     "created empty",
+    "Paths too long",
 )
 
 
@@ -9000,6 +9012,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--generate-nix", action="store_true", help="Generate dual-mode Nixie <TableName>.nix FullDMD layouts from Popper DMD media (16:9 static PNG for direct launch + 4:1 DMD-only for Popper .mp4; uses ffmpeg/PinUPSystem\\Recordings\\ffmpeg.exe if present)")
     parser.add_argument("--dmd-origin", default=None, help="Optional DMD monitor origin X,Y (e.g. 6400,0) for --migrate-dmd-positions when running off-cabinet (auto-detected on Windows or from VPX 10.9 VPinballX.ini)")
     parser.add_argument("--vpx109-ini", default=None, help="Optional path to VPX 10.9 global VPinballX.ini (auto-detected from %%APPDATA%%\\VPinballX\\10.9\\VPinballX.ini on Windows)")
+    parser.add_argument("--verify-all-copies", action="store_true", help="Compare every copied file by SHA-256 (slower). Play-state files (nvram, cfg, ini, VPReg.stg, .info, alias.txt) are always compared; other copies are checked by size")
     parser.add_argument("--vpx109-root", default=None, help="Single-folder VPX 10.9 install, e.g. C:\\vPinball (program, Settings\\10.9 and Tables live under it)")
     parser.add_argument("--vpx109-pref-path", default=None, help="Settings folder VPX 10.9 is started with via -PrefPath (default: <vpx109-root>\\Settings\\10.9)")
     parser.add_argument("--fix-vpx109-ini", action="store_true", help="Apply recommended Tier 1 fixes (ScoreView priorities, Windowed mode, DOFPath, Frontend TableFolders) to VPX 10.9 VPinballX.ini with an automatic timestamped backup")

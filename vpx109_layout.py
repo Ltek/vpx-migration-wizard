@@ -258,6 +258,127 @@ def copy_ini_to_pref(chosen: Path, layout: Vpx109Layout) -> tuple[Path, Path | N
     return dest, backup
 
 
+# --------------------------------------------------------------------------- safer transfers
+
+# Windows stops at 260 characters including the terminating NUL, so 259 is the longest usable path.
+# VPX, PinMAME, B2S and Popper can't be assumed to handle longer ones even with long paths switched on.
+MAX_PATH_CHARS = 259
+MAX_DIR_CHARS = 247
+TMP_EXTRA = len(".") + len(".migrate_tmp")  # temp copy is "<dir>\\.<name>.migrate_tmp"
+LONG_PATH_MARK = "Paths too long"
+
+# files that hold high scores and settings: always checked with SHA-256 after a copy
+_STATE_SUFFIXES = {".nv", ".cfg", ".ini", ".info", ".stg"}
+_STATE_NAMES = {"vpreg.stg", "alias.txt"}
+_STATE_DIRS = {"nvram", "cfg"}
+
+_verify_all = False
+
+
+def set_verify_all(flag: bool) -> None:
+    global _verify_all
+    _verify_all = bool(flag)
+
+
+def verify_all() -> bool:
+    return _verify_all
+
+
+def needs_hash(path: Path) -> bool:
+    name = path.name.casefold()
+    if name in _STATE_NAMES or path.suffix.casefold() in _STATE_SUFFIXES:
+        return True
+    return any(part.casefold() in _STATE_DIRS for part in path.parent.parts[-2:])
+
+
+def sha256_file(path: Path) -> str:
+    import hashlib
+
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_copied_file(source: Path, copy: Path) -> None:
+    """Raise ``OSError`` when ``copy`` is not a faithful copy of ``source``.
+
+    Size is always compared. Play-state files (nvram, cfg, ini, VPReg.stg, .info, alias.txt) are
+    compared by SHA-256; so is everything else when the "check every copied file" option is on.
+    """
+
+    if source.stat().st_size != copy.stat().st_size:
+        raise OSError(f"copy check failed (size differs): {source.name}")
+    if (_verify_all or needs_hash(source)) and sha256_file(source) != sha256_file(copy):
+        raise OSError(f"copy check failed (content differs): {source.name}")
+
+
+def link_is_same(source: Path, dest: Path) -> bool:
+    try:
+        return os.path.samefile(source, dest)
+    except OSError:
+        return False
+
+
+def long_path_findings(dest: Path, source: Path | None, is_dir: bool) -> list[tuple[int, str]]:
+    """``(length, path)`` for every destination path of this transfer at or over the limit."""
+
+    out: list[tuple[int, str]] = []
+    base = str(dest)
+    sep = _sep_for(base)
+
+    def check(full: str, directory: str) -> None:
+        if len(full) > MAX_PATH_CHARS or len(directory) > MAX_DIR_CHARS:
+            out.append((len(full), full))
+        elif len(full) + TMP_EXTRA > MAX_PATH_CHARS:  # the temp name used while copying is longer
+            out.append((len(full) + TMP_EXTRA, full))
+
+    if is_dir and source is not None and source.is_dir():
+        for directory, _dirs, files in os.walk(source):
+            rel = os.path.relpath(directory, source)
+            target_dir = base if rel == "." else base + sep + rel.replace(os.sep, sep)
+            if not files and len(target_dir) > MAX_DIR_CHARS:
+                out.append((len(target_dir), target_dir))
+            for filename in files:
+                check(target_dir + sep + filename, target_dir)
+    else:
+        check(base, base[: base.rfind(sep)] if sep in base else "")
+    return out
+
+
+def flag_long_paths(plans: Any) -> int:
+    """Add an "Action needed" note to every table with too-long destination paths (idempotent).
+
+    Such a table is left unselected: it fails partway through the copy with a raw Windows error
+    otherwise.  The user can still tick it after reading the note.  Returns the table count.
+    """
+
+    flagged = 0
+    for plan in plans:
+        plan.warnings[:] = [w for w in plan.warnings if not w.startswith(LONG_PATH_MARK)]
+        found: list[tuple[int, str]] = []
+        for tr in plan.transfers:
+            if tr.action == "REMOVE":
+                continue
+            src = tr.source
+            is_dir = bool(src is not None and src.is_dir())
+            found.extend(long_path_findings(tr.dest, src, is_dir))
+        plan.path_too_long = len(found)
+        if not found:
+            continue
+        found.sort(reverse=True)
+        worst = found[0]
+        plan.warnings.append(
+            f"{LONG_PATH_MARK}: {len(found)} file(s) over {MAX_PATH_CHARS} characters, longest "
+            f"{worst[0]}: {worst[1]}. Shorten the table's folder name or use a shorter install "
+            "folder, then scan again."
+        )
+        plan.selected = False
+        flagged += 1
+    return flagged
+
+
 # --------------------------------------------------------------------------- wording
 
 
@@ -470,6 +591,8 @@ def integration_self_test(core: Any) -> None:
             assert "%AppData%" in core.vpx109_layout.install_note_cli("C:\\VP", "X")
             assert "%APPDATA%" in core.vpx109_layout.install_note_html("C:\\VP")
 
+            _transfer_checks(core, base)
+
             # 5. warnings travel with the check result
             chk = core.inspect_vpx109_ini(pref / INI_NAME)
             chk.warnings = ["example warning"]
@@ -483,6 +606,109 @@ def integration_self_test(core: Any) -> None:
             else:
                 os.environ["APPDATA"] = old_app
     print("vpx109_layout integration self-test passed")
+
+
+def _transfer_checks(core: Any, base: Path) -> None:
+    import shutil
+
+    # ---- path length: 259 passes, 260 is flagged; the temp name is counted; folders are walked
+    def plan_for(dest: Path, src: Path | None = None, kind: str = "ini") -> Any:
+        plan = core.TablePlan(stem="T", vpx=base / "T.vpx", dest_dir=dest.parent)
+        plan.transfers.append(core.Transfer("COPY", src, dest, kind))
+        return plan
+
+    def with_len(prefix: str, total: int) -> Path:
+        name = "x" * (total - len(prefix) - 1)
+        return Path(prefix + os.sep + name)
+
+    pre = str(base / "long")
+    ok = plan_for(with_len(pre, 259 - core_tmp_extra() ))  # final 245, temp 259: passes
+    over_tmp = plan_for(with_len(pre, 259 - core_tmp_extra() + 1))  # temp name hits 260
+    exact = plan_for(with_len(pre, 259))
+    too = plan_for(with_len(pre, 260))
+    assert flag_long_paths([ok]) == 0 and ok.selected and ok.path_too_long == 0
+    assert flag_long_paths([over_tmp]) == 1, "temp name must be counted"
+    assert flag_long_paths([too]) == 1 and too.selected is False
+    assert flag_long_paths([exact]) == 1  # 259 final is fine, but the temp name is longer
+    assert any(w.startswith(LONG_PATH_MARK) for w in too.warnings)
+    assert core.classify_warning(too.warnings[-1]) == "action"
+    flag_long_paths([too])  # idempotent
+    assert sum(w.startswith(LONG_PATH_MARK) for w in too.warnings) == 1
+    # folder transfer: one long file inside makes the table flagged
+    src_dir = base / "srcdir" / "pack"
+    (src_dir / "sub").mkdir(parents=True)
+    (src_dir / "sub" / "a.txt").write_text("a", encoding="utf-8")
+    (src_dir / "sub" / ("y" * 150 + ".txt")).write_text("b", encoding="utf-8")
+    short = plan_for(base / "dst" / "pack", src_dir, "pup")
+    assert flag_long_paths([short]) == 0
+    deep = plan_for(base / "dst" / ("d" * 120) / ("e" * 120) / "pack", src_dir, "pup")
+    assert flag_long_paths([deep]) == 1 and deep.path_too_long >= 1
+
+    # ---- copy check: corrupted temp file caught, destination untouched
+    src = base / "state" / "nvram"
+    src.mkdir(parents=True)
+    nv = src / "game.nv"
+    nv.write_bytes(b"HIGHSCORE" * 10)
+    dst = base / "out" / "game.nv"
+    dst.parent.mkdir(parents=True)
+    real_copy2 = shutil.copy2
+
+    def bad_copy(a: Any, b: Any, **kw: Any) -> Any:
+        real_copy2(a, b, **kw)
+        data = bytearray(Path(b).read_bytes())
+        data[0] ^= 0xFF  # same size, different content
+        Path(b).write_bytes(bytes(data))
+
+    shutil.copy2 = bad_copy
+    try:
+        try:
+            core._transfer_file(nv, dst, "COPY")
+            raise AssertionError("corrupted play-state copy must be caught")
+        except OSError as exc:
+            assert "copy check failed" in str(exc)
+        assert not dst.exists()  # nothing half-written under the final name
+        assert not list(dst.parent.glob("*.migrate_tmp"))
+        # other files: only the size is compared unless "check every copied file" is on
+        media = base / "state" / "clip.mp4"
+        media.write_bytes(b"M" * 100)
+        mdst = base / "out" / "clip.mp4"
+        assert core._transfer_file(media, mdst, "COPY") == "copied"
+        mdst.unlink()
+        set_verify_all(True)
+        try:
+            core._transfer_file(media, mdst, "COPY")
+            raise AssertionError("verify-all must hash every file")
+        except OSError:
+            pass
+        finally:
+            set_verify_all(False)
+        assert not mdst.exists()
+    finally:
+        shutil.copy2 = real_copy2
+    # a good copy goes through and a size mismatch is caught
+    assert core._transfer_file(nv, base / "out" / "good.nv", "COPY") == "copied"
+    assert (base / "out" / "good.nv").read_bytes() == nv.read_bytes()
+    tmp_small = base / "out" / "t.tmp"
+    tmp_small.write_bytes(b"xx")
+    try:
+        verify_copied_file(nv, tmp_small)
+        raise AssertionError("size mismatch must be caught")
+    except OSError:
+        pass
+    assert needs_hash(Path("a/VPReg.stg")) and needs_hash(Path("pinmame/nvram/x.bin"))
+    assert not needs_hash(Path("a/clip.mp4"))
+    # ---- link: samefile confirmed after os.link
+    lsrc = base / "state" / "table.vpx"
+    lsrc.write_bytes(b"V" * 10)
+    ldst = base / "out" / "table.vpx"
+    status = core._transfer_file(lsrc, ldst, "LINK")
+    assert status in {"hardlinked", "copied"}
+    if status == "hardlinked":
+        assert os.path.samefile(lsrc, ldst)
+
+
+def core_tmp_extra() -> int:
+    return TMP_EXTRA
 
 
 def _write(path: Path, text: str) -> Path:
