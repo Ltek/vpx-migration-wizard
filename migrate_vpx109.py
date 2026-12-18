@@ -95,6 +95,7 @@ import vpx109_finish
 import vpx109_install
 import vpx109_layout
 import vpx109_popper
+import vpx109_wizard
 
 try:
     import olefile
@@ -9020,6 +9021,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--restore-popper-db", default=None, metavar="FILE", help="Put a PUPDatabase.db backup (made by --popper-emulator auto) back; Popper must be closed")
     parser.add_argument("--yes", action="store_true", help="Do not ask for confirmation before writing the Popper database (--popper-emulator auto --execute)")
     parser.add_argument("--check-10.8-removal", dest="check_removal", action="store_true", help="Read-only check: is it safe to delete the VPX 10.8 folder? Lists what is linked, copied or only in 10.8, and what still points into it")
+    parser.add_argument("--guide", action="store_true", help="Show every migration step and where you are (the same saved status as the web page /guide)")
     parser.add_argument("--vpx109-root", default=None, help="Single-folder VPX 10.9 install, e.g. C:\\vPinball (program, Settings\\10.9 and Tables live under it)")
     parser.add_argument("--vpx109-pref-path", default=None, help="Settings folder VPX 10.9 is started with via -PrefPath (default: <vpx109-root>\\Settings\\10.9)")
     parser.add_argument("--fix-vpx109-ini", action="store_true", help="Apply recommended Tier 1 fixes (ScoreView priorities, Windowed mode, DOFPath, Frontend TableFolders) to VPX 10.9 VPinballX.ini with an automatic timestamped backup")
@@ -11134,6 +11136,7 @@ def run_self_test() -> int:
     vpx109_install.self_test(sys.modules[__name__])
     vpx109_popper.self_test()
     vpx109_finish.self_test()
+    vpx109_wizard.self_test(sys.modules[__name__])
     print("self-test passed")
     return 0
 
@@ -11179,6 +11182,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             args.vpx109_root = args.vpx109_root or str(args.install_vpx109)
             code = vpx109_popper.run_popper_cli(this, args, assume_yes=bool(args.yes))
         return code
+    if getattr(args, "guide", False):
+        return vpx109_wizard.run_guide_cli(this, args)
     if getattr(args, "check_removal", False):
         return vpx109_finish.run_cli(this, args)
     if getattr(args, "restore_popper_db", None) or getattr(args, "popper_emulator", "manual") == "auto":

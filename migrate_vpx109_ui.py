@@ -41,7 +41,9 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 import migrate_vpx109 as core
+import vpx109_guide_page
 import vpx109_layout
+import vpx109_wizard
 
 
 PRIMARY_PATH_KEYS: tuple[str, ...] = (
@@ -1646,7 +1648,7 @@ def render_spa_html(
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>VPX 10.9 Cabinet Migrator</title>
+<title>VPX Migration Wizard</title>
 <style>
   :root {{
     --bg:#0f131a; --card:#171d27; --card2:#121720; --border:#283244;
@@ -1814,10 +1816,11 @@ def render_spa_html(
 <body>
 <div class="topbar">
   <div>
-    <h1>VPX 10.9 Cabinet Migrator {mode_badge} <span class="badge b-empty">v{html.escape(core.__version__)}</span></h1>
+    <h1>VPX Migration Wizard {mode_badge} <span class="badge b-empty">v{html.escape(core.__version__)}</span></h1>
     <div class="subtitle">Zero-dependency web interface &middot; Legacy VPX &lt;10.8 &rarr; VPX 10.9 per-table folders{lan_hint}</div>
   </div>
   <div class="top-actions">
+    <a href="/guide" style="margin-right:8px;"><button type="button" class="btn-primary">Migration guide</button></a>
     <button id="btn-load-cfg" type="button">Load Config</button>
     <button id="btn-save-cfg" type="button">Save Config</button>
     <button id="btn-quit" type="button" class="btn-danger">Stop Server</button>
@@ -3331,8 +3334,23 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                 )
                 return
 
+            if path == "/guide":
+                if not self._is_authorized():
+                    self._send_html(render_pin_login_html())
+                    return
+                self._send_html(vpx109_guide_page.render_guide_html(state.csrf_token))
+                return
+
             if not self._is_authorized():
                 self._send_json({"error": "PIN authentication required."}, HTTPStatus.UNAUTHORIZED)
+                return
+
+            if path.startswith("/api/guide/"):
+                code, payload, kind = vpx109_wizard.handle_get(state, path, parse_qs(parsed.query))
+                if kind == "csv":
+                    self._send_bytes(payload, "text/csv; charset=utf-8", filename="table-checklist.csv")
+                else:
+                    self._send_json(payload, code)
                 return
 
             if path == "/api/state":
@@ -3494,6 +3512,9 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     state.set_vpx109_paths(body.get("paths"))
                     res = state.check_vpx109_ini(str(body.get("ini_path") or ""))
                     self._send_json(res)
+                    return
+                if path.startswith("/api/guide/"):
+                    self._send_json(vpx109_wizard.handle_post(state, path, body))
                     return
                 if path == "/api/save-ini-to-pref":
                     state.set_vpx109_paths(body.get("paths"))
@@ -3662,7 +3683,7 @@ def run_ui_self_test() -> int:
             # 1. HTML loads and embeds CSRF token
             with urllib.request.urlopen(base + "/") as resp:
                 page = resp.read().decode("utf-8")
-                assert "VPX 10.9 Cabinet Migrator" in page
+                assert "VPX Migration Wizard" in page and "/guide" in page
                 assert state.csrf_token in page
 
             # 2. POST without CSRF must return 403
@@ -3821,6 +3842,64 @@ def run_ui_self_test() -> int:
             assert Path(fix_res["backup_path"]).is_file(), fix_res
             fixed_txt = test_vpx_ini.read_text(encoding="utf-8")
             assert "Priority.Nixie = 30" in fixed_txt and "ScoreViewFullScreen = 0" in fixed_txt
+
+            # 8e. single-folder settings: a supplied ini outside the settings folder can be saved there
+            wiz_root = root / "wiz" / "vPinball"
+            wiz_root.mkdir(parents=True)
+            chk2 = post_json(
+                "/api/check-vpx109-ini",
+                {"ini_path": str(test_vpx_ini), "paths": {"vpx109_root": str(wiz_root), "vpx109_pref_path": ""}},
+            )
+            assert chk2["vpx109_ini_check"]["can_save_to_pref"] is True, chk2
+            assert any("not the one VPX reads" in w for w in chk2["vpx109_ini_check"]["warnings"])
+            saved_pref = post_json("/api/save-ini-to-pref", {"paths": {"vpx109_root": str(wiz_root)}})
+            assert Path(saved_pref["saved_to"]) == wiz_root / "Settings" / "10.9" / "VPinballX.ini"
+            assert (wiz_root / "Settings" / "10.9" / "VPinballX.ini").read_text(encoding="utf-8") == fixed_txt
+
+            # 8f. Migration guide page and API
+            with urllib.request.urlopen(base + "/guide") as resp:
+                guide_page = resp.read().decode("utf-8")
+                assert "Migration guide" in guide_page and state.csrf_token in guide_page
+            try:
+                urllib.request.urlopen(
+                    urllib.request.Request(base + "/api/guide/tick", data=b"{}", method="POST",
+                                           headers={"Content-Type": "application/json"})
+                )
+                raise AssertionError("guide POST without CSRF must be refused")
+            except urllib.error.HTTPError as err:
+                assert err.code == 403
+            with state.lock:
+                state.paths["vpx109_root"] = str(wiz_root)
+                state.paths["vpx109_pref_path"] = ""
+                state.paths["dest_tables"] = str(wiz_root / "Tables")
+            gstate = json.loads(urllib.request.urlopen(base + "/api/guide/state").read().decode("utf-8"))
+            assert [st["id"] for st in gstate["steps"]] == [
+                "before", "cabinet", "install", "settings", "popper", "migrate", "test", "remove"
+            ], gstate["steps"]
+            ticked = post_json("/api/guide/tick", {"key": "backup", "value": True})
+            assert (wiz_root / "migration-status.json").is_file()
+            assert next(st for st in ticked["steps"] if st["id"] == "before")["state"] in {"done", "attention"}
+            (wiz_root / "Tables" / "Demo").mkdir(parents=True)
+            (wiz_root / "Tables" / "Demo" / "Demo.vpx").write_bytes(b"V")
+            row = post_json("/api/guide/table-result", {"stem": "Demo", "problems": ["dmd"], "note": "n"})
+            assert row["row"]["result"] == "fail"
+            tables_now = json.loads(urllib.request.urlopen(base + "/api/guide/tables").read().decode("utf-8"))
+            assert tables_now["tables"][0]["stem"] == "Demo" and tables_now["tables"][0]["problems"] == ["dmd"]
+            with urllib.request.urlopen(base + "/api/guide/export.csv") as resp:
+                assert b"Demo" in resp.read()
+            try:
+                post_json("/api/guide/install-plan", {"root": str(wiz_root), "zip_path": "notes.txt"})
+                plan_err = None
+            except urllib.error.HTTPError as err:
+                plan_err = err.code
+            assert plan_err is None  # a bad zip is reported inside the plan, not as an HTTP error
+            bad_plan = post_json("/api/guide/install-plan", {"root": str(wiz_root), "zip_path": "notes.txt"})
+            assert bad_plan["ok"] is False and bad_plan["errors"]
+            try:
+                post_json("/api/guide/nope", {})
+                raise AssertionError("unknown guide request must fail")
+            except urllib.error.HTTPError as err:
+                assert err.code == 400
         finally:
             httpd.shutdown()
             httpd.server_close()
