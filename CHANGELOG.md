@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.7-ltek.2
+
+- Popper: "Hide the old 10.8 emulator" (guide step 5) sets only `Visible = 0` on your legacy Visual Pinball emulator rows after a backup, so you can delete 10.8 without Popper still listing it. Nothing is deleted; Popper must be closed.
+- Audit after a migration (opt-in checkbox in the guide's checklist): when a migration finishes, the tables it added are audited in the background if VPX 10.9 is installed and VPX / Popper are closed.
+
 ## v1.0.7-ltek.1
 
 - Copy of sharkusk/vpx109-migrator (upstream commit 9b0b445) published as VPX Migration Wizard.
@@ -22,5 +27,3 @@
 - README rewritten for the wizard (Quick Start, the guide, single-folder install, hardlink cautions, "safe to delete 10.8?", new CLI flags); sharkusk's credit stays at the top.
 - Release ZIPs are built locally: `tools/package.sh` (or `tools\package.ps1` on Windows), with `--portable` / `-Portable` for the Windows ZIPs that bundle the Python.org embeddable runtime (and an LGPL FFmpeg variant). Output goes to `release/`.
 - `--version` reports `vpx-migration-wizard`.
-- Popper: "Hide the old 10.8 emulator" (guide step 5) sets only `Visible = 0` on your legacy Visual Pinball emulator rows after a backup, so you can delete 10.8 without Popper still listing it. Nothing is deleted; Popper must be closed.
-- Audit after a migration (opt-in checkbox in the guide's checklist): when a migration finishes, the tables it added are audited in the background if VPX 10.9 is installed and VPX / Popper are closed.
