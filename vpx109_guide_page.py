@@ -219,6 +219,8 @@ BODY.popper = async (s, el) => {
     <div class="row"><button id="pp-show">Show</button></div><div id="pp-out"></div>
     <hr><div class="row"><label><input type="checkbox" id="pp-manual-done"> I added the emulator by hand</label>
     <label><input type="checkbox" id="pp-skip"> I don't use Popper</label></div>
+    <div class="row"><button id="pp-hide">Hide the old 10.8 emulator in Popper</button>
+      <span class="muted small">Only when you no longer launch 10.8 from Popper. Backs up the database first; sets the emulator to hidden, nothing is deleted.</span></div>
     <div class="row"><input type="text" id="pp-restore" placeholder="Backup file to restore (PUPDatabase.db.bak-...)"><button id="pp-restore-go">Restore Popper database</button></div>
     <div class="muted small">Restoring needs Popper closed; the file it replaces is kept.</div>`;
   const mode = () => el.querySelector('input[name=pm]:checked').value;
@@ -237,6 +239,10 @@ BODY.popper = async (s, el) => {
   }));
   el.querySelector('#pp-manual-done').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_manual', value:e.target.checked}); await render(); }));
   el.querySelector('#pp-skip').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_skip', value:e.target.checked}); await render(); }));
+  el.querySelector('#pp-hide').addEventListener('click', () => guard(async () => {
+    if (!confirm('Hide the 10.8 Visual Pinball emulator in Popper? Popper must be closed. A backup is made first.')) return;
+    const r = await api('/api/guide/popper-hide-old', {confirm:true}); banner('Hidden: ' + r.hidden.join(', ') + '. Backup: ' + r.backup, 'ok');
+  }));
   el.querySelector('#pp-restore-go').addEventListener('click', () => guard(async () => {
     const f = el.querySelector('#pp-restore').value.trim();
     if (!f || !confirm('Put this backup back as PUPDatabase.db?')) return;
@@ -255,7 +261,8 @@ BODY.migrate = async (s, el) => {
 BODY.test = async (s, el) => {
   const res = await api('/api/guide/tables');
   TABLES = res.tables;
-  el.innerHTML = `<p>${esc(s.summary)}</p><p class="muted small"><strong>Audit</strong> runs VPX 10.9's own static check (<code>-Audit</code>) on each table without playing it, so scripts, sounds and settings problems show up before you sit at the cabinet. It cannot see ROM, backglass, PuP, DOF or display problems: those still need a real play. Close VPX and Popper first. Try one table with its <em>Audit</em> button before you run <em>Audit all tables</em>; an audit that does not finish is ended after two minutes and shown as Timed out.</p><div id="tbl-ctl"></div><div id="tbl"></div>`;
+  el.innerHTML = `<p>${esc(s.summary)}</p><p class="muted small"><strong>Audit</strong> runs VPX 10.9's own static check (<code>-Audit</code>) on each table without playing it, so scripts, sounds and settings problems show up before you sit at the cabinet. It cannot see ROM, backglass, PuP, DOF or display problems: those still need a real play. Close VPX and Popper first. Try one table with its <em>Audit</em> button before you run <em>Audit all tables</em>; an audit that does not finish is ended after two minutes and shown as Timed out.</p><label class="small"><input type="checkbox" id="aud-after" ${(S.settings || {}).audit_after ? 'checked' : ''}> Audit new tables automatically after a migration (needs VPX 10.9 installed and VPX / Popper closed)</label><div id="tbl-ctl"></div><div id="tbl"></div>`;
+  el.querySelector('#aud-after').addEventListener('change', e => guard(async () => { await api('/api/guide/setting', {key:'audit_after', value:e.target.checked}); }));
   drawChecklist(el);
 };
 function auditText(a) {

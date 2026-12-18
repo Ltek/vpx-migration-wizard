@@ -1617,6 +1617,10 @@ class MigratorAppState:
                     f"(copied {copied}, hardlinked {hardlinked}, moved {moved}, "
                     f"created {created}{removed_part}, skipped {skipped}, failed {failed})."
                 )
+            note = vpx109_wizard.audit_after_migration(self, [p.stem for p in selected_plans])
+            if note:
+                with self.lock:
+                    self.job["message"] += " " + note
         except Exception as exc:
             traceback.print_exc()
             with self.lock:

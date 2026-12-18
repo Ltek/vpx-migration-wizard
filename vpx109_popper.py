@@ -414,6 +414,83 @@ def verify_written(plan: PopperPlan) -> str:
     return ""
 
 
+# --------------------------------------------------------------------------- hide the old emulator
+
+
+def hide_old_emulators(
+    db: Path,
+    layout: lay.Vpx109Layout,
+    *,
+    process_lister: Callable[[], set[str]] | None = None,
+) -> tuple[Path, list[str]]:
+    """Set ``Visible = 0`` on the legacy Visual Pinball emulator rows (after a backup).
+
+    Used when you no longer launch 10.8 from Popper and want to delete the 10.8 folder.  Only rows
+    whose name mentions Visual Pinball, is not 10.9 and is not ours are touched, and only the
+    ``Visible`` column.  Nothing is deleted; set it back to 1 in Popper (or restore the backup) to
+    undo.  Needs Popper closed and an ``Emulators.Visible`` column.
+    """
+
+    hits = popper_running(process_lister)
+    if hits:
+        raise OSError("Close Popper first (it holds the database open): " + ", ".join(hits))
+    con = _open_ro(db)
+    try:
+        cols = [c[0] for c in _columns(con)]
+        vis = next((c for c in cols if c.casefold() == "visible"), None)
+        pk = next((c for c in cols if c.casefold() == "emuid"), cols[0])
+        if vis is None:
+            raise OSError("This Popper version has no Emulators.Visible column: hide the emulator in Popper's setup instead.")
+        cur = con.execute("SELECT * FROM Emulators")
+        names = [d[0] for d in cur.description]
+        rows = [dict(zip(names, r)) for r in cur.fetchall()]
+    except sqlite3.Error as exc:
+        raise OSError(f"cannot read the Emulators table ({exc})") from exc
+    finally:
+        con.close()
+    todo = [
+        r for r in rows
+        if "visual pinball" in _s(r.get("EmuName")).casefold()
+        and "10.9" not in _s(r.get("EmuName"))
+        and not _is_ours(r, layout)
+        and _s(r.get(vis)) not in {"0", "false", "False"}
+    ]
+    if not todo:
+        raise OSError("No visible 10.8 Visual Pinball emulator to hide.")
+    backup = backup_database(db)
+    try:
+        c = sqlite3.connect(str(db), isolation_level=None, timeout=10)
+        try:
+            c.execute("BEGIN IMMEDIATE")
+            for r in todo:
+                c.execute(f'UPDATE Emulators SET "{vis}" = 0 WHERE "{pk}" = ?', (r[pk],))
+            c.execute("COMMIT")
+        except BaseException:
+            try:
+                c.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+        finally:
+            c.close()
+        v = _open_ro(db)
+        try:
+            ok = str(v.execute("PRAGMA integrity_check").fetchone()[0]).casefold() == "ok"
+            left = [
+                x[0] for x in v.execute(f'SELECT "{pk}" FROM Emulators WHERE "{pk}" IN ({",".join("?" for _ in todo)}) AND "{vis}" != 0',
+                                        [r[pk] for r in todo])
+            ]
+        finally:
+            v.close()
+        problem = "" if ok and not left else "the change did not verify"
+    except (sqlite3.Error, OSError) as exc:
+        problem = f"write failed: {exc}"
+    if problem:
+        _copy_over(backup, db)
+        raise OSError(f"{problem}. The backup {backup.name} was put back; nothing is changed.")
+    return backup, [_s(r.get("EmuName")) for r in todo]
+
+
 # --------------------------------------------------------------------------- CLI
 
 
@@ -566,6 +643,32 @@ def self_test() -> None:
         con = sqlite3.connect(str(new_db))
         assert con.execute("SELECT COUNT(*) FROM Emulators WHERE EmuName LIKE 'Visual Pinball X%'").fetchone()[0] == 2
         con.close()
+
+        # ---- hide the old 10.8 emulator (only Visible changes, ours and others stay)
+        hide_db = base / "hide.db"
+        _make_db(hide_db, "new")
+        apply_popper(plan_popper(hide_db, layout, media), process_lister=never_running)
+        try:
+            hide_old_emulators(hide_db, layout, process_lister=lambda: {"pinupmenu.exe"})
+            raise AssertionError("must refuse while Popper runs")
+        except OSError as exc:
+            assert "Close Popper" in str(exc)
+        hbak, names = hide_old_emulators(hide_db, layout, process_lister=never_running)
+        assert names == ["Visual Pinball X"] and hbak.is_file()
+        con = sqlite3.connect(str(hide_db))
+        vis = dict(con.execute("SELECT EmuName, Visible FROM Emulators").fetchall())
+        con.close()
+        assert vis == {"Visual Pinball X": 0, "Future Pinball": 1, EMU_NAME: 1}, vis
+        try:
+            hide_old_emulators(hide_db, layout, process_lister=never_running)
+            raise AssertionError("nothing left to hide")
+        except OSError:
+            pass
+        try:  # a schema without Visible is refused
+            hide_old_emulators(old_db, layout, process_lister=never_running)
+            raise AssertionError("no Visible column")
+        except OSError as exc:
+            assert "no Emulators.Visible" in str(exc)
 
         # ---- unrecognised launch script: no automatic write
         odd_db = base / "odd.db"

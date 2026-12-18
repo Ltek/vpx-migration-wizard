@@ -399,6 +399,7 @@ def state_payload(core: Any, state: Any) -> dict[str, Any]:
         "paths": {k: state.paths.get(k, "") for k in ("vpx109_root", "vpx109_pref_path", "dest_tables", "source_tables", "source_popper_db")},
         "status_file": str(status_path(state)),
         "zip_path": data.get("steps", {}).get("install_zip", {}).get("path", ""),
+        "settings": data.get("settings", {}),
     }
 
 
@@ -564,6 +565,23 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("Review the before/after and confirm again (the database changed since you looked).")
         backup, msg = pop.apply_popper(plan)
         return {"ok": True, "backup": str(backup), "message": msg}
+    if path == "/api/guide/popper-hide-old":
+        db = state.paths.get("source_popper_db", "")
+        if not db:
+            raise ValueError("PUPDatabase.db was not found.")
+        if not body.get("confirm"):
+            raise ValueError("Confirm first: this hides the 10.8 emulator in Popper (after a backup).")
+        layout = lay.layout_from_values(state.paths.get("vpx109_root", ""), state.paths.get("vpx109_pref_path", ""))
+        backup, names = pop.hide_old_emulators(Path(db), layout)
+        return {"ok": True, "backup": str(backup), "hidden": names}
+    if path == "/api/guide/setting":
+        key = str(body.get("key") or "")
+        if key not in {"audit_after"}:
+            raise ValueError("Unknown setting.")
+        data = load_status(state)
+        data.setdefault("settings", {})[key] = bool(body.get("value"))
+        save_status(core, state, data)
+        return {"ok": True, "settings": data["settings"]}
     if path == "/api/guide/popper-restore":
         db = state.paths.get("source_popper_db", "")
         bak = str(body.get("file") or "").strip().strip('"')
@@ -596,6 +614,22 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
     if audit is not None and path.startswith("/api/guide/audit"):
         return audit.handle_post(core, state, job, path, body, load_status, save_status)
     raise ValueError("Unknown request.")
+
+
+def audit_after_migration(state: Any, stems: list[str]) -> str:
+    """Called when a migration finishes: audit the new tables if the user switched that on.
+
+    Best effort; returns a short note (empty when nothing was started).  The audit needs VPX 10.9
+    installed and VPX / Popper closed, otherwise it is skipped.
+    """
+
+    try:
+        if not load_status(state).get("settings", {}).get("audit_after") or not stems:
+            return ""
+        handle_post(state, "/api/guide/audit-run", {"stems": list(stems)})
+        return f"Auditing {len(stems)} table(s) in the background (Migration guide, step 7)."
+    except (ValueError, OSError) as exc:
+        return f"Audit after migration skipped: {exc}"
 
 
 def _audit_module() -> Any:
@@ -802,6 +836,16 @@ def self_test(core: Any) -> None:
         assert wait_job()["result"]["skipped"] >= 2
         handle_post(st, "/api/guide/audit-run", {"stems": ["Alpha"], "force": True})
         assert wait_job()["result"]["audited"] == 1
+        # opt-in audit after a migration: off by default, on when switched on
+        assert audit_after_migration(st, ["Alpha"]) == ""
+        handle_post(st, "/api/guide/setting", {"key": "audit_after", "value": True})
+        assert "Auditing 1 table" in audit_after_migration(st, ["Alpha"])
+        wait_job()
+        try:
+            handle_post(st, "/api/guide/setting", {"key": "nope", "value": True})
+            raise AssertionError("unknown setting")
+        except ValueError:
+            pass
         # the audit never changes the user's verdict
         assert {r["stem"]: r["result"] for r in table_rows(st, load_status(st))}["Alpha"] == "pass"
     print("vpx109_wizard self-test passed")
