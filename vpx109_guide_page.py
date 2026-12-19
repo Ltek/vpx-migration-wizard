@@ -49,7 +49,11 @@ PAGE = r"""<!doctype html>
   #summary-strip { margin-top:14px; display:flex; flex-wrap:wrap; gap:4px 18px; font-size:13px; padding:8px 12px; background:var(--card2); border:1px solid var(--border); border-radius:8px; margin-bottom:12px; }
   #summary-strip b { color:var(--muted); font-weight:600; }
   #panel { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px 16px 16px; }
-  .phead { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .phead { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; padding-bottom:10px; border-bottom:1px solid var(--border); }
+  .ptitle { display:flex; align-items:center; gap:10px; flex-wrap:wrap; flex:1 1 360px; }
+  .pact { display:flex; flex-direction:column; align-items:flex-end; gap:6px; }
+  .pact .r { display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
+  .pact input[type=text] { flex:0 1 190px; min-width:120px; padding:4px 8px; }
   .phead .num { color:var(--muted); font-size:19px; }
   .todo { margin:10px 0 12px; }
   .todo ul.chk { list-style:none; margin:0; padding:0; }
@@ -74,6 +78,10 @@ PAGE = r"""<!doctype html>
   label.big { font-size:16px; }
   button.next-ok { background:#1a7f37; border-color:var(--ok); color:#fff; font-weight:600; padding:7px 20px; }
   button.next-no { background:transparent; border-color:var(--err); color:var(--err); font-weight:600; padding:7px 20px; }
+  table.issues td, table.issues th { padding:8px 10px; }
+  table.issues th { cursor:default; }
+  table.issues td:first-child { width:32%; } table.issues td { font-size:14px; }
+  ul.files { margin:4px 0 0; padding-left:18px; max-height:220px; overflow:auto; } ul.files li { margin:2px 0; }
   .notice { padding:10px 12px; border-radius:8px; border:1px solid var(--warn); background:#2d2610; margin:10px 0; }
   .nav { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:12px; padding:10px 0; border-top:1px solid var(--border); border-bottom:1px solid var(--border); }
   .nav .spacer { flex:1; }
@@ -91,7 +99,7 @@ PAGE = r"""<!doctype html>
   .lrow { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; }
   .lrow > span.lab { min-width:150px; }
   .chip { font-size:13px; padding:2px 9px; border-radius:20px; background:var(--btn); border:1px solid var(--border); cursor:pointer; color:var(--text); }
-  iframe.legacy { width:100%; min-height:380px; border:1px solid var(--border); border-radius:8px; background:var(--bg); }
+  iframe.legacy { width:100%; min-height:200px; border:0; display:block; background:var(--bg); }
   .num { color:var(--muted); min-width:18px; }
   .badge { font-size:12px; padding:2px 9px; border-radius:20px; border:1px solid var(--border); white-space:nowrap; }
   .b-done { color:var(--ok); border-color:var(--ok); }
@@ -212,7 +220,7 @@ async function gotoStep(id) {
 }
 function drawHead() {
   const s = curStep(); if (!s) return;
-  document.getElementById('phead').innerHTML = `<span class="num">${stepNo(s.id)}</span><h2>${esc(s.label)}</h2>${chipHtml(s)}<span class="muted">${esc(s.summary)}</span>`;
+  document.getElementById('ptitle').innerHTML = `<span class="num">${stepNo(s.id)}</span><h2>${esc(s.label)}</h2>${chipHtml(s)}<span class="muted">${esc(s.summary)}</span>`;
   document.getElementById('todo').innerHTML = `<ul class="chk">${s.items.map(i => `<li class="${i.done ? 'on' : ''}"><span class="mk">${i.done ? '\u2713' : '\u25CB'}</span><span><span class="it">${esc(i.text)}</span>${i.hint && !i.done ? `<span class="hint">${esc(i.hint)}</span>` : ''}</span></li>`).join('')}</ul>`;
   const nx = document.getElementById('nav-next');
   if (nx) {
@@ -227,26 +235,21 @@ async function drawPanel() {
   clearInterval(frameTimer);
   const idx = S.steps.indexOf(s), last = idx === S.steps.length - 1;
   const advOpen = !!(S.ui || {})['adv:' + s.id];
-  panel.innerHTML = `<div class="phead" id="phead"></div>
+  panel.innerHTML = `<div class="phead"><div class="ptitle" id="ptitle"></div>
+      <div class="pact">
+        ${last ? '' : '<div class="r"><button id="nav-next">Next</button></div>'}
+        <div class="r"><label class="small"><input type="checkbox" id="man" ${s.manual ? 'checked' : ''}> I did this another way: mark it done</label>
+          <input type="text" id="man-note" placeholder="Note (optional)" ${s.manual ? '' : 'disabled'}></div>
+      </div></div>
     ${s.cabinet_only ? `<div class="notice">${S.where === 'remote' ? 'The wizard is running remotely.' : 'The wizard is running on a backup copy.'} This step changes the cabinet itself, so it is switched off here. Do it on the cabinet (run the wizard there), or mark it done below if you did it another way.</div>` : ''}
     <div class="todo" id="todo"></div>
     <div class="main" id="main"></div>
-    <div class="nav">
-      <button id="nav-back" ${idx === 0 ? 'disabled' : ''}>Back</button>
-      <button id="nav-recheck" title="Look at this step again">Re-check</button>
-      <span class="spacer"></span>
-      <label class="small"><input type="checkbox" id="man" ${s.manual ? 'checked' : ''}> I did this another way: mark it done</label>
-      <input type="text" id="man-note" placeholder="Note (optional)" style="flex:0 1 200px;min-width:120px" ${s.manual ? '' : 'disabled'}>
-      ${last ? '' : '<button id="nav-next">Next</button>'}
-    </div>
     <div class="below" id="below"></div>
     <details class="adv" id="adv" ${advOpen ? 'open' : ''}><summary>Advanced details</summary><div id="adv-body"></div>
       <div class="about"><h3>About this step</h3><ul>${s.gather.concat(s.decide).map(t => `<li>${esc(t)}</li>`).join('')}</ul></div></details>`;
   drawHead();
   const note = panel.querySelector('#man-note');
   note.value = s.manual ? s.summary.replace(/^Done \(by you\):?\s*/, '').replace(/\.$/, '') : '';
-  panel.querySelector('#nav-back').addEventListener('click', () => gotoStep(S.steps[idx - 1].id));
-  panel.querySelector('#nav-recheck').addEventListener('click', () => guard(render));
   const nx = panel.querySelector('#nav-next');
   if (nx) nx.addEventListener('click', () => {
     const cur = curStep();
@@ -283,7 +286,7 @@ async function refreshQuietly() {
   drawBar(); drawSummary(); drawHead();
 }
 function fitFrame(f) {
-  const fit = () => { try { const d = f.contentDocument; const h = Math.max(d.body.scrollHeight, d.body.offsetHeight); if (h) f.style.height = Math.max(380, h + 24) + 'px'; } catch (e) {} };
+  const fit = () => { try { const d = f.contentDocument; const h = Math.max(d.body.scrollHeight, d.body.offsetHeight); if (h) f.style.height = Math.max(200, h + 4) + 'px'; } catch (e) {} };
   f.addEventListener('load', () => { fit(); try { new ResizeObserver(fit).observe(f.contentDocument.body); } catch (e) {} });
   clearInterval(frameTimer);
   frameTimer = setInterval(() => { fit(); refreshQuietly(); }, 3000);
@@ -307,8 +310,7 @@ BODY.cabinet = async (s, el, x) => {
         <div class="lrow"><span class="lab">Same folder on the cabinet</span><input type="text" id="rm-cab" placeholder="C:\\" value="${esc(cfg.remote_cabinet || '')}"></div>
       </div></div>
     <div class="row"><label><input type="checkbox" id="cab-nopop" ${s.items[2] && s.items[2].done && !S.paths.source_popper_db ? 'checked' : ''}> I don't use PinUP Popper</label></div>`;
-  x.below.innerHTML = `<h3>Cabinet folders</h3><p class="muted small" style="margin-top:0">Press <strong>Auto-Discover</strong>, then check each folder it fills in.</p>
-    <iframe class="legacy" id="legacy-frame" title="Cabinet folders" src="/legacy?embed=1&section=paths"></iframe>`;
+  x.below.innerHTML = `<iframe class="legacy" id="legacy-frame" title="Cabinet folders" src="/legacy?embed=1&section=paths"></iframe>`;
   x.adv.innerHTML = `<p><strong>On another PC or a backup copy</strong> the wizard can scan, report and stage tables, but the steps that change the cabinet (install, settings fixes, Popper, audit) are switched off. Enter the cabinet's drive as the <em>Scan root</em> in the folders box, and fill in the two drive fields so the Popper values use the cabinet's own paths (for example <code>Z:\\</code> here is <code>C:\\</code> on the cabinet).</p>
     <p class="warn">Hardlinks do not work across a share: use Copy. Do not change Popper's database over the network while Popper runs.</p>`;
   const setting = (key, value) => guard(async () => { await api('/api/guide/setting', {key, value}); await render(); });
@@ -433,6 +435,7 @@ function renderInstallPlan(el) {
       ${pl.sha256 ? `<div class="small muted">Zip SHA-256 <code>${esc(pl.sha256)}</code>: compare it with the one GitHub lists next to the download.</div>` : ''}</div>
     ${pl.checksum ? `<div class="small ${pl.checksum.status === 'match' ? 'ok' : pl.checksum.status === 'mismatch' ? 'err' : 'muted'}">Checksum: ${esc(pl.checksum.text)}</div>` : ''}
     ${pl.errors.map(e => `<div class="err">Error: ${esc(e)}</div>`).join('')}
+    ${(pl.notes || []).map(n => `<div class="muted small">\u2139 ${esc(n)}</div>`).join('')}
     ${pl.warnings.map(w => `<div class="warn">Warning: ${esc(w)}</div>`).join('')}
     <div class="pills">${acts.map(a => `<button class="pill ${planFilter === a ? 'active' : ''}" data-a="${esc(a)}">${esc(a)}${a === 'all' ? ' (' + pl.rows.length + ')' : ' (' + pl.rows.filter(r => r.action === a).length + ')'}</button>`).join('')}
       <input type="text" id="plan-search" placeholder="Search" value="${esc(planText)}" style="flex:0 1 200px;min-width:120px"></div>
@@ -514,8 +517,11 @@ BODY.migrate = async (s, el, x) => {
   const remote = S.where !== 'cabinet';
   el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose your layout in step 3)')}</code>.</div>
     ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the cabinet.</div>' : ''}
-    ${(s.notes || []).map(n => `<div class="notice small">${esc(n)}</div>`).join('')}`;
-  x.below.innerHTML = `<h3>Scan and migrate</h3><iframe class="legacy" id="legacy-frame" title="Scan and migrate" src="/legacy?embed=1&section=migrate"></iframe>`;
+    ${(s.notes || []).length ? `<div class="decision"><h3>Found in your 10.8 Tables folder</h3>
+      <table class="issues"><thead><tr><th>What was found</th><th>What it could cause</th><th>What to do</th></tr></thead><tbody>
+      ${s.notes.map(n => `<tr><td><strong>${esc(n.issue)}</strong>${n.items && n.items.length ? `<details><summary class="small">Show ${n.items.length}${n.more ? '+' : ''}</summary><ul class="files">${n.items.map(i => `<li><code>${esc(i)}</code></li>`).join('')}${n.more ? `<li class="muted">and ${n.more} more</li>` : ''}</ul></details>` : ''}</td>
+        <td>${esc(n.risk)}</td><td>${esc(n.fix)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+  x.below.innerHTML = `<iframe class="legacy" id="legacy-frame" title="Scan and migrate" src="/legacy?embed=1&section=migrate"></iframe>`;
   x.adv.innerHTML = `<p><strong>Hardlink caution:</strong> while 10.8 and 10.9 both exist, a linked file is one file. Do not edit a linked file in place with another tool (backglass editor, PuP-pack editor, a text editor on a .vbs); replace it instead.</p>
     ${remote ? '<p>On another PC or a backup copy, hardlinks need one local NTFS drive, so use Copy and a destination folder on this PC. Then do the install, settings and Popper steps on the cabinet.</p>' : ''}`;
   fitFrame(x.below.querySelector('#legacy-frame'));
@@ -673,29 +679,97 @@ EMBED_CSS = r"""<style id="wizard-embed">
   :root { --bg:#0f131a; --card:#171d27; --card2:#121720; --border:#3d4b66; --text:#f4f7fb; --muted:#bdc9da;
           --accent:#79b8ff; --warn:#f0c14b; --err:#ff7b72; --ok:#56d364; }
   html { font-size:16px; }
-  body { font-size:16px !important; line-height:1.5; padding:12px 14px 40px !important; color:var(--text) !important; background:var(--bg) !important; }
+  body { font-size:16px !important; line-height:1.5; padding:2px 2px 30px !important; color:var(--text) !important; background:var(--bg) !important; }
   .topbar, .subtitle { display:none !important; }
   button, input, select, textarea { font-size:15px !important; min-height:34px; }
   label, td, th, li, p, summary { font-size:15px; }
   .badge, .tag, .small, .hint, .help, small { font-size:13.5px !important; }
   .muted, .subtitle, .hint, .help, small { color:var(--muted) !important; }
   th { color:var(--text) !important; }
-  .panel { border-color:var(--border) !important; }
   a { color:var(--accent); }
   :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  /* one box per section, no box inside a box */
+  .panel { border:1px solid var(--border) !important; background:var(--card) !important; border-radius:10px !important; padding:12px 14px !important; margin-bottom:14px !important; }
+  .panel-header h2 { font-size:17px !important; }
+  /* folders: one bordered card per folder, two columns */
+  #primary-paths, #advanced-paths { display:grid !important; grid-template-columns:repeat(auto-fit,minmax(420px,1fr)) !important; gap:10px !important; }
+  #primary-paths .field, #advanced-paths .field { background:var(--card2); border:1px solid var(--border); border-radius:8px; padding:10px 12px; gap:6px !important; }
+  #primary-paths .field label, #advanced-paths .field label { font-size:14px !important; color:var(--text) !important; font-weight:600; }
+  .field .status-dot { font-size:12.5px !important; font-weight:400; color:var(--muted); }
+  .field .input-row input { flex:1; min-width:0; }
+  details.adv > summary { margin:12px 0 4px; }
+  .wiz-label { font-size:13.5px; color:var(--muted); margin-right:4px; }
+  /* scan options: one row per option with what it does */
+  .toggle-grid { display:flex !important; flex-direction:column !important; gap:6px !important; }
+  .toggle { align-items:flex-start !important; padding:8px 12px !important; border:1px solid var(--border) !important; border-radius:8px !important; font-size:15px !important; }
+  .toggle input { margin-top:4px; }
+  .toggle > span { font-weight:600; }
+  .toggle .wiz-desc { display:block; font-weight:400; font-size:13.5px; color:var(--muted); margin-top:2px; }
 </style>"""
 EMBED_SECTIONS = {
-    "paths": "#scan-panel, #migration-opts-panel, #summary-cards { display:none !important; }",
+    # the install, settings and Tables folders are chosen in the wizard's layout step, so they are hidden here
+    "paths": "#scan-panel, #results-section, #migration-opts-panel, #summary-cards { display:none !important; }"
+             " #paths-panel > .muted, #paths-panel .lockable > .grid-2:nth-of-type(1), #paths-panel .lockable > .grid-2:nth-of-type(2) { display:none !important; }",
     "migrate": "#paths-panel { display:none !important; }",
 }
+# What each scan option does, shown under its name (the original page only has the short names)
+OPTION_HELP = {
+    "opt-copy_media": "Copies each table's Popper pictures and videos (wheel, backglass, playfield ...) into the table's own medias folder, for VPX 10.9's built-in frontend. Popper itself keeps using POPMedia.",
+    "opt-verify_all_copies": "Slower. Files that change during play (nvram, cfg, ini, VPReg) are always checked; this also checks every other copied file.",
+    "opt-skip_menu_media": "Leaves out the media for Popper's Menu screen, which only Popper's menu uses.",
+    "opt-recursive": "Also finds .vpx files in subfolders of the Tables folder. Turn it on if your tables already sit in their own folders; leave it off if the subfolders only hold DMD or asset files.",
+    "opt-include_tests": "Also migrates tables on the IgnoreFileScan list of your Popper emulator (normally skipped).",
+    "opt-split_parents": "Copies the parent ROM zip that a clone ROM needs to run (for example tz_92 for tz_94ch). Leave it on.",
+    "opt-empty_vpreg": "Gives each table a new, empty save file instead of its part of the shared VPReg.stg: high scores and saved table settings start over.",
+    "opt-migrate_dmd_positions": "Moves the DMD positions and on/off switches from DmdDevice.ini into each table's [ScoreView] settings, so the DMD appears where it did in 10.8.",
+    "opt-generate_nix": "Builds Nixie FullDMD layouts from Popper's in-game (KeepDisplays) media. Videos need ffmpeg.",
+    "opt-force_dmd_ini": "Also adds the DMD settings to .ini and .nix files that already exist in 10.9, without touching their other settings.",
+}
+EMBED_JS = r"""<script id="wizard-embed-js">
+(function () {
+  const HELP = __HELP__;
+  function tidy() {
+    const strip = t => t.replace(/^\s*\d+\.\s*/, '');
+    const h = (id, text) => { const el = document.querySelector(id + ' .panel-header h2'); if (el) el.textContent = text; };
+    h('#paths-panel', 'Cabinet folders');
+    h('#scan-panel', 'Scan options');
+    h('#migration-opts-panel', 'Copy, hardlink or move');
+    document.querySelectorAll('h2').forEach(el => { el.textContent = strip(el.textContent); });
+    const root = document.getElementById('scan-root');
+    if (root && !document.getElementById('wiz-root-label')) {
+      const lab = document.createElement('label');
+      lab.id = 'wiz-root-label'; lab.className = 'wiz-label'; lab.htmlFor = 'scan-root';
+      lab.textContent = 'Backup drive or folder (optional)';
+      root.parentNode.insertBefore(lab, root);
+      root.placeholder = 'Leave empty on the cabinet';
+    }
+    for (const [id, text] of Object.entries(HELP)) {
+      const inp = document.getElementById(id);
+      const lab = inp && inp.closest('label');
+      if (lab && !lab.querySelector('.wiz-desc')) {
+        const d = document.createElement('span'); d.className = 'wiz-desc'; d.textContent = text;
+        (lab.querySelector('span') || lab).appendChild(d);
+      }
+    }
+    document.querySelectorAll('#scan-panel .muted').forEach(el => {
+      if (/no files are modified until Step 3/.test(el.textContent)) el.textContent = 'Scanning only reads; nothing is copied until you migrate.';
+    });
+  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', tidy); else tidy();
+})();
+</script>"""
 
 
 def embed_page(page: str, section: str = "") -> str:
     """The original page, restyled to sit inside a wizard step (bigger, higher contrast, one section)."""
 
+    import json as _json
+
     extra = EMBED_SECTIONS.get(section, "")
     css = EMBED_CSS + (f"<style id=\"wizard-embed-section\">{extra}</style>" if extra else "")
-    return page.replace("</head>", css + "</head>", 1) if "</head>" in page else css + page
+    out = page.replace("</head>", css + "</head>", 1) if "</head>" in page else css + page
+    js = EMBED_JS.replace("__HELP__", _json.dumps(OPTION_HELP))
+    return out.replace("</body>", js + "</body>", 1) if "</body>" in out else out + js
 
 
 def render_guide_html(csrf_token: str) -> str:

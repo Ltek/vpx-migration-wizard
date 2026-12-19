@@ -215,10 +215,7 @@ def check(core: Any, state: Any, kind: str, root: str, tables: str = "") -> dict
     if root and not errors:
         errs, notes = inst.check_root_vs_sources(Path(root), sources)
         errors.extend(errs)
-        if notes:  # one line instead of one per 10.8 subfolder
-            warnings.append(
-                f"Your 10.8 folders under {root} (Baller layout: VisualPinball, PinUPSystem) are never written to or overwritten."
-            )
+        warnings.extend(notes)  # one line, naming the 10.8 folders that sit inside
         if kind == "default":
             if "\\program files" in root.replace("/", "\\").casefold():
                 warnings.append("C:\\Program Files needs administrator rights. Start the wizard as administrator, or choose a folder outside Program Files.")
@@ -245,7 +242,7 @@ def check(core: Any, state: Any, kind: str, root: str, tables: str = "") -> dict
                 "Nothing in 10.8 is moved or changed."
             )
     if kind == "unified" and root and not errors:
-        if not any("never written" in w for w in warnings) and _exists(root) and not _exists(lay.join_path(root, lay.EXE_NAME)):
+        if not notes and _exists(root) and not _exists(lay.join_path(root, lay.EXE_NAME)):
             try:
                 if any(Path(root).iterdir()):
                     warnings.append(f"{root} already has files in it. The wizard only adds its own folders and never overwrites the folders of your 10.8 install or Popper.")

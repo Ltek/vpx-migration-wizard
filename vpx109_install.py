@@ -83,6 +83,7 @@ class InstallPlan:
     update: bool = False
     old_version: str = ""
     rows: list[InstallRow] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)  # information, nothing to do
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     top_items: list[str] = field(default_factory=list)
@@ -231,6 +232,7 @@ def check_root_vs_sources(root: Path, sources: list[Path]) -> tuple[list[str], l
 
     errors: list[str] = []
     notes: list[str] = []
+    protected_seen: list[str] = []
     for src in sources:
         if not str(src) or not src.exists():
             continue
@@ -245,17 +247,21 @@ def check_root_vs_sources(root: Path, sources: list[Path]) -> tuple[list[str], l
             except (OSError, ValueError):
                 first = ""
             if first in PROTECTED_TOP:
-                note = (
-                    f"{src} is under the install folder (Baller-installer layout). It is never "
-                    "written or overwritten."
-                )
-                if note not in notes:
-                    notes.append(note)
+                top = str(Path(root) / rel.parts[0])
+                if top not in protected_seen:
+                    protected_seen.append(top)
             else:
                 errors.append(
                     f"{root} contains the 10.8 folder {src}. Choose a folder that does not contain "
                     "your 10.8 install."
                 )
+    if protected_seen:
+        names = " and ".join(protected_seen)
+        notes.append(
+            f"Your 10.8 folder{'s' if len(protected_seen) > 1 else ''} {names} "
+            f"{'are' if len(protected_seen) > 1 else 'is'} inside the install folder (the Baller layout). "
+            "The install never writes to or changes them."
+        )
     return errors, notes
 
 
@@ -378,7 +384,7 @@ def plan_install(
 
     errs, notes = check_root_vs_sources(root, inputs.source_dirs)
     plan.errors.extend(errs)
-    plan.warnings.extend(notes)
+    plan.notes.extend(notes)
     blockers = running_blockers(process_lister)
     if blockers:
         plan.errors.append(
@@ -489,6 +495,7 @@ def plan_to_dict(plan: InstallPlan) -> dict[str, Any]:
         "ok": plan.ok,
         "errors": list(plan.errors),
         "warnings": list(plan.warnings),
+        "notes": list(plan.notes),
         "unpack_bytes": plan.unpack_bytes,
         "settings_source": plan.settings_source,
         "layout": layout_of(plan.inputs, plan.root).kind if plan.inputs else "unified",
@@ -504,6 +511,8 @@ def format_plan_cli(plan: InstallPlan) -> str:
         lines.append(f"  zip SHA-256: {plan.sha256}  (compare with the one GitHub lists next to the download)")
     for r in plan.rows:
         lines.append(f"  {r.action:<8} {r.path}" + (f"  - {r.note}" if r.note else ""))
+    for n in plan.notes:
+        lines.append(f"  NOTE: {n}")
     for w in plan.warnings:
         lines.append(f"  WARNING: {w}")
     for e in plan.errors:
@@ -1094,7 +1103,9 @@ def _run_checks(core: Any, base: Path) -> None:
     baller = base / "baller"
     (baller / "VisualPinball" / "Tables").mkdir(parents=True)
     bal = planned(root=str(baller), zip_path=str(zpath), source_dirs=[baller / "VisualPinball"])
-    assert bal.ok and any("Baller" in w for w in bal.warnings), (bal.errors, bal.warnings)
+    assert bal.ok and len(bal.notes) == 1 and "Baller" in bal.notes[0] and not any("Baller" in w for w in bal.warnings), (bal.errors, bal.notes)
+    many = planned(root=str(baller), zip_path=str(zpath), source_dirs=[baller / "VisualPinball", baller / "VisualPinball" / "Tables", baller / "VisualPinball" / "Music"])
+    assert len(many.notes) == 1 and str(baller / "VisualPinball") in many.notes[0], many.notes
     clash_zip = base / "VPinballX-10.9.0-2-bbbbbbb-windows-x64-Release.zip"
     _make_zip(clash_zip, {lay.EXE_NAME: b"x", "Tables/x.vpx": b"y"})
     assert not planned(root=str(base / "r2"), zip_path=str(clash_zip)).ok

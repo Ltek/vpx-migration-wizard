@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.0.7-ltek.7
+
+- Step header: **Next** (row 1) and "I did this another way: mark it done" with its note (row 2) now sit at the far right of the step's title row. The Back and Re-check buttons are gone (click any step in the bar; every action re-checks the step, and "Re-check everything" stays at the top).
+- Step 1, cabinet folders: one bordered card per folder in columns, each with its status; the install, settings and Tables folders (chosen in step 3) and the 10.9 tip are no longer repeated there; the backup-drive field is labelled.
+- Step 7: what the wizard finds in the 10.8 Tables folder is a table: what was found, what it could cause, what to do, and the list of files (folded). .vpx files that only sit in FlexDMD / UltraDMD folders are called out as most likely DMD content.
+- Scan options: one row per option, each with a sentence on what it does.
+- Install preview: the "under the install folder (Baller layout)" lines are one information line naming the 10.8 folders, no longer a warning per subfolder.
+- Duplicate headings removed: the embedded boxes keep one title each (Cabinet folders, Scan options, Copy, hardlink or move) without the old 1. / 2. / 3. numbers, and the wizard no longer adds its own heading above them.
+
 ## v1.0.7-ltek.6
 
 - Wizard page reorganised: the title and step bar stay at the top while you scroll. Each step button shows a colour chip on its first row (green Done, yellow To do) and gets a green border when the step is done.

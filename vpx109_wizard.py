@@ -17,6 +17,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -615,8 +616,10 @@ def _layout_step(core: Any, state: Any, data: dict[str, Any]) -> dict[str, Any]:
     return _step("layout", "done", f"{what}: {where}{origin}", chosen=True, problems=[])
 
 
-def source_scan_notes(state: Any) -> list[str]:
-    """Things in the 10.8 Tables folder the scan will not pick up (.vpx in subfolders) or that would collide."""
+def source_scan_notes(state: Any) -> list[dict[str, Any]]:
+    """Problems in the 10.8 Tables folder the scan will not handle well, each as
+    ``{issue, risk, fix, items}``: .vpx files in subfolders a normal scan skips, and table names
+    that exist more than once (they would share one folder in 10.9)."""
 
     src = (state.paths.get("source_tables") or "").strip()
     if not src or not Path(src).is_dir():
@@ -628,31 +631,38 @@ def source_scan_notes(state: Any) -> list[str]:
     base_depth = len(Path(src).parts)
     for dirpath, dirnames, filenames in os.walk(src):
         depth = len(Path(dirpath).parts) - base_depth
-        dirnames[:] = [d for d in dirnames if d.casefold() not in skip] if depth < 3 else []
-        for f in filenames:
+        dirnames[:] = sorted(d for d in dirnames if d.casefold() not in skip) if depth < 3 else []
+        for f in sorted(filenames):
             seen += 1
             if f.casefold().endswith(".vpx"):
                 (top if depth == 0 else sub).append(os.path.relpath(os.path.join(dirpath, f), src))
         if seen > 20000:
             break
-    notes: list[str] = []
+    out: list[dict[str, Any]] = []
     if sub and not state.options.get("recursive"):
-        eg = ", ".join(sub[:3])
-        notes.append(
-            f"{len(sub)} .vpx file(s) in subfolders are not part of the scan (Scan subfolders is off), for example {eg}. "
-            "If they are real tables, turn on Scan subfolders; if they sit in DMD or asset folders, ignore this."
-        )
-    names: dict[str, int] = {}
+        dmdish = all(re.search(r"\.(flexdmd|ultradmd)[\\/]", p, re.IGNORECASE) for p in sub)
+        out.append({
+            "issue": f"{len(sub)} .vpx file{'s' if len(sub) != 1 else ''} in subfolders {'are' if len(sub) != 1 else 'is'} not part of the scan",
+            "risk": "If they are tables you play, they will not be migrated to 10.9 and will not show up there.",
+            "fix": ("They all sit in FlexDMD / UltraDMD folders, which usually hold DMD content, not tables: you can most likely ignore this."
+                    if dmdish else "If they are real tables, turn on Scan subfolders in the scan options. If they belong to DMD or asset folders, ignore this."),
+            "items": sub[:60],
+            "more": max(0, len(sub) - 60),
+        })
+    groups: dict[str, list[str]] = {}
     for rel in top + sub:
-        stem = Path(rel).stem.casefold()
-        names[stem] = names.get(stem, 0) + 1
-    dup = sorted(k for k, v in names.items() if v > 1)
-    if dup:
-        notes.append(
-            f"{len(dup)} table name(s) exist in more than one folder (for example {', '.join(dup[:3])}). "
-            "In the folder-per-table layout two tables with one name would land in the same folder: check them before migrating."
-        )
-    return notes
+        groups.setdefault(Path(rel).stem.casefold(), []).append(rel)
+    dups = {k: v for k, v in groups.items() if len(v) > 1}
+    if dups:
+        items = [f"{Path(v[0]).stem}: " + ", ".join(v) for v in dups.values()]
+        out.append({
+            "issue": f"{len(dups)} table name{'s' if len(dups) != 1 else ''} {'exist' if len(dups) != 1 else 'exists'} in more than one place",
+            "risk": "In 10.9 each table gets a folder named after it, so two tables with the same name would end up in one folder and share (or overwrite) each other's files.",
+            "fix": "Keep one of them, or rename one in 10.8 before you migrate. If one is in a DMD folder only, you can ignore it.",
+            "items": items[:60],
+            "more": max(0, len(items) - 60),
+        })
+    return out
 
 
 def compute_steps(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1434,10 +1444,11 @@ def self_test(core: Any) -> None:
             (base / "VP108" / "Tables" / "Alpha.FlexDMD").mkdir()
             (base / "VP108" / "Tables" / "Alpha.FlexDMD" / "Alpha.vpx").write_bytes(b"V")
             notes = source_scan_notes(st)
-            assert any("subfolders are not part of the scan" in n and "Alpha.FlexDMD" in n for n in notes), notes
-            assert any("more than one folder" in n for n in notes), notes
+            assert any("not part of the scan" in n["issue"] and any("Alpha.FlexDMD" in i for i in n["items"]) for n in notes), notes
+            assert any("FlexDMD" in n["fix"] for n in notes if "scan" in n["issue"]), notes
+            assert any("more than one place" in n["issue"] and n["risk"] and n["fix"] for n in notes), notes
             st.options["recursive"] = True
-            assert not any("subfolders" in n for n in source_scan_notes(st))
+            assert not any("subfolders" in n["issue"] for n in source_scan_notes(st))
             st.options["recursive"] = False
             (base / "VP108" / "Tables" / "Alpha.FlexDMD" / "Alpha.vpx").unlink()
             (base / "VP108" / "Tables" / "Alpha.FlexDMD").rmdir()
