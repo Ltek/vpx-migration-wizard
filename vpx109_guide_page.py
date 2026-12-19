@@ -249,8 +249,7 @@ async function drawPanel() {
     <div class="todo" id="todo"></div>
     <div class="main" id="main"></div>
     <div class="below" id="below"></div>
-    <details class="adv" id="adv" ${advOpen ? 'open' : ''}><summary>Advanced details</summary><div id="adv-body"></div>
-      <div class="about"><h3>About this step</h3><ul>${s.gather.concat(s.decide).map(t => `<li>${esc(t)}</li>`).join('')}</ul></div></details>`;
+    <details class="adv" id="adv" ${advOpen ? 'open' : ''}><summary>Advanced details</summary><div id="adv-body"></div></details>`;
   drawHead();
   const note = panel.querySelector('#man-note');
   note.value = s.manual ? s.summary.replace(/^Done \(by you\):?\s*/, '').replace(/\.$/, '') : '';
@@ -273,7 +272,7 @@ async function drawPanel() {
     }, true);
   }
   await BODY[s.id](s, parts.main, parts);
-  if (!parts.adv.innerHTML.trim()) parts.adv.innerHTML = '';
+  if (!parts.adv.innerHTML.trim()) panel.querySelector('#adv').remove();  // nothing extra to say: no empty section
 }
 async function render() {
   S = await api('/api/guide/state');
@@ -300,8 +299,7 @@ function fitFrame(f) {
 const BODY = {};
 BODY.before = async (s, el, x) => {
   el.innerHTML = `<div class="row"><label class="big"><input type="checkbox" id="tick-backup" ${s.backup ? 'checked' : ''}> I have a full backup of the cabinet</label></div>`;
-  x.adv.innerHTML = `<p>Back up the whole cabinet first: the VPX 10.8 folder, PinUPSystem, DirectOutput and the folder 10.9 will go into. With hardlinks a backup tool may store linked files twice; that is fine.</p>
-    <p>Close VPX and Popper before installing. The wizard checks this itself and shows it in the To do list.</p>`;
+  x.adv.innerHTML = `<p>Also back up the folder VPX 10.9 will go into, if it already exists. After a hardlink migration, a backup program may store each linked file twice; that is normal.</p>`;
   el.querySelector('#tick-backup').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'backup', value:e.target.checked}); await render(); }));
 };
 BODY.cabinet = async (s, el, x) => {
@@ -315,8 +313,7 @@ BODY.cabinet = async (s, el, x) => {
       </div></div>
     <div class="row"><label><input type="checkbox" id="cab-nopop" ${s.items[2] && s.items[2].done && !S.paths.source_popper_db ? 'checked' : ''}> I don't use PinUP Popper</label></div>`;
   x.below.innerHTML = `<iframe class="legacy" id="legacy-frame" title="Cabinet folders" src="/legacy?embed=1&section=paths"></iframe>`;
-  x.adv.innerHTML = `<p><strong>On another PC or a backup copy</strong> the wizard can scan, report and stage tables, but the steps that change the cabinet (install, settings fixes, Popper, audit) are switched off. Enter the cabinet's drive as the <em>Scan root</em> in the folders box, and fill in the two drive fields so the Popper values use the cabinet's own paths (for example <code>Z:\\</code> here is <code>C:\\</code> on the cabinet).</p>
-    <p class="warn">Hardlinks do not work across a share: use Copy. Do not change Popper's database over the network while Popper runs.</p>`;
+  x.adv.innerHTML = w === 'remote' || w === 'backup' ? `<p>Enter the cabinet's drive as the backup drive or folder in the folders box. Fill in the two drive fields so the Popper values use the cabinet's own paths (for example <code>Z:\\</code> here is <code>C:\\</code> on the cabinet). Hardlinks do not work across a share: use Copy. Do not change Popper's database over the network while Popper runs.</p>` : '';
   const setting = (key, value) => guard(async () => { await api('/api/guide/setting', {key, value}); await render(); });
   el.querySelectorAll('input[name=where]').forEach(r => r.addEventListener('change', () => setting('where', r.value)));
   el.querySelector('#cab-nopop').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_skip', value:e.target.checked}); await render(); }));
@@ -348,13 +345,10 @@ BODY.layout = async (s, el, x) => {
   x.adv.innerHTML = `<div class="decision"><h3>What the wizard found on this PC</h3><ul style="margin:0;padding-left:18px">${det.facts.map(f => `<li>${esc(f)}</li>`).join('')}</ul>
       <p class="small muted" style="margin:8px 0 0">${esc(det.why)}</p></div>
     <div id="lay-preview"></div>
-    <div class="decision"><h3>The two layouts</h3><ul style="margin:0;padding-left:18px">
-      <li><strong>Default</strong> is the layout VPX's authors recommend. VPX starts with no extra options, so any tool can launch it.</li>
-      <li><strong>Unified</strong> is started with <code>-PrefPath</code>; the wizard writes <code>VPinballX.cmd</code> and the Popper launch line for you. It is <em>not</em> the old "legacy" layout VPX discourages: every table still gets its own folder and settings stay per version.</li>
-      <li>Choosing creates and moves nothing. If VPX 10.9 is already installed, a new choice does not move it: the next install goes to the new folders.</li></ul></div>`;
+    <p class="small">Unified is not the old "legacy" layout VPX discourages: every table still gets its own folder and settings stay per VPX version. If VPX 10.9 is already installed, choosing another layout does not move it; the next install goes to the new folders.</p>`;
   const fields = el.querySelector('#lay-fields');
   const drawFields = () => {
-    if (!LAYOUT.kind) { fields.innerHTML = '<p class="muted small">Click a box to choose. The suggested one fits what the wizard found on this PC (see Advanced details).</p>'; return; }
+    if (!LAYOUT.kind) { fields.innerHTML = '<p class="muted small">Click a box to choose. The suggested one fits what the wizard found on this PC (what it found is under Advanced details).</p>'; return; }
     const v = LAYOUT.vals[LAYOUT.kind], sug = det[LAYOUT.kind];
     const chip = (k, val) => val && val !== v[k] ? `<button type="button" class="chip" data-fill="${k}" data-v="${esc(val)}">Use ${esc(val)}</button>` : '';
     fields.innerHTML = LAYOUT.kind === 'default' ? `
@@ -405,8 +399,8 @@ BODY.install = async (s, el, x) => {
       <label id="in-confirm-lab" class="muted"><input type="checkbox" id="in-confirm" disabled> Plan Reviewed &amp; Approved</label>
       <button id="in-go" class="primary" disabled>Install / update</button></div>`;
   x.below.innerHTML = '<div id="in-plan"></div>';
-  x.adv.innerHTML = `<p>VPX 10.9 for Windows is a ZIP, not an installer (no EXE or MSI). The wizard unpacks it into your layout, keeps your settings and tables on updates, and puts the replaced program files in <code>_previous</code>.</p>
-    <p>Use the file named <code>VPinballX-10.9.\u2026-windows-x64-Release.zip</code> (the BGFX 64-bit build). The "Legacy" zips are the old editor builds and are refused. The zip's SHA-256 is compared with the one GitHub lists; a mismatch stops the install.</p>`;
+  x.adv.innerHTML = `<p>VPX 10.9 for Windows is a ZIP, not an installer. The wizard unpacks it into your layout. On an update it keeps your settings and tables and moves the replaced program files to <code>_previous</code>.</p>
+    <p>Only <code>VPinballX-10.9.\u2026-windows-x64-Release.zip</code> (the BGFX 64-bit build) is accepted; the "Legacy" zips are the old editor builds. If the zip's SHA-256 does not match the one GitHub lists, the install stops.</p>`;
   el.querySelector('#in-change').addEventListener('click', e => { e.preventDefault(); gotoStep('layout'); });
   const go = el.querySelector('#in-go'), conf = el.querySelector('#in-confirm');
   const rv = el.querySelector('#in-preview'), lab = el.querySelector('#in-confirm-lab');
@@ -577,8 +571,7 @@ BODY.migrate = async (s, el, x) => {
       ${s.notes.map(n => `<tr><td><strong>${esc(n.issue)}</strong>${n.items && n.items.length ? `<details><summary class="small">Show ${n.items.length}${n.more ? '+' : ''}</summary><ul class="files">${n.items.map(i => `<li><code>${esc(i)}</code></li>`).join('')}${n.more ? `<li class="muted">and ${n.more} more</li>` : ''}</ul></details>` : ''}</td>
         <td>${esc(n.risk)}</td><td>${esc(n.fix)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
   x.below.innerHTML = `<iframe class="legacy" id="legacy-frame" title="Scan and migrate" src="/legacy?embed=1&section=migrate"></iframe>`;
-  x.adv.innerHTML = `<p><strong>Hardlink caution:</strong> while 10.8 and 10.9 both exist, a linked file is one file. Do not edit a linked file in place with another tool (backglass editor, PuP-pack editor, a text editor on a .vbs); replace it instead.</p>
-    ${remote ? '<p>On another PC or a backup copy, hardlinks need one local NTFS drive, so use Copy and a destination folder on this PC. Then do the install, settings and Popper steps on the cabinet.</p>' : ''}`;
+  x.adv.innerHTML = `<p><strong>Hardlinks:</strong> while 10.8 and 10.9 both exist, a linked file is one file. Do not edit a linked file in place with another tool (backglass editor, PuP-pack editor, a text editor on a .vbs); replace it instead.</p>`;
   fitFrame(x.below.querySelector('#legacy-frame'));
 };
 
@@ -588,7 +581,7 @@ BODY.test = async (s, el, x) => {
   TABLES = res.tables;
   el.innerHTML = `<label class="small"><input type="checkbox" id="aud-after" ${(S.settings || {}).audit_after ? 'checked' : ''}> Audit new tables automatically after a migration</label>`;
   x.below.innerHTML = '<div id="tbl-ctl"></div><div id="tbl"></div>';
-  x.adv.innerHTML = `<p><strong>Audit</strong> runs VPX 10.9's own static check (<code>-Audit</code>) on each table without playing it, so script, sound and settings problems show up before you sit at the cabinet. It cannot see ROM, backglass, PuP, DOF or display problems: those still need a real play. Close VPX and Popper first. Try one table with its <em>Audit</em> button before <em>Audit all tables</em>; an audit that does not finish is ended after two minutes and shown as Timed out. Automatic audits need VPX 10.9 installed and VPX / Popper closed.</p>`;
+  x.adv.innerHTML = `<p><strong>Audit</strong> runs VPX 10.9's own check (<code>-Audit</code>) on a table without playing it: script, sound and settings problems show up early. ROM, backglass, PuP, DOF and display problems still need a real play. Close VPX and Popper first, and try one table before <em>Audit all tables</em>. An audit that runs longer than two minutes is stopped and shown as Timed out.</p>`;
   el.querySelector('#aud-after').addEventListener('change', e => guard(async () => { await api('/api/guide/setting', {key:'audit_after', value:e.target.checked}); }));
   drawChecklist(x.below);
 };
@@ -674,8 +667,7 @@ function drawRows(root) {
 BODY.remove = async (s, el, x) => {
   el.innerHTML = `<div class="row"><button id="rm-run" class="primary">Run the check</button><span class="muted small">Read-only: nothing is moved or deleted.</span></div>`;
   x.below.innerHTML = '<div id="rm-out"></div>';
-  x.adv.innerHTML = `<p>The check tells you whether deleting the 10.8 folder would lose or break anything. You delete the folder yourself.</p>
-    <p>Tip: rename the folder first (for example <em>Visual Pinball (old)</em>), play for a while, then delete it. Renaming back undoes it.</p>`;
+  x.adv.innerHTML = `<p>The check says whether deleting the 10.8 folder would lose or break anything; you delete it yourself. Tip: rename the folder first (for example <em>Visual Pinball (old)</em>), play for a while, then delete it. Renaming it back undoes it.</p>`;
   el.querySelector('#rm-run').addEventListener('click', () => guard(async () => { await api('/api/guide/removal-check', {}); watchJob(async () => { removalResult = await api('/api/guide/removal-result'); await render(); }); }));
   if (!removalResult) removalResult = await api('/api/guide/removal-result').catch(() => null);
   if (removalResult && removalResult.verdict) drawRemoval(x.below.querySelector('#rm-out'), removalResult);

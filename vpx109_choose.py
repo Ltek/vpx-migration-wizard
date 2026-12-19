@@ -136,7 +136,8 @@ def detect(core: Any, state: Any) -> dict[str, Any]:
         unified = {"root": _norm(saved.root), "tables": lay.join_path(saved.root, "Tables")}
 
     if src_vpx:
-        facts.append(f"10.8 install: {src_vpx}" + (f" ({len(list(Path(src_tables).glob('*.vpx')))} tables in {src_tables})" if src_tables and _exists(src_tables) else ""))
+        n_tables = len(list(Path(src_tables).glob('*.vpx'))) if src_tables and _exists(src_tables) else -1
+        facts.append(f"10.8 install: {src_vpx}" + (f" ({n_tables} table{'' if n_tables == 1 else 's'} in {src_tables})" if n_tables >= 0 else ""))
     else:
         facts.append("No 10.8 install found yet (use Find the cabinet first).")
     if popper_db:

@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.7-ltek.10
+
+- Advanced details cleaned up on every step: the repeated "About this step" list is gone (the To do list already says it), each step keeps only what is not shown elsewhere, in shorter text, and a step with nothing extra (Find the cabinet, when the wizard runs on the cabinet) has no Advanced section.
+
 ## v1.0.7-ltek.9
 
 - Step 5 is now **VPX Health Check**. The first-start notes for VPX 10.9 are at the top of the step (no longer under Advanced details).
