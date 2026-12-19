@@ -45,7 +45,7 @@ The move takes days or weeks, so the first page is a wizard: the steps run acros
 | 2 | Before you start | Backup reminder; checks that VPX and Popper are closed. |
 | 3 | Choose your layout | **Default** (VPX's own: program folder, settings in `%APPDATA%\VPinballX\10.9`, tables in a folder you pick) or **Unified** (program, `Settings\10.9` and `Tables` under one top-level folder). Folders start from what the wizard finds and can be any folder. |
 | 4 | Install VPX 10.9 | Unpacks the release zip into your layout (VPX 10.9 for Windows is a ZIP, not an installer). Can download it from GitHub and checks the SHA-256 against GitHub's. |
-| 5 | Settings | Creates `VPinballX.ini` in your layout and runs the Health Check. |
+| 5 | VPX Health Check | First-start notes for VPX 10.9, then your screens: the wizard reads them from Windows and Popper, you confirm the setup (1 to 4 screens, real DMD or not), and the Health Check marks each fix Recommended, Optional or Not needed for that setup. Also lists display outputs in `VPinballX.ini` that do not match your screens. |
 | 6 | Popper emulator | Shows the values to enter, or adds the emulator itself after a backup. |
 | 7 | Migrate tables | The original scan and migration; hardlinks when both folders are on one NTFS drive. Notes any `.vpx` in subfolders the scan skips and names that would collide. |
 | 8 | Test in 10.9 | Table checklist: played, Pass / Fail, problem boxes, notes, audit, CSV export. |

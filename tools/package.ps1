@@ -11,7 +11,7 @@ $ffmpegUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffm
 $version = (Select-String -Path migrate_vpx109.py -Pattern '__version__ = "([^"]+)"').Matches[0].Groups[1].Value
 $files = @(
   "migrate_vpx109.py", "migrate_vpx109_ui.py", "vpx109_layout.py", "vpx109_install.py", "vpx109_popper.py",
-  "vpx109_finish.py", "vpx109_wizard.py", "vpx109_guide_page.py", "vpx109_audit.py", "vpx109_choose.py",
+  "vpx109_finish.py", "vpx109_wizard.py", "vpx109_guide_page.py", "vpx109_audit.py", "vpx109_choose.py", "vpx109_displays.py",
   "run_migrator_ui.bat", "run_migrator.bat", "README.md", "CHANGELOG.md", "LICENSE"
 )
 foreach ($f in $files) { if (-not (Test-Path $f)) { throw "missing $f" } }

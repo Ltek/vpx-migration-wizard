@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.0.7-ltek.9
+
+- Step 5 is now **VPX Health Check**. The first-start notes for VPX 10.9 are at the top of the step (no longer under Advanced details).
+- Screens: step 5 shows the screens found (from Windows, or from Popper's PinUpPlayer.ini with what Popper uses each for) and whether a real DMD is switched on (VPX 10.9's DMDUtil plugin or the 10.8 DmdDevice.ini). You confirm the setup: one to four screens, and whether the DMD is a real DMD. The Health Check then marks each fix Recommended, Optional or Not needed for your screens, with the reason (for example, the topper priorities are not needed without a topper, and the ScoreView fixes are optional with a real DMD), and the step counts only the fixes recommended for your setup.
+- Display outputs in VPinballX.ini that do not match the confirmed screens are listed with what to do (for example the ScoreView output switched off on a three-screen cabinet, or a topper window without a topper).
+- Based on VPX 10.9.0's source: each extra output is Disabled, Floating or Embedded; the renderers on an output are tried from the highest Priority down and the first that draws something is shown; VPX's own setup wizard gives the extra screens in order to Backglass, ScoreView and Topper.
+- The "n of 9 steps done" line and the "Original page" link are gone; "Your choices so far" sits directly under the step bar.
+
 ## v1.0.7-ltek.8
 
 - Settings step: the Health Check results are a table: tick to fix, the setting (Recommended or Optional, and its section), why it matters, the values now, and the values after the fix. Recommended fixes are ticked; "Apply ticked fixes" asks for at least one.

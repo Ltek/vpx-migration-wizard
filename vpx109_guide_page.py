@@ -44,9 +44,9 @@ PAGE = r"""<!doctype html>
   .stchip { font-size:11px; font-weight:700; padding:1px 8px; border-radius:20px; white-space:nowrap; border:1px solid; }
   .stchip.st-done { color:#0d1117; background:var(--ok); border-color:var(--ok); }
   .stchip.st-todo { color:#0d1117; background:var(--warn); border-color:var(--warn); }
-  #progress { margin:2px 0 4px; }
+  #summary-strip { font-size:12.5px !important; padding:5px 10px !important; margin-bottom:0 !important; }
   #banner { margin:6px 0 2px; }
-  #summary-strip { margin-top:14px; display:flex; flex-wrap:wrap; gap:4px 18px; font-size:13px; padding:8px 12px; background:var(--card2); border:1px solid var(--border); border-radius:8px; margin-bottom:12px; }
+  #summary-strip { margin-top:4px; display:flex; flex-wrap:wrap; gap:4px 18px; font-size:13px; padding:8px 12px; background:var(--card2); border:1px solid var(--border); border-radius:8px; margin-bottom:12px; }
   #summary-strip b { color:var(--muted); font-weight:600; }
   #panel { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px 16px 16px; }
   .phead { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; padding-bottom:10px; border-bottom:1px solid var(--border); }
@@ -86,6 +86,7 @@ PAGE = r"""<!doctype html>
   button.btn-done { background:#1a7f37; border-color:var(--ok); color:#fff; font-weight:600; }
   table.fixes td, table.fixes th { padding:8px 10px; font-size:14px; }
   table.fixes th { cursor:default; }
+  table.fixes tr.dim td { opacity:.6; }
   table.fixes td.ck { width:36px; text-align:center; }
   table.fixes .kv { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; white-space:nowrap; }
   .notice { padding:10px 12px; border-radius:8px; border:1px solid var(--warn); background:#2d2610; margin:10px 0; }
@@ -144,14 +145,13 @@ PAGE = r"""<!doctype html>
 <header id="wiz-top">
   <div class="toprow">
     <h1>VPX Migration Wizard</h1>
-    <div class="row tight"><button id="btn-recheck-all" class="small-btn">Re-check everything</button><a href="/legacy" class="small" title="The original three-stage page">Original page</a><button id="btn-quit" class="small-btn" title="Stop the wizard's web server">Stop server</button></div>
+    <div class="row tight"><button id="btn-recheck-all" class="small-btn">Re-check everything</button><button id="btn-quit" class="small-btn" title="Stop the wizard's web server">Stop server</button></div>
   </div>
   <nav id="bar" aria-label="Wizard steps"></nav>
-  <div id="progress" class="muted small"></div>
+  <div id="summary-strip"></div>
   <div id="banner"></div>
 </header>
 <section id="panel" aria-live="polite"></section>
-<div id="summary-strip"></div>
 <div class="muted small" style="margin-top:8px">Progress is saved in <code id="statusfile"></code>.</div>
 <div id="jobbar"><span id="jobmsg"></span> <progress id="jobprog" max="100" value="0"></progress> <button id="jobcancel">Cancel</button></div>
 <script>
@@ -196,8 +196,6 @@ function drawBar() {
   const bar = document.getElementById('bar');
   bar.innerHTML = S.steps.map((s, i) => `<button type="button" class="stepbtn ${s.state === 'done' ? 'isdone' : ''}" data-id="${s.id}" ${s.id === CUR ? 'aria-current="step"' : ''} title="${esc(s.summary)}">
       <span class="r1"><span class="n">Step ${i + 1}</span>${chipHtml(s)}</span><span class="t">${esc(s.label)}</span></button>`).join('');
-  const done = S.steps.filter(s => s.state === 'done').length;
-  document.getElementById('progress').textContent = `${done} of ${S.steps.length} steps done`;
   bar.querySelectorAll('.stepbtn').forEach(b => {
     b.addEventListener('click', () => gotoStep(b.dataset.id));
     b.addEventListener('keydown', e => {
@@ -463,10 +461,39 @@ function renderInstallPlan(el) {
   sb.addEventListener('input', () => { planText = sb.value.toLowerCase(); renderInstallPlan(el); const n = el.querySelector('#plan-search'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); });
 }
 
+let DISPLAY = null;  // /api/guide/display-detect
 BODY.settings = async (s, el, x) => {
-  el.innerHTML = `<div class="row"><button id="st-check" class="primary">Run the Health Check</button></div>`;
-  x.below.innerHTML = '<div id="st-out"></div>';
-  x.adv.innerHTML = `<p><strong>First start of VPX 10.9:</strong> it shows its own setup wizard (display mode, which screen is which, cabinet size, table folders) and can import settings from an earlier install. Start it once from ${S.layout_kind === 'default' ? 'its exe or the Desktop shortcut' : '<code>VPinballX.cmd</code> or the Desktop shortcut'}, finish that setup (or dismiss it with "Don't ask again"), close VPX, then run the Health Check here.</p>`;
+  DISPLAY = await api('/api/guide/display-detect', {});
+  const saved = DISPLAY.saved || {};
+  const pick = saved.screens || 0;  // nothing pre-selected: a pre-ticked radio could not be saved by clicking it
+  const real = saved.screens ? !!saved.real_dmd : DISPLAY.suggested_real_dmd;
+  const mons = DISPLAY.monitors || [];
+  const out = (DISPLAY.vpx || {}).outputs || {};
+  el.innerHTML = `<div class="decision"><h3>First start of VPX 10.9 (read this first)</h3><ul style="margin:0;padding-left:18px">
+      <li>The first time VPX 10.9 starts it shows its own setup wizard: display mode, which screen is which, cabinet size and table folders. It can also import settings from an earlier install.</li>
+      <li>Start it once from ${S.layout_kind === 'default' ? 'its exe or the Desktop shortcut' : '<code>VPinballX.cmd</code> or the Desktop shortcut'}, finish that setup (or dismiss it with "Don't ask again"), and close VPX.</li>
+      <li>Then confirm your screens below and run the VPX Health Check.</li></ul></div>
+    <div class="decision"><h3>Your cabinet's screens</h3>
+      ${mons.length ? `<table class="fixes"><thead><tr><th>Screen</th><th>Size</th><th>Position</th><th>Popper uses it for</th></tr></thead><tbody>${mons.map((m, i) => `<tr><td>${i + 1}${m.primary ? ' <span class="muted small">(main)</span>' : ''}</td><td>${m.width} &times; ${m.height}</td><td class="kv">${m.left}, ${m.top}</td><td>${esc(m.role || '-')}</td></tr>`).join('')}</tbody></table>
+        <div class="small muted">Found by ${esc(DISPLAY.source)}.${DISPLAY.real_dmd.length ? ' Real DMD switched on: ' + esc(DISPLAY.real_dmd.join(', ')) + '.' : ''}</div>`
+        : '<p class="muted small">The wizard could not read the screens here (it reads them from Windows or Popper on the cabinet). Pick your setup below.</p>'}
+      <div class="opts" style="margin-top:8px">${Object.entries(DISPLAY.setups).map(([k, label]) => `<label class="opt"><input type="radio" name="scr" value="${k}" ${String(pick) === k ? 'checked' : ''}> <strong>${esc(label)}</strong>${String(DISPLAY.suggested) === k ? ' <span class="rec">Detected</span>' : ''}</label>`).join('')}</div>
+      <div class="row"><label><input type="checkbox" id="scr-real" ${real ? 'checked' : ''}> I have a real DMD (ZeDMD, PIN2DMD, PinDMD3 or Pixelcade), not a DMD screen</label></div>
+      ${saved.screens ? `<div class="small ok">\u2713 Saved: ${esc((DISPLAY.advice || {}).summary || '')}</div>` : '<div class="small warn">Pick your setup to finish this item.</div>'}
+    </div>
+    <div class="row"><button id="st-check" class="primary">Run the VPX Health Check</button></div>`;
+  x.below.innerHTML = '<div id="st-problems"></div><div id="st-out"></div>';
+  x.adv.innerHTML = `<p>VPX 10.9 has three extra outputs next to the playfield: Backglass, ScoreView (the DMD) and Topper. Each is Disabled, Floating (its own window) or Embedded in the playfield. Now in your VPinballX.ini: ${['Backglass', 'ScoreView', 'Topper'].map(k => `${k} <strong>${esc((out[k] || {}).mode_name || 'not set')}</strong>`).join(', ')}.</p>
+    <p>Several plugins can draw on each output (Nixie for DMDs, B2S, PinUp Player, VPX's frontend). VPX tries them from the highest priority down and shows the first one that has something to draw. A real DMD is driven by the DMDUtil plugin and is not a Windows screen.</p>`;
+  const save = () => guard(async () => {
+    const r = el.querySelector('input[name=scr]:checked'); if (!r) return;
+    await api('/api/guide/display-set', {screens: Number(r.value), real_dmd: el.querySelector('#scr-real').checked});
+    await render();
+  });
+  el.querySelectorAll('input[name=scr]').forEach(r => r.addEventListener('change', save));
+  el.querySelector('#scr-real').addEventListener('change', () => { if (el.querySelector('input[name=scr]:checked')) save(); });
+  const probs = (DISPLAY.advice || {}).problems || [];
+  if (probs.length) x.below.querySelector('#st-problems').innerHTML = `<div class="decision"><h3>Display settings that do not match your screens</h3><table class="issues"><thead><tr><th>Found</th><th>What to do</th></tr></thead><tbody>${probs.map(p => `<tr><td>${esc(p.what)}</td><td>${esc(p.fix)}</td></tr>`).join('')}</tbody></table></div>`;
   el.querySelector('#st-check').addEventListener('click', () => guard(async () => {
     const res = await api('/api/check-vpx109-ini', {ini_path:'', paths:{vpx109_root:S.paths.vpx109_root, vpx109_pref_path:S.paths.vpx109_pref_path}});
     renderHealth(x.below.querySelector('#st-out'), res.vpx109_ini_check);
@@ -477,6 +504,9 @@ function renderHealth(el, chk) {
   const warns = (chk.warnings || []).map(w => `<div class="warn">Warning: ${esc(w)}</div>`).join('');
   if (!chk.exists) { el.innerHTML = `${warns}<p class="warn">No VPinballX.ini found at <code>${esc(chk.ini_path || chk.pref_ini || '')}</code>. Install VPX 10.9 (step 4) and start it once.</p>`; return; }
   const fixes = (chk.fixes || []).filter(f => f.needs_fix);
+  const adv = ((DISPLAY || {}).advice || {}).fixes || {};
+  const verdict = f => (adv[f.id] || {}).verdict || (f.tier === 1 ? 'recommended' : 'optional');
+  const VLAB = {recommended:['Recommended','ok'], optional:['Optional','muted'], not_needed:['Not needed for your screens','muted']};
   const name = t => String(t).replace(/\s*\(.*\)\s*$/, '');
   const kv = (sec, o) => Object.keys(o || {}).length ? Object.entries(o).map(([k, v]) => `<div class="kv">${esc(k)} = ${v === '' || v == null ? '<span class="muted">(not set)</span>' : esc(v)}</div>`).join('') : '<span class="muted">(not set)</span>';
   const now = f => { const o = {}; for (const k of Object.keys(f.updates || {})) o[k] = (f.current || {})[k] ?? ''; return o; };
@@ -484,9 +514,9 @@ function renderHealth(el, chk) {
     ${chk.can_save_to_pref ? `<div class="row"><button id="st-save">Save this file as ${esc(chk.pref_ini)}</button></div>` : ''}
     ${fixes.length ? `<div class="decision"><h3>${fixes.length} setting${fixes.length === 1 ? '' : 's'} to fix</h3>
       <table class="fixes"><thead><tr><th>Fix</th><th>Setting</th><th>Why</th><th>Now</th><th>Will be</th></tr></thead><tbody>
-      ${fixes.map(f => `<tr><td class="ck"><input type="checkbox" class="fixchk" data-id="${esc(f.id)}" ${f.tier === 1 ? 'checked' : ''} aria-label="${esc(name(f.title))}"></td>
-        <td><strong>${esc(name(f.title))}</strong><div class="small ${f.tier === 1 ? 'ok' : 'muted'}">${f.tier === 1 ? 'Recommended' : 'Optional'}</div><div class="small muted">[${esc(f.section)}]</div></td>
-        <td>${esc(f.reason)}</td><td>${kv(f.section, now(f))}</td><td>${kv(f.section, f.updates)}</td></tr>`).join('')}</tbody></table>
+      ${fixes.map(f => { const v = verdict(f), [vl, vc] = VLAB[v]; return `<tr class="${v === 'not_needed' ? 'dim' : ''}"><td class="ck"><input type="checkbox" class="fixchk" data-id="${esc(f.id)}" ${v === 'recommended' ? 'checked' : ''} aria-label="${esc(name(f.title))}"></td>
+        <td><strong>${esc(name(f.title))}</strong><div class="small ${vc}">${vl}</div><div class="small muted">[${esc(f.section)}]</div></td>
+        <td>${esc(f.reason)}${adv[f.id] ? `<div class="small" style="margin-top:4px">For your screens: ${esc(adv[f.id].why)}</div>` : ''}</td><td>${kv(f.section, now(f))}</td><td>${kv(f.section, f.updates)}</td></tr>`; }).join('')}</tbody></table>
       <div class="row"><button id="st-apply" class="primary">Apply ticked fixes</button><span class="muted small">A dated backup of the file is made first.</span></div></div>`
       : '<p class="ok">\u2713 Nothing to fix.</p>'}`;
   const apply = el.querySelector('#st-apply');

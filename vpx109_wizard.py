@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import vpx109_choose as choose
+import vpx109_displays as disp
 import vpx109_finish as fin
 import vpx109_install as inst
 import vpx109_layout as lay
@@ -40,7 +41,7 @@ STEPS: list[tuple[str, str]] = [
     ("before", "Before you start"),
     ("layout", "Choose your layout"),
     ("install", "Install VPX 10.9"),
-    ("settings", "Settings"),
+    ("settings", "VPX Health Check"),
     ("popper", "Popper emulator"),
     ("migrate", "Migrate tables"),
     ("test", "Test in 10.9"),
@@ -483,7 +484,14 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
     if ini is not None and ini.is_file():
         try:
             dest_for_check = Path(paths["dest_tables"]) if paths.get("dest_tables") else None
-            pending = core.inspect_vpx109_ini(ini, dest_tables=dest_for_check).pending_tier1_count
+            chk = core.inspect_vpx109_ini(ini, dest_tables=dest_for_check)
+            verdicts = disp.advice(data.get("settings", {}).get("display")).get("fixes", {})
+
+            def wanted(fx: Any) -> bool:  # recommended for this cabinet (the screens the user confirmed)
+                v = verdicts.get(fx.id, {}).get("verdict")
+                return v == "recommended" if v else fx.tier == 1
+
+            pending = sum(1 for fx in chk.fixes if fx.needs_fix and wanted(fx))
         except Exception:  # noqa: BLE001 - a broken file must not break the guide
             pending = 0
         out.append(
@@ -572,6 +580,7 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
         sdir = layout.settings_dir
         ini = sdir / lay.INI_NAME if (sdir is not None and layout.configured) else None
         return [
+            {"text": "Your screens confirmed", "hint": "Check the screens the wizard found and pick your setup below. The Health Check then only recommends what fits it.", "done": bool((cfg.get("display") or {}).get("screens"))},
             {"text": "Settings file exists", "hint": "The install creates it. Start VPX 10.9 once and finish (or dismiss) its own setup wizard.", "done": bool(ini and ini.is_file())},
             {"text": "Health Check has nothing left to fix", "hint": "Run the Health Check and apply the fixes it ticks for you.", "done": done},
         ]
@@ -877,6 +886,22 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         save_status(core, state, data)
         persist_layout_config(core, state)
         return {"check": res, "state": state_payload(core, state)}
+    if path == "/api/guide/display-detect":
+        data = load_status(state)
+        det = disp.detect(core, state)
+        saved = data.get("settings", {}).get("display") or {}
+        det["saved"] = saved
+        det["advice"] = disp.advice(saved, det["vpx"])
+        return det
+    if path == "/api/guide/display-set":
+        screens = int(body.get("screens") or 0)
+        if screens not in disp.SETUPS:
+            raise ValueError("Choose how many screens your cabinet has (1 to 4).")
+        data = load_status(state)
+        data.setdefault("settings", {})["display"] = {"screens": screens, "real_dmd": bool(body.get("real_dmd")), "at": _now()}
+        save_status(core, state, data)
+        det = disp.detect(core, state)
+        return {"saved": data["settings"]["display"], "advice": disp.advice(data["settings"]["display"], det["vpx"]), "state": state_payload(core, state)}
     if path == "/api/guide/release-info":
         return inst.fetch_release(str(body.get("version") or ""))
     if path == "/api/guide/download":
@@ -1404,6 +1429,21 @@ def self_test(core: Any) -> None:
             assert (base / "later" / STATUS_NAME).is_file()
             (base / "later" / STATUS_NAME).unlink()
             (base / "migration-status.json").unlink()
+
+            # screens: detect, refuse a bad setup, save a good one, and the Health Check step's item ticks
+            dd = handle_post(st2, "/api/guide/display-detect", {})
+            assert "monitors" in dd and dd["saved"] == {} and dd["advice"]["fixes"] == {}
+            for bad in (0, 5, "x"):
+                try:
+                    handle_post(st2, "/api/guide/display-set", {"screens": bad if bad != "x" else 0})
+                    raise AssertionError("bad screens accepted")
+                except ValueError:
+                    pass
+            ds = handle_post(st2, "/api/guide/display-set", {"screens": 3, "real_dmd": False})
+            assert ds["saved"]["screens"] == 3 and ds["advice"]["fixes"]["topper_priorities"]["verdict"] == "not_needed"
+            item = {x["id"]: x for x in ds["state"]["steps"]}["settings"]["items"][0]
+            assert item["text"] == "Your screens confirmed" and item["done"]
+            assert {x["id"]: x for x in ds["state"]["steps"]}["settings"]["label"] == "VPX Health Check"
 
             # release info, download and checksum through the handlers (no network: fakes)
             real_http, real_dl = inst._http_json, inst.download_release
