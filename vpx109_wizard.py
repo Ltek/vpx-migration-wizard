@@ -159,6 +159,7 @@ CABINET_ONLY_ACTIONS = {
     "/api/guide/audit-run": "Auditing tables (it starts VPX 10.9)",
     "/api/fix-vpx109-ini": "Changing VPinballX.ini",
     "/api/guide/ini-clean-apply": "Cleaning up VPinballX.ini",
+    "/api/guide/ini-fix-folders": "Changing VPinballX.ini",
     "/api/save-ini-to-pref": "Saving the settings file",
 }
 
@@ -207,45 +208,95 @@ def _now() -> str:
 
 
 def config_status_path(state: Any) -> Path:
+    """The copy in the folder the wizard runs from (next to its migrate_vpx109.ini)."""
+
     return Path(state.config_path).resolve().parent / STATUS_NAME
 
 
-def status_path(state: Any) -> Path:
-    """Where the status file is written: the install folder (unified layout), the wizard's AppData
-    folder (default layout), else next to the config file."""
+def appdata_status_path() -> Path | None:
+    """The copy in %APPDATA%\\VPinballX\\VPX Migration Wizard (kept when folders move)."""
 
-    layout = lay.layout_from_paths(state.paths)
-    if layout.kind == "default":
-        sdir = lay.state_dir(layout)
-        if sdir is not None:
-            return sdir / STATUS_NAME
+    app = os.environ.get("APPDATA")
+    return Path(app) / "VPinballX" / "VPX Migration Wizard" / STATUS_NAME if app else None
+
+
+def status_paths(state: Any) -> list[Path]:
+    """Where the progress file is written: next to the wizard and in AppData (both, every time)."""
+
+    out = [config_status_path(state)]
+    app = appdata_status_path()
+    if app is not None and app != out[0]:
+        out.append(app)
+    return out
+
+
+def legacy_status_paths(state: Any) -> list[Path]:
+    """Older places (read only, to carry progress over): the install folder used before ltek.16."""
+
     root = (state.paths.get("vpx109_root") or "").strip()
-    if root and layout.kind == "unified" and Path(root).is_dir():
-        return Path(root) / STATUS_NAME
-    return config_status_path(state)
+    return [Path(root) / STATUS_NAME] if root else []
 
 
-def load_status(state: Any) -> dict[str, Any]:
-    # the file may still be next to the config (written before the install folder existed)
-    for path in (status_path(state), config_status_path(state)):
+def status_path(state: Any) -> Path:
+    return status_paths(state)[0]
+
+
+def _stamp_of(data: dict[str, Any]) -> tuple[int, str]:
+    try:
+        rev = int(data.get("rev") or 0)
+    except (TypeError, ValueError):
+        rev = 0
+    return rev, str(data.get("saved") or "")
+
+
+def load_status_info(state: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The newest progress file of all copies (by its save counter, then its time) and what was found."""
+
+    found: list[tuple[tuple[int, str], Path, dict[str, Any]]] = []
+    seen: set[str] = set()
+    for path in status_paths(state) + legacy_status_paths(state):
+        key = str(path).casefold()
+        if key in seen:
+            continue
+        seen.add(key)
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
         if isinstance(data, dict):
-            data.setdefault("steps", {})
-            data.setdefault("ui", {})
-            data.setdefault("tables", {})
-            return data
-    return {"version": STATUS_VERSION, "steps": {}, "ui": {}, "tables": {}}
+            found.append((_stamp_of(data), path, data))
+    info = {"copies": [{"path": str(p), "rev": st[0], "saved": st[1]} for st, p, _d in found], "used": ""}
+    if not found:
+        return {"version": STATUS_VERSION, "steps": {}, "ui": {}, "tables": {}}, info
+    best = max(found, key=lambda x: x[0])
+    data = best[2]
+    info["used"] = str(best[1])
+    for k in ("steps", "ui", "tables"):
+        data.setdefault(k, {})
+    return data, info
+
+
+def load_status(state: Any) -> dict[str, Any]:
+    return load_status_info(state)[0]
 
 
 def save_status(core: Any, state: Any, data: dict[str, Any]) -> None:
+    """Write both copies; one failing (for example a read-only wizard folder) is fine, both is an error."""
+
     data["version"] = STATUS_VERSION
     data["saved"] = _now()
-    path = status_path(state)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    core._atomic_write_bytes(path, json.dumps(data, indent=2).encode("utf-8"))
+    data["rev"] = _stamp_of(data)[0] + 1
+    blob = json.dumps(data, indent=2).encode("utf-8")
+    errors: list[str] = []
+    paths = status_paths(state)
+    for path in paths:
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            core._atomic_write_bytes(path, blob)
+        except OSError as exc:
+            errors.append(f"{path}: {exc}")
+    if len(errors) == len(paths):
+        raise OSError("Could not save the progress file: " + "; ".join(errors))
 
 
 # --------------------------------------------------------------------------- table checklist
@@ -432,6 +483,86 @@ def _step(sid: str, state_name: str, summary: str, **extra: Any) -> dict[str, An
     return {"id": sid, "label": dict(STEPS)[sid], "state": state_name, "summary": summary, **extra}
 
 
+def popper_row(db: str) -> dict[str, str] | None:
+    """The wizard's 10.9 emulator row in PUPDatabase.db (read only), or ``None``."""
+
+    if not db or not Path(db).is_file():
+        return None
+    try:
+        con = sqlite3.connect(Path(db).as_uri() + "?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        con.row_factory = sqlite3.Row
+        row = con.execute("SELECT * FROM Emulators WHERE EmuName = ?", (pop.EMU_NAME,)).fetchone()
+        return {k: ("" if row[k] is None else str(row[k])) for k in row.keys()} if row else None
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+
+
+def find_moved_install(root: str) -> str:
+    """VPX 10.9 is no longer in ``root``: look for the wizard's install (exe + its install marker) in
+    ``root``'s subfolders and next to it.  Returns the folder, or ``""``."""
+
+    if not root:
+        return ""
+    base = Path(root)
+    cands: list[Path] = []
+    for parent in (base, base.parent):
+        try:
+            cands.extend(sorted(c for c in parent.iterdir() if c.is_dir()))
+        except OSError:
+            continue
+    for c in cands:
+        if lay.same_path(c, base):
+            continue
+        if (c / lay.EXE_NAME).is_file() and (c / inst.MARKER_NAME).is_file():
+            return str(c)
+    return ""
+
+
+def ini_folder_problems(ini: Path | None, tables: str) -> list[str]:
+    """Folders in VPinballX.ini that no longer fit: TableFolders without the 10.9 Tables folder, or
+    with folders that are gone; LoadDir pointing at a folder that is gone."""
+
+    if ini is None or not ini.is_file() or not tables:
+        return []
+    cp = disp._read_ini(ini)
+    out: list[str] = []
+    tf = disp._get(cp, "Frontend", "TableFolders")
+    parts = [x.strip() for x in tf.split(";") if x.strip()]
+    if not any(lay.same_path(x, tables) for x in parts):
+        out.append(f"[Frontend] TableFolders does not list your 10.9 Tables folder {tables}" + (f" (it says {tf})" if tf else "") + ".")
+    gone = [x for x in parts if not Path(x).is_dir() and not lay.same_path(x, tables)]
+    if gone:
+        out.append("[Frontend] TableFolders lists folders that do not exist: " + ", ".join(gone) + ".")
+    ld = disp._get(cp, "RecentDir", "LoadDir")
+    if ld and not Path(ld).is_dir():
+        out.append(f"[RecentDir] LoadDir points at {ld}, which does not exist.")
+    return out
+
+
+def fix_ini_folders(core: Any, ini: Path, tables: str) -> dict[str, Any]:
+    """TableFolders: keep the folders that exist, add the 10.9 Tables folder; LoadDir: the Tables folder.  Backup first."""
+
+    text = ini.read_bytes().decode("utf-8", errors="surrogateescape")  # bytes: keep the CRLF line ends
+    cp = disp._read_ini(ini)
+    parts = [x.strip() for x in disp._get(cp, "Frontend", "TableFolders").split(";") if x.strip()]
+    keep = [x for x in parts if Path(x).is_dir() and not lay.same_path(x, tables)]
+    new = core.merge_ini_section(text, "Frontend", {"TableFolders": ";".join([tables] + keep)})
+    new = core.merge_ini_section(new, "RecentDir", {"LoadDir": tables})
+    if new == text:
+        return {"changed": False, "message": "Nothing to change."}
+    bak = ini.with_name(f"{ini.name}.bak-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+    import shutil as _sh
+
+    _sh.copy2(ini, bak)
+    core._atomic_write_bytes(ini, new.encode("utf-8", errors="surrogateescape"))
+    return {"changed": True, "backup": str(bak), "message": f"Updated the folders in {ini.name}. Backup: {bak.name}"}
+
+
 def popper_has_emulator(db: str) -> bool:
     if not db or not Path(db).is_file():
         return False
@@ -477,6 +608,8 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
     if exe is not None and exe.is_file():
         ver = f" {marker['version']}" if marker.get("version") else ""
         out.append(_step("install", "done", f"VPX 10.9{ver} is in {layout.root}."))
+    elif layout.root and (moved := find_moved_install(layout.root)):
+        out.append(_step("install", "attention", f"VPX 10.9 is no longer in {layout.root}. The wizard found it in {moved}.", moved_to=moved))
     elif layout.root:
         out.append(_step("install", "todo", f"Not installed in {layout.root} yet."))
     else:
@@ -495,6 +628,7 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
                 return v == "recommended" if v else fx.tier == 1
 
             pending = sum(1 for fx in chk.fixes if fx.needs_fix and wanted(fx))
+            pending += len(ini_folder_problems(ini, layout.tables))
         except Exception:  # noqa: BLE001 - a broken file must not break the guide
             pending = 0
         out.append(
@@ -507,8 +641,16 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
     db = paths.get("source_popper_db", "")
     if ticks.get("popper_skip", {}).get("done"):
         out.append(_step("popper", "done", "Skipped: not using Popper."))
-    elif popper_has_emulator(db):
-        out.append(_step("popper", "done", f"'{pop.EMU_NAME}' is in Popper's database."))
+    elif (prow := popper_row(db)) is not None:
+        stale = []
+        if layout.tables and prow.get("DirGames") and not lay.same_path(prow["DirGames"], layout.tables):
+            stale.append(f"games folder {prow['DirGames']}")
+        if layout.root and prow.get("EmuLaunchDir") and not lay.same_path(prow["EmuLaunchDir"], layout.root):
+            stale.append(f"launch folder {prow['EmuLaunchDir']}")
+        if stale:
+            out.append(_step("popper", "attention", f"'{pop.EMU_NAME}' in Popper still points at the old folders ({', '.join(stale)}). Run Automatic again to update it.", stale=stale))
+        else:
+            out.append(_step("popper", "done", f"'{pop.EMU_NAME}' is in Popper's database."))
     elif ticks.get("popper_manual", {}).get("done"):
         out.append(_step("popper", "done", "You added the emulator by hand."))
     else:
@@ -549,6 +691,11 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
     return out
 
 
+# Steps whose Done can quietly stop being true when files or folders move (marked "changed" then).
+# Not: Before you start (VPX running is normal), Migrate and Test (new tables are normal).
+TRACKED_STEPS = ("cabinet", "layout", "install", "settings", "popper")
+
+
 def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str, Any]) -> list[dict[str, Any]]:
     """The "To do" checklist of a step: what the tool can see is done."""
 
@@ -585,6 +732,7 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
         return [
             {"text": "Your screens confirmed", "hint": "Check the screens the wizard found and pick your setup below. The Health Check then only recommends what fits it.", "done": bool((cfg.get("display") or {}).get("screens"))},
             {"text": "Settings file exists", "hint": "The install creates it. Start VPX 10.9 once and finish (or dismiss) its own setup wizard.", "done": bool(ini and ini.is_file())},
+            {"text": "Folders in VPinballX.ini point at your 10.9 Tables folder", "hint": "If they still point at an old folder, fix them with one click below (a backup is made first).", "done": bool(ini and ini.is_file()) and not ini_folder_problems(ini, layout.tables), "problems": ini_folder_problems(ini, layout.tables)},
             {"text": "Settings file has no repeated or unused settings", "hint": "Clean it up below: a dated backup is made first, and nothing changes in how VPX behaves.", "done": bool(ini and ini.is_file()) and not _ini_findings(ini)},
             {"text": "Health Check has nothing left to fix", "hint": "Run the Health Check and apply the fixes it ticks for you.", "done": done},
         ]
@@ -729,6 +877,14 @@ def compute_steps(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str,
             step["summary"] = f"{step['summary'].rstrip('.')}. Still to do: {left}."
         if sid == "cabinet":
             step["where_chosen"] = "where" in data.get("settings", {})
+        # Was this step done before and is not now?  Then something changed on disk: say so (red).
+        memory = data.setdefault("done_once", {})
+        if sid in TRACKED_STEPS and not step["cabinet_only"]:
+            if step["state"] == "done":
+                memory[sid] = {"summary": step["summary"], "at": memory.get(sid, {}).get("at") or _now()}
+            elif sid in memory:
+                step["changed_from"] = memory[sid].get("summary", "")
+                step["state"] = "changed"
         step["gather"] = STEP_GUIDE[sid]["gather"]
         step["decide"] = STEP_GUIDE[sid]["decide"]
         out.append(step)
@@ -771,12 +927,19 @@ def _installed_version(state: Any) -> str:
 def state_payload(core: Any, state: Any) -> dict[str, Any]:
     data = load_status(state)
     choose.restore(state, data)
+    before = json.dumps(data.get("done_once", {}), sort_keys=True)
+    steps = compute_steps(core, state, data)
+    if json.dumps(data.get("done_once", {}), sort_keys=True) != before:
+        try:  # remember newly finished steps (only when that changed)
+            save_status(core, state, data)
+        except OSError:
+            pass
     return {
-        "steps": compute_steps(core, state, data),
+        "steps": steps,
         "ui": data.get("ui", {}),
         "problems": [{"id": i, "label": lab, "hint": h} for i, lab, h in PROBLEMS],
         "paths": {k: state.paths.get(k, "") for k in ("vpx109_root", "vpx109_pref_path", "dest_tables", "source_tables", "source_popper_db")},
-        "status_file": str(status_path(state)),
+        "status_file": " and ".join(str(x) for x in status_paths(state)),
         "zip_path": _existing_file(data.get("steps", {}).get("install_zip", {}).get("path", "")),
         "installed_version": _installed_version(state),
         "settings": data.get("settings", {}),
@@ -928,6 +1091,26 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         save_status(core, state, data)
         persist_layout_config(core, state)
         return {"check": res, "state": state_payload(core, state)}
+    if path == "/api/guide/use-install":
+        new_root = str(body.get("root") or "").strip()
+        if not new_root or not (Path(new_root) / lay.EXE_NAME).is_file():
+            raise ValueError("VPX 10.9 is not in that folder.")
+        data = load_status(state)
+        cur = lay.layout_from_paths(state.paths)
+        choose.apply(core, state, data, cur.kind, new_root, cur.tables if cur.kind == "default" else "", _now())
+        save_status(core, state, data)
+        persist_layout_config(core, state)
+        return state_payload(core, state)
+    if path == "/api/guide/ini-fix-folders":
+        ini = settings_ini(state)
+        layout = lay.layout_from_paths(state.paths)
+        if ini is None or not ini.is_file() or not layout.tables:
+            raise ValueError("No VPinballX.ini or no 10.9 Tables folder yet.")
+        if inst.running_blockers():
+            raise ValueError("Close VPX first: it rewrites VPinballX.ini when it exits.")
+        res = fix_ini_folders(core, ini, layout.tables)
+        res["problems"] = ini_folder_problems(ini, layout.tables)
+        return res
     if path == "/api/guide/ini-clean-scan":
         ini = settings_ini(state)
         return {"ini": str(ini) if ini else "", "exists": bool(ini and ini.is_file()), "findings": _ini_findings(ini)}
@@ -1236,7 +1419,7 @@ def self_test(core: Any) -> None:
         )
         st = _FakeState(base)
         data = load_status(st)
-        assert data["steps"] == {} and status_path(st) == base / "vPinball" / STATUS_NAME
+        assert data["steps"] == {} and status_path(st) == base / STATUS_NAME
         rows = table_rows(st, data)
         assert [r["stem"] for r in rows] == ["Alpha", "Beta"]
         assert rows[0]["played"] and rows[0]["run_count"] == 3 and rows[0]["last_run"] == "2026-12-01"
@@ -1270,7 +1453,9 @@ def self_test(core: Any) -> None:
         assert steps["popper"]["state"] == "done" and all(i["done"] for i in steps["popper"]["items"])
         handle_post(st, "/api/guide/tick", {"key": "popper_skip", "value": False})
         steps = {s["id"]: s for s in compute_steps(core, st, load_status(st))}
-        assert steps["cabinet"]["state"] == "todo"
+        # it was done before, so it is "changed" (red), with what it used to say
+        assert steps["cabinet"]["state"] == "changed" and steps["cabinet"]["changed_from"].startswith("10.8 tables folder found"), steps["cabinet"]
+        assert steps["migrate"]["state"] == "todo", "Migrate is not tracked: new 10.8 tables are normal"
         for x in steps.values():  # no step is Done with an unticked item, unless the user marked it done
             assert x["state"] != "done" or x["manual"] or all(i["done"] for i in x["items"]), x
         handle_post(st, "/api/guide/tick", {"key": "popper_skip", "value": True})
@@ -1452,6 +1637,8 @@ def self_test(core: Any) -> None:
             assert steps["layout"]["state"] == "done" and "saved settings" in steps["layout"]["summary"], steps["layout"]
 
             st2 = _FakeState(base)
+            (base / "w2").mkdir()
+            st2.config_path = str(base / "w2" / "migrate_vpx109.ini")  # a fresh wizard: its own progress file
             st2.paths["vpx109_root"] = ""
             st2.paths["vpx109_pref_path"] = ""
             st2.paths["dest_tables"] = ""
@@ -1474,7 +1661,8 @@ def self_test(core: Any) -> None:
             res = handle_post(st2, "/api/guide/layout-set", {"kind": "default", "root": str(prog), "tables": str(base / "NewTables")})
             assert res["check"]["ok"] and res["state"]["layout_kind"] == "default" and res["state"]["layout"]["kind"] == "default"
             assert st2.paths["vpx109_pref_path"] == "APPDATA" and st2.paths["dest_tables"] == str(base / "NewTables")
-            assert status_path(st2) == base / "AppData" / "VPinballX" / "VPX Migration Wizard" / STATUS_NAME and status_path(st2).is_file()
+            assert status_paths(st2) == [base / "w2" / STATUS_NAME, base / "AppData" / "VPinballX" / "VPX Migration Wizard" / STATUS_NAME]
+            assert all(x.is_file() for x in status_paths(st2))
             s2 = {x["id"]: x for x in compute_steps(core, st2, load_status(st2))}
             assert s2["layout"]["state"] == "done" and s2["layout"]["summary"].startswith("Default: program")
             assert "APPDATA" in Path(st2.config_path).read_text(encoding="utf-8")
@@ -1498,18 +1686,34 @@ def self_test(core: Any) -> None:
             st3.paths["dest_tables"] = loaded.paths.get("dest_tables", "")
             s3 = {x["id"]: x for x in compute_steps(core, st3, load_status(st3))}
             assert s3["layout"]["summary"].startswith("Default"), s3["layout"]
-            # status file: written before the install folder existed, still found after it appears
-            st4 = _FakeState(base)
-            st4.paths["vpx109_root"] = str(base / "later")
-            st4.paths["vpx109_pref_path"] = ""
-            (base / "migration-status.json").write_text(json.dumps({"steps": {"backup": {"done": True}}, "ui": {}, "tables": {}}), encoding="utf-8")
-            assert load_status(st4)["steps"]["backup"]["done"]
-            (base / "later").mkdir()
-            assert status_path(st4) == base / "later" / STATUS_NAME and load_status(st4)["steps"]["backup"]["done"]
-            save_status(core, st4, load_status(st4))
-            assert (base / "later" / STATUS_NAME).is_file()
-            (base / "later" / STATUS_NAME).unlink()
-            (base / "migration-status.json").unlink()
+            # progress file: two copies (wizard folder + AppData), the newest wins; an old copy in the
+            # install folder is still read once to carry progress over
+            os.environ["APPDATA"] = str(base / "AppData4")  # its own AppData: the copy there is shared by every wizard on a PC
+            st4 = _FakeState(base / "w4")
+            (base / "w4").mkdir()
+            st4.config_path = str(base / "w4" / "migrate_vpx109.ini")
+            st4.paths["vpx109_root"] = str(base / "old-install")
+            (base / "old-install").mkdir()
+            (base / "old-install" / STATUS_NAME).write_text(json.dumps({"steps": {"backup": {"done": True}}, "ui": {}, "tables": {}}), encoding="utf-8")
+            d4, info4 = load_status_info(st4)
+            assert d4["steps"]["backup"]["done"] and info4["used"].endswith(str(Path("old-install") / STATUS_NAME)), info4
+            save_status(core, st4, d4)
+            local4, app4 = status_paths(st4)
+            assert local4 == base / "w4" / STATUS_NAME and local4.is_file() and app4.is_file()
+            assert json.loads(local4.read_text())["rev"] == 1 == json.loads(app4.read_text())["rev"]
+            # one copy newer (for example the wizard was run from another folder): that one is used
+            newer = json.loads(app4.read_text())
+            newer["rev"] = 7
+            newer["steps"]["from_appdata"] = {"done": True}
+            app4.write_text(json.dumps(newer), encoding="utf-8")
+            d4b, info4b = load_status_info(st4)
+            assert "from_appdata" in d4b["steps"] and info4b["used"] == str(app4)
+            save_status(core, st4, d4b)  # both copies catch up
+            assert json.loads(local4.read_text())["rev"] == 8 and "from_appdata" in json.loads(local4.read_text())["steps"]
+            # the AppData copy is lost: the local one still has everything
+            app4.unlink()
+            assert "from_appdata" in load_status(st4)["steps"]
+            os.environ["APPDATA"] = str(base / "AppData")
 
             # settings file clean-up: found, refused remotely, applied with a backup, item ticks
             app_ini = base / "AppData" / "VPinballX" / "10.9" / lay.INI_NAME
@@ -1541,6 +1745,58 @@ def self_test(core: Any) -> None:
             item = {x["id"]: x for x in ds["state"]["steps"]}["settings"]["items"][0]
             assert item["text"] == "Your screens confirmed" and item["done"]
             assert {x["id"]: x for x in ds["state"]["steps"]}["settings"]["label"] == "VPX Health Check"
+
+            # moved install: found next to the old folder, one click uses it, then the stale ini folders
+            # and the Popper row are caught and fixed; the steps that were done turn "changed" meanwhile
+            mv = base / "mv"
+            (mv / "w").mkdir(parents=True)
+            st5 = _FakeState(mv)
+            st5.config_path = str(mv / "w" / "migrate_vpx109.ini")
+            old_root, new_root = mv / "vPinball", mv / "vPinball" / "VPX109"
+            (old_root / "Settings" / "10.9").mkdir(parents=True)
+            (old_root / lay.EXE_NAME).write_bytes(b"x")
+            (old_root / inst.MARKER_NAME).write_text('{"version": "10.9.0-1"}', encoding="utf-8")
+            (old_root / "Tables").mkdir()
+            ini5 = old_root / "Settings" / "10.9" / lay.INI_NAME
+            ini5.write_bytes(f"[Frontend]\r\nTableFolders = {old_root / 'Tables'}\r\n[RecentDir]\r\nLoadDir = {old_root / 'Tables'}\r\n".encode())
+            handle_post(st5, "/api/guide/layout-set", {"kind": "unified", "root": str(old_root)})
+            p5 = {x["id"]: x for x in state_payload(core, st5)["steps"]}
+            assert p5["install"]["state"] == "done", p5["install"]
+            # the user moves everything into VPX109 by hand
+            new_root.mkdir()
+            for name in (lay.EXE_NAME, inst.MARKER_NAME, "Settings", "Tables"):
+                (old_root / name).rename(new_root / name)
+            p5 = {x["id"]: x for x in state_payload(core, st5)["steps"]}
+            assert p5["install"]["state"] == "changed" and p5["install"]["moved_to"] == str(new_root), p5["install"]
+            assert find_moved_install(str(mv / "nothing")) == ""
+            try:
+                handle_post(st5, "/api/guide/use-install", {"root": str(mv)})
+                raise AssertionError("a folder without VPX accepted")
+            except ValueError:
+                pass
+            p5 = {x["id"]: x for x in handle_post(st5, "/api/guide/use-install", {"root": str(new_root)})["steps"]}
+            assert p5["install"]["state"] == "done" and st5.paths["vpx109_root"] == str(new_root)
+            ini5 = new_root / "Settings" / "10.9" / lay.INI_NAME
+            probs = ini_folder_problems(ini5, str(new_root / "Tables"))
+            assert len(probs) == 3 and any("does not list" in x for x in probs), probs
+            folder_item = next(i for i in p5["settings"]["items"] if i["text"].startswith("Folders in VPinballX.ini"))
+            assert not folder_item["done"] and folder_item["problems"]
+            fx = handle_post(st5, "/api/guide/ini-fix-folders", {})
+            assert fx["changed"] and fx["problems"] == [] and Path(fx["backup"]).is_file()
+            txt = ini5.read_bytes()
+            assert f"TableFolders = {new_root / 'Tables'}".encode() in txt and f"LoadDir = {new_root / 'Tables'}".encode() in txt and b"\r\n" in txt
+            assert not handle_post(st5, "/api/guide/ini-fix-folders", {})["changed"]
+            # Popper row with the old folders
+            db5 = mv / "PUPDatabase.db"
+            con = sqlite3.connect(db5)
+            con.execute("CREATE TABLE Emulators (EMUID INTEGER PRIMARY KEY, EmuName TEXT, EmuLaunchDir TEXT, DirGames TEXT)")
+            con.execute("INSERT INTO Emulators (EmuName, EmuLaunchDir, DirGames) VALUES (?, ?, ?)", (pop.EMU_NAME, str(old_root), str(old_root / "Tables")))
+            con.commit()
+            con.close()
+            st5.paths["source_popper_db"] = str(db5)
+            pp = {x["id"]: x for x in state_payload(core, st5)["steps"]}["popper"]
+            assert pp["state"] == "attention" and pp["stale"] and "old folders" in pp["summary"], pp
+            assert popper_row(str(db5))["DirGames"] == str(old_root / "Tables") and popper_row("") is None
 
             # wizard update check through the handler (no network: fake GitHub)
             real_get = selfup._http_json

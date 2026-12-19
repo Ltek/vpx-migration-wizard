@@ -37,7 +37,7 @@ python3 migrate_vpx109.py --guide
 
 ## 🧭 The Migration Guide
 
-The move takes days or weeks, so the first page is a wizard: the steps run across the top and show which are done. Click a step and the panel below lists **To do** (items that tick themselves), the **information to gather** and the **decisions** to make, with the controls for that step. It remembers where you are in `migration-status.json` (in the install folder; kept when you update the tool). Any step can be marked done by hand, with a note, when you did it another way. The original three-stage page is still at `/legacy`.
+The move takes days or weeks, so the first page is a wizard: the steps run across the top and show which are done. Click a step and the panel below lists **To do** (items that tick themselves, each saying what to do or decide), then the controls for that step; background is under **Advanced details**. It remembers where you are in `migration-status.json`, kept in two places (next to the wizard and in `%APPDATA%\VPinballX\VPX Migration Wizard`; the newest copy is used). A step that was done and no longer is (a folder moved, a file is gone) shows **Changed** in red, with what changed and how to fix it. Any step can be marked done by hand, with a note, when you did it another way. The original three-stage page is still at `/legacy`.
 
 | # | Step | What it does |
 | --- | --- | --- |
@@ -79,7 +79,7 @@ C:\vPinball\
 ├── Settings\10.9\VPinballX.ini        (+ VPinballX_Popper.ini, plugins\ if any)
 ├── Tables\<Table>\...                 (migrated tables)
 ├── Audit\<Table>.log                  (VPX -Audit output)
-├── migration-status.json, migration_report.html / .csv, removal_check.html
+├── migration_report.html / .csv, removal_check.html
 └── _previous\<version>\               (program files replaced by the last update)
 ```
 

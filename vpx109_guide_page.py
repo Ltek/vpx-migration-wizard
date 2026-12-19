@@ -36,6 +36,7 @@ PAGE = r"""<!doctype html>
              border:2px solid var(--border); color:var(--text); cursor:pointer; font:inherit; display:flex; flex-direction:column; justify-content:flex-start; gap:4px; }
   .stepbtn:hover { border-color:var(--accent); }
   .stepbtn.isdone { border-color:var(--ok); }
+  .stepbtn.ischanged { border-color:var(--err); }
   .stepbtn:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .stepbtn[aria-current=step] { background:#1d2a3f; box-shadow:0 0 0 2px var(--accent); }
   .stepbtn .r1 { display:flex; justify-content:space-between; align-items:center; gap:6px; }
@@ -43,6 +44,7 @@ PAGE = r"""<!doctype html>
   .stepbtn .n { color:var(--muted); font-size:12px; }
   .stchip { font-size:11px; font-weight:700; padding:1px 8px; border-radius:20px; white-space:nowrap; border:1px solid; }
   .stchip.st-done { color:#0d1117; background:var(--ok); border-color:var(--ok); }
+  .stchip.st-changed { color:#fff; background:#c93c37; border-color:var(--err); }
   .stchip.st-todo { color:#0d1117; background:var(--warn); border-color:var(--warn); }
   #summary-strip { font-size:12.5px !important; padding:5px 10px !important; margin-bottom:0 !important; }
   #banner { margin:6px 0 2px; }
@@ -89,6 +91,7 @@ PAGE = r"""<!doctype html>
   table.fixes tr.dim td { opacity:.6; }
   table.fixes td.ck { width:36px; text-align:center; }
   table.fixes .kv { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; white-space:nowrap; }
+  .notice.changed { border-color:var(--err) !important; background:#3b1519 !important; }
   .notice { padding:10px 12px; border-radius:8px; border:1px solid var(--warn); background:#2d2610; margin:10px 0; }
   .nav { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:12px; padding:10px 0; border-top:1px solid var(--border); border-bottom:1px solid var(--border); }
   .nav .spacer { flex:1; }
@@ -153,7 +156,7 @@ PAGE = r"""<!doctype html>
   <div id="banner"></div>
 </header>
 <section id="panel" aria-live="polite"></section>
-<div class="muted small" style="margin-top:8px">Progress is saved in <code id="statusfile"></code>.</div>
+<div class="muted small" style="margin-top:8px">Progress is saved in <span id="statusfile"></span>.</div>
 <div id="jobbar"><span id="jobmsg"></span> <progress id="jobprog" max="100" value="0"></progress> <button id="jobcancel">Cancel</button></div>
 <script>
 const CSRF = "__CSRF__";
@@ -167,7 +170,7 @@ let frameTimer = null;
 let removalResult = null;
 let installPlan = null;
 let popperPlan = null;
-const CABINET_WRITES = new Set(['clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
+const CABINET_WRITES = new Set(['st-fix-folders', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
 const WHERE = {cabinet:'On the cabinet', remote:'Remote (mapped drive)', backup:'Backup copy'};
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -188,14 +191,14 @@ async function guard(fn) { try { banner(''); await fn(); } catch (e) { banner(e.
 const fmt = n => { let v = Number(n)||0; for (const u of ['B','KB','MB','GB','TB']) { if (v < 1024 || u === 'TB') return u === 'B' ? Math.round(v)+' B' : v.toFixed(1)+' '+u; v /= 1024; } return n+' B'; };
 
 /* ---------- wizard frame: step bar, panel, summary strip ---------- */
-const STATE_LABEL = {done:'Done', todo:'To do', attention:'Check'};
+const STATE_LABEL = {done:'Done', todo:'To do', attention:'Check', changed:'Changed'};
 const stepNo = id => S.steps.findIndex(x => x.id === id) + 1;
 const curStep = () => S.steps.find(x => x.id === CUR);
-const chipHtml = s => `<span class="stchip ${s.state === 'done' ? 'st-done' : 'st-todo'}" title="${esc(s.state === 'done' ? (s.manual ? 'Done (marked by you)' : 'Done') : s.state === 'attention' ? 'Needs attention' : 'To do')}">${STATE_LABEL[s.state] || s.state}</span>`;
+const chipHtml = s => `<span class="stchip ${s.state === 'done' ? 'st-done' : s.state === 'changed' ? 'st-changed' : 'st-todo'}" title="${esc(s.state === 'done' ? (s.manual ? 'Done (marked by you)' : 'Done') : s.state === 'changed' ? 'Was done, but something changed since' : s.state === 'attention' ? 'Needs attention' : 'To do')}">${STATE_LABEL[s.state] || s.state}</span>`;
 
 function drawBar() {
   const bar = document.getElementById('bar');
-  bar.innerHTML = S.steps.map((s, i) => `<button type="button" class="stepbtn ${s.state === 'done' ? 'isdone' : ''}" data-id="${s.id}" ${s.id === CUR ? 'aria-current="step"' : ''} title="${esc(s.summary)}">
+  bar.innerHTML = S.steps.map((s, i) => `<button type="button" class="stepbtn ${s.state === 'done' ? 'isdone' : s.state === 'changed' ? 'ischanged' : ''}" data-id="${s.id}" ${s.id === CUR ? 'aria-current="step"' : ''} title="${esc(s.summary)}">
       <span class="r1"><span class="n">Step ${i + 1}</span>${chipHtml(s)}</span><span class="t">${esc(s.label)}</span></button>`).join('');
   bar.querySelectorAll('.stepbtn').forEach(b => {
     b.addEventListener('click', () => gotoStep(b.dataset.id));
@@ -246,6 +249,7 @@ async function drawPanel() {
         <div class="r"><label class="small"><input type="checkbox" id="man" ${s.manual ? 'checked' : ''}> I did this another way: mark it done</label>
           <input type="text" id="man-note" placeholder="Note (optional)" ${s.manual ? '' : 'disabled'}></div>
       </div></div>
+    ${s.state === 'changed' ? `<div class="notice changed"><strong>This step was done, but something changed since.</strong> Before: ${esc((s.changed_from || 'done').replace(/\.$/, ''))}. Now: ${esc(s.summary)}</div>` : ''}
     ${s.cabinet_only ? `<div class="notice">${S.where === 'remote' ? 'The wizard is running remotely.' : 'The wizard is running on a backup copy.'} This step changes the cabinet itself, so it is switched off here. Do it on the cabinet (run the wizard there), or mark it done below if you did it another way.</div>` : ''}
     <div class="todo" id="todo"></div>
     <div class="main" id="main"></div>
@@ -400,6 +404,11 @@ BODY.install = async (s, el, x) => {
       <label id="in-confirm-lab" class="muted"><input type="checkbox" id="in-confirm" disabled> Plan Reviewed &amp; Approved</label>
       <button id="in-go" class="primary" disabled>Install / update</button></div>`;
   x.below.innerHTML = '<div id="in-plan"></div>';
+  if (s.moved_to) {
+    el.insertAdjacentHTML('afterbegin', `<div class="notice changed"><strong>VPX 10.9 was moved.</strong> It is now in <code>${esc(s.moved_to)}</code>.
+      <div class="row"><button id="in-use-moved" class="primary">Use ${esc(s.moved_to)}</button><span class="small">Updates the wizard's folders; nothing is moved or installed. Step 5 then checks the folders in VPinballX.ini.</span></div></div>`);
+    el.querySelector('#in-use-moved').addEventListener('click', () => guard(async () => { await api('/api/guide/use-install', {root: s.moved_to}); banner('Now using ' + s.moved_to + '.', 'ok'); await render(); }));
+  }
   x.adv.innerHTML = `<p>VPX 10.9 for Windows is a ZIP, not an installer. The wizard unpacks it into your layout. On an update it keeps your settings and tables and moves the replaced program files to <code>_previous</code>.</p>
     <p>Only <code>VPinballX-10.9.\u2026-windows-x64-Release.zip</code> (the BGFX 64-bit build) is accepted; the "Legacy" zips are the old editor builds. If the zip's SHA-256 does not match the one GitHub lists, the install stops.</p>`;
   el.querySelector('#in-change').addEventListener('click', e => { e.preventDefault(); gotoStep('layout'); });
@@ -484,7 +493,14 @@ BODY.settings = async (s, el, x) => {
       ${saved.screens ? `<div class="small ok">\u2713 Saved: ${esc((DISPLAY.advice || {}).summary || '')}</div>` : '<div class="small warn">Pick your setup to finish this item.</div>'}
     </div>
     <div class="row"><button id="st-check" class="primary">Run the VPX Health Check</button></div>`;
-  x.below.innerHTML = '<div id="st-problems"></div><div id="st-clean"></div><div id="st-out"></div>';
+  x.below.innerHTML = '<div id="st-folders"></div><div id="st-problems"></div><div id="st-clean"></div><div id="st-out"></div>';
+  const fitem = (s.items || []).find(i => (i.problems || []).length);
+  if (fitem) {
+    const fb = x.below.querySelector('#st-folders');
+    fb.innerHTML = `<div class="decision"><h3>Folders in VPinballX.ini</h3><ul style="margin:0;padding-left:18px">${fitem.problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul>
+      <div class="row"><button id="st-fix-folders" class="primary">Fix the folders</button><span class="small muted">Sets TableFolders (keeping your other folders that exist) and LoadDir to <code>${esc(S.paths.dest_tables)}</code>. A dated backup is made first. Close VPX first.</span></div></div>`;
+    fb.querySelector('#st-fix-folders').addEventListener('click', () => guard(async () => { const r = await api('/api/guide/ini-fix-folders', {}); banner(r.message, 'ok'); await render(); }));
+  }
   x.adv.innerHTML = `<p>VPX 10.9 has three extra outputs next to the playfield: Backglass, ScoreView (the DMD) and Topper. Each is Disabled, Floating (its own window) or Embedded in the playfield. Now in your VPinballX.ini: ${['Backglass', 'ScoreView', 'Topper'].map(k => `${k} <strong>${esc((out[k] || {}).mode_name || 'not set')}</strong>`).join(', ')}.</p>
     <p>Several plugins can draw on each output (Nixie for DMDs, B2S, PinUp Player, VPX's frontend). VPX tries them from the highest priority down and shows the first one that has something to draw. A real DMD is driven by the DMDUtil plugin and is not a Windows screen.</p>`;
   const save = () => guard(async () => {

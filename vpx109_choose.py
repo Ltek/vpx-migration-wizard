@@ -98,6 +98,21 @@ def _parent(p: str) -> str:
 # --------------------------------------------------------------------------- detection
 
 
+def suggested_subfolder(home: str, src_vpx: str = "") -> str:
+    """``VPinballX`` (like VPX's own %APPDATA%\VPinballX), or ``VPinballX-10.9`` when that name is taken
+    by something that is not a 10.9 install (for example the 10.8 folder itself)."""
+
+    cand = Path(lay.join_path(home, "VPinballX"))
+    if src_vpx and lay.same_path(cand, src_vpx):
+        return "VPinballX-10.9"
+    try:
+        if cand.exists() and not (cand / lay.EXE_NAME).is_file() and any(cand.iterdir()):
+            return "VPinballX-10.9"
+    except OSError:
+        return "VPinballX-10.9"
+    return "VPinballX"
+
+
 def detect(core: Any, state: Any) -> dict[str, Any]:
     """What is on this PC, and the folders to suggest for each layout."""
 
@@ -117,9 +132,10 @@ def detect(core: Any, state: Any) -> dict[str, Any]:
         baller = Path(src_vpx).name.casefold() == "visualpinball" or "pinupsystem" in sibs
     saved = lay.layout_from_paths(paths)
 
-    # base folder: what is already configured, else the folder that holds the 10.8 install, else C:\vPinball
+    # home folder: the one that holds the 10.8 install (and Popper ...), else C:\vPinball.  10.9 gets its
+    # own subfolder there, named like VPX's own settings folder (%APPDATA%\VPinballX).
     if saved.root:
-        base = _norm(saved.root) if saved.kind == "unified" else _parent(saved.root) or _norm(saved.root)
+        base = _parent(saved.root) or _norm(saved.root)
         basis = "your saved setting"
     elif baller:
         base, basis = parent, "the folder that holds your 10.8 install and Popper"
@@ -128,8 +144,10 @@ def detect(core: Any, state: Any) -> dict[str, Any]:
     else:
         base, basis = lay.DEFAULT_ROOT, "the usual folder"
 
-    unified = {"root": base, "tables": lay.join_path(base, "Tables")}
-    default = {"root": lay.join_path(base, "VPinballX-10.9"), "tables": lay.join_path(base, "Tables")}
+    sub = suggested_subfolder(base, src_vpx)
+    prog = lay.join_path(base, sub)
+    unified = {"root": prog, "tables": lay.join_path(prog, "Tables")}
+    default = {"root": prog, "tables": lay.join_path(base, "VPinballX Tables")}
     if saved.root and saved.kind == "default":
         default = {"root": _norm(saved.root), "tables": _norm(saved.tables) or default["tables"]}
     elif saved.root and saved.kind == "unified":
@@ -173,7 +191,8 @@ def detect(core: Any, state: Any) -> dict[str, Any]:
 
     recommended = "unified" if (baller or saved.kind == "unified" and saved.root) else "default"
     if recommended == "unified":
-        why = "Your 10.8 install, Popper and DirectOutput already live under one folder, so one top-level folder keeps 10.9 with them: easy to back up, and the tables stay on the same drive for hardlinks."
+        why = (f"Your 10.8 install, Popper and DirectOutput already live under {base}, so 10.9 goes into its own folder there ({prog}): "
+               "everything for 10.9 in one folder, easy to back up, and the tables stay on the same drive for hardlinks.")
     else:
         why = "VPX's own layout is what its authors recommend; nothing on this PC points to a single top-level folder."
     return {
@@ -375,8 +394,17 @@ def self_test(core: Any) -> None:
                  "source_popper_db": "", "vpx109_root": "", "vpx109_pref_path": "", "dest_tables": "x"})
 
         d = detect(core, st)
-        assert d["recommended"] == "unified" and d["unified"]["root"] == str(base), d
-        assert d["default"]["root"] == str(base) + os.sep + "VPinballX-10.9" and d["default"]["tables"].endswith("Tables"), d
+        assert d["recommended"] == "unified" and d["unified"]["root"] == str(base / "VPinballX"), d
+        assert d["default"]["root"] == str(base / "VPinballX") and d["default"]["tables"] == str(base / "VPinballX Tables"), d
+        assert suggested_subfolder(str(base), str(base / "VPinballX")) == "VPinballX-10.9"
+        (base / "VPinballX").mkdir()
+        (base / "VPinballX" / "other.txt").write_text("x")
+        assert suggested_subfolder(str(base)) == "VPinballX-10.9", "a folder of something else is not reused"
+        (base / "VPinballX" / lay.EXE_NAME).write_text("x")
+        assert suggested_subfolder(str(base)) == "VPinballX", "an existing 10.9 install there is fine"
+        import shutil as _sh
+
+        _sh.rmtree(base / "VPinballX")
         assert any("PinUPSystem" in f for f in d["facts"]) and not d["installed_in"]
 
         # a flat folder with no Popper beside it: default is recommended

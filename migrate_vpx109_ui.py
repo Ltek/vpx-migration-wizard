@@ -3688,6 +3688,7 @@ def run_ui_self_test() -> int:
         (dest_dir.parent / "migration_report.html").write_text("prior-session-html", encoding="utf-8")
 
         state = MigratorAppState(scan_root=root, no_config=True)
+        state.config_path = str(root / "migrate_vpx109.ini")  # keep the wizard's progress file in the test folder
         server_holder: list[ThreadingHTTPServer] = []
         httpd = ThreadingHTTPServer(
             ("127.0.0.1", 0),
@@ -3924,7 +3925,7 @@ def run_ui_self_test() -> int:
             except urllib.error.HTTPError as err:
                 assert err.code == 400
             ticked = post_json("/api/guide/tick", {"key": "backup", "value": True})
-            assert (wiz_root / "migration-status.json").is_file()
+            assert (root / "migration-status.json").is_file()
             assert next(st for st in ticked["steps"] if st["id"] == "before")["state"] in {"done", "attention"}
             (wiz_root / "Tables" / "Demo").mkdir(parents=True)
             (wiz_root / "Tables" / "Demo" / "Demo.vpx").write_bytes(b"V")

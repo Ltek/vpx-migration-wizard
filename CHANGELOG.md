@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.0.7-ltek.16
+
+- Progress file in two places: next to the wizard (beside its migrate_vpx109.ini) and in `%APPDATA%\VPinballX\VPX Migration Wizard`. Both are written on every save, with a save counter; on start the newest copy is used, so moving or renaming the install folder no longer loses progress. An older copy in the install folder (where it lived before) is still read once to carry progress over.
+- Steps that were done and no longer are now show **Changed**: a red chip, a red border, and a note with what the step said before and what it finds now (Find the cabinet, Choose your layout, Install, VPX Health Check, Popper emulator). The wizard checks this every time the page opens.
+- Moved install: if VPX 10.9 is no longer in the install folder, the wizard looks in the folders next to it and below it for its own install and offers **Use <folder>** (one click; nothing is moved or installed).
+- VPX Health Check: a new To do item checks that `[Frontend] TableFolders` and `[RecentDir] LoadDir` in VPinballX.ini point at the 10.9 Tables folder, and **Fix the folders** sets them (other existing folders are kept, a dated backup is made first).
+- Popper emulator: if the wizard's 10.9 emulator row still points at old folders, the step asks you to run Automatic again (which updates that row).
+- Choose your layout now suggests a subfolder named `VPinballX` (like VPX's own `%APPDATA%\VPinballX`) inside the folder that holds your 10.8 install and Popper, instead of that folder itself (`VPinballX-10.9` when the name is taken). The Default layout suggests the same program folder and a `VPinballX Tables` folder next to it.
+
 ## v1.0.7-ltek.15
 
 - VPX Health Check step: **Settings file clean-up**. Lists settings in VPinballX.ini that are written more than once (same name with different capitals, often carried over from 10.8 or the Windows registry), sections written twice the same way, and settings VPX 10.9 no longer reads (PBWRotationValue, BAMHeadTracking). VPX reads names without regard to capitals and uses the last line, so the clean-up keeps exactly that line: nothing changes in how VPX behaves. Each item shows the lines found and what stays; tick the ones to clean, a dated backup is made first, VPX must be closed. A new To do item in the step tracks it.
