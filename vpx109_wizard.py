@@ -568,9 +568,21 @@ def ini_folder_problems(ini: Path | None, tables: str) -> list[str]:
     if gone:
         out.append("[Frontend] TableFolders lists folders that do not exist: " + ", ".join(gone) + ".")
     ld = disp._get(cp, "RecentDir", "LoadDir")
-    if ld and not Path(ld).is_dir():
+    # the 10.9 Tables folder itself may not exist yet (step 7 creates it): that is fine
+    if ld and not Path(ld).is_dir() and not lay.same_path(ld, tables):
         out.append(f"[RecentDir] LoadDir points at {ld}, which does not exist.")
     return out
+
+
+def ini_folder_problems_text(text: str, where: Path, tables: str) -> list[str]:
+    """Same as ``ini_folder_problems`` for a text (self-test helper)."""
+
+    f = where / "_check.ini"
+    f.write_text(text, encoding="utf-8")
+    try:
+        return ini_folder_problems(f, tables)
+    finally:
+        f.unlink()
 
 
 def fix_ini_folders(core: Any, ini: Path, tables: str) -> dict[str, Any]:
@@ -761,7 +773,7 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
         return [
             {"text": "Your screens confirmed", "hint": "Check the screens the wizard found and pick your setup below. The Health Check then only recommends what fits it.", "done": bool((cfg.get("display") or {}).get("screens"))},
             {"text": "Settings file exists", "hint": "The install creates it. Start VPX 10.9 once and finish (or dismiss) its own setup wizard.", "done": bool(ini and ini.is_file())},
-            {"text": "Folders in VPinballX.ini point at your 10.9 Tables folder", "hint": "If they still point at an old folder, fix them with one click below (a backup is made first).", "done": bool(ini and ini.is_file()) and not ini_folder_problems(ini, layout.tables), "problems": ini_folder_problems(ini, layout.tables)},
+            {"text": "Folders in VPinballX.ini point at your 10.9 Tables folder", "hint": "They still point at an old folder: click Fix the folders just below (a backup is made first).", "done": bool(ini and ini.is_file()) and not ini_folder_problems(ini, layout.tables), "problems": ini_folder_problems(ini, layout.tables)},
             {"text": "Settings file has no repeated or unused settings", "hint": "Clean it up below: a dated backup is made first, and nothing changes in how VPX behaves.", "done": bool(ini and ini.is_file()) and not _ini_findings(ini)},
             {"text": "Health Check has nothing left to fix", "hint": "Run the Health Check and apply the fixes it ticks for you.", "done": done},
         ]
@@ -1849,6 +1861,8 @@ def self_test(core: Any) -> None:
             p5 = {x["id"]: x for x in handle_post(st5, "/api/guide/use-install", {"root": str(new_root)})["steps"]}
             assert p5["install"]["state"] == "done" and st5.paths["vpx109_root"] == str(new_root)
             ini5 = new_root / "Settings" / "10.9" / lay.INI_NAME
+            # the right folder that does not exist yet is not a problem
+            assert ini_folder_problems_text(f"[Frontend]\nTableFolders = {mv / 'nope'}\n[RecentDir]\nLoadDir = {mv / 'nope'}\n", mv, str(mv / "nope")) == []
             probs = ini_folder_problems(ini5, str(new_root / "Tables"))
             assert len(probs) == 3 and any("does not list" in x for x in probs), probs
             folder_item = next(i for i in p5["settings"]["items"] if i["text"].startswith("Folders in VPinballX.ini"))

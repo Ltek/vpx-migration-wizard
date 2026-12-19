@@ -238,6 +238,10 @@ def plan_popper(
         return plan
     plan.template = dict(template)
     ours = next((r for r in rows if _is_ours(r, layout)), None)
+    if ours is None:  # one row with our name but other folders (the install moved): update it, never add a second
+        named = [r for r in rows if _s(r.get("EmuName")).strip() == EMU_NAME]
+        if len(named) == 1:
+            ours = named[0]
     base = dict(ours if ours is not None else template)
     if ours is not None:
         plan.mode, plan.before, plan.emu_id = "update", dict(ours), ours.get(plan.pk)
@@ -614,6 +618,11 @@ def self_test() -> None:
         # second run updates our row instead of adding another
         p_again = plan_popper(old_db, layout, media)
         assert p_again.mode == "update" and not [c for c in p_again.changes if c[1] != c[2]]
+        # the install moved (old schema, no Description marker): the same row is updated, none added
+        moved = lay.layout_from_values("C:\\vPinball\\VPinballX", "")
+        p_moved = plan_popper(old_db, moved, media)
+        assert p_moved.mode == "update" and p_moved.emu_id == 2, (p_moved.mode, p_moved.emu_id)
+        assert p_moved.after["DirGames"] == "C:\\vPinball\\VPinballX\\Tables"
         # restore puts the first backup back
         keep = restore_database(old_db, bak, process_lister=never_running)
         assert old_db.read_bytes() == bak.read_bytes() and keep.is_file()

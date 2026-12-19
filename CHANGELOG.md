@@ -1,5 +1,11 @@
 # Changelog
 
+## v2026.12.19.18
+
+- Fix: VPX Health Check said "[RecentDir] LoadDir points at …\Tables, which does not exist" when LoadDir already was the 10.9 Tables folder, which simply does not exist until step 7 creates it, and **Fix the folders** then had nothing to change. The 10.9 Tables folder is no longer reported as missing.
+- The "Folders in VPinballX.ini" box now sits directly under the To do list (it was below the Health Check).
+- Popper emulator: when the 10.9 emulator row points at the old folders and has no wizard note (an older Popper database, or a row added by hand), Automatic now updates that one row instead of adding a second one with the same name.
+
 ## v2026.12.19.17
 
 - Versions now follow the Ltek scheme `YYYY.MM.DD.BUILD` (the build number continues from 1.0.7-ltek.16). The version is in `vpx109_version.py` (upstream's `__version__` line is left as it is, so merges stay clean), shows next to the title at the top, and git tags carry no `v`. The update check compares both schemes correctly.

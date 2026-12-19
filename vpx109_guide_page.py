@@ -495,11 +495,12 @@ BODY.settings = async (s, el, x) => {
       ${saved.screens ? `<div class="small ok">\u2713 Saved: ${esc((DISPLAY.advice || {}).summary || '')}</div>` : '<div class="small warn">Pick your setup to finish this item.</div>'}
     </div>
     <div class="row"><button id="st-check" class="primary">Run the VPX Health Check</button></div>`;
-  x.below.innerHTML = '<div id="st-folders"></div><div id="st-problems"></div><div id="st-clean"></div><div id="st-out"></div>';
+  x.below.innerHTML = '<div id="st-problems"></div><div id="st-clean"></div><div id="st-out"></div>';
   const fitem = (s.items || []).find(i => (i.problems || []).length);
-  if (fitem) {
-    const fb = x.below.querySelector('#st-folders');
-    fb.innerHTML = `<div class="decision"><h3>Folders in VPinballX.ini</h3><ul style="margin:0;padding-left:18px">${fitem.problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul>
+  if (fitem) {  // right under the To do list: it is the first thing to fix
+    el.insertAdjacentHTML('afterbegin', '<div id="st-folders"></div>');
+    const fb = el.querySelector('#st-folders');
+    fb.innerHTML = `<div class="decision" style="border-color:var(--warn)"><h3>Folders in VPinballX.ini</h3><ul style="margin:0;padding-left:18px">${fitem.problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul>
       <div class="row"><button id="st-fix-folders" class="primary">Fix the folders</button><span class="small muted">Sets TableFolders (keeping your other folders that exist) and LoadDir to <code>${esc(S.paths.dest_tables)}</code>. A dated backup is made first. Close VPX first.</span></div></div>`;
     fb.querySelector('#st-fix-folders').addEventListener('click', () => guard(async () => { const r = await api('/api/guide/ini-fix-folders', {}); banner(r.message, 'ok'); await render(); }));
   }
