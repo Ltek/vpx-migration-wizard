@@ -32,6 +32,7 @@ import vpx109_finish as fin
 import vpx109_install as inst
 import vpx109_layout as lay
 import vpx109_popper as pop
+import vpx109_selfupdate as selfup
 
 STATUS_NAME = "migration-status.json"
 STATUS_VERSION = 1
@@ -919,6 +920,22 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         save_status(core, state, data)
         det = disp.detect(core, state)
         return {"saved": data["settings"]["display"], "advice": disp.advice(data["settings"]["display"], det["vpx"]), "state": state_payload(core, state)}
+    if path in {"/api/guide/self-check", "/api/guide/self-download"}:
+        app_dir = Path(getattr(core, "__file__", __file__)).resolve().parent
+        info = selfup.check(str(core.__version__), selfup.is_portable(app_dir))
+        info["app_dir"] = str(app_dir)
+        if path.endswith("self-check"):
+            return info
+        if info.get("status") != "newer":
+            raise ValueError(str(info.get("text") or "No newer version to download."))
+        dest = inst.default_download_dir()
+
+        def up_work(progress: Callable[[int, int, str], None], cancelled: Callable[[], bool]) -> Any:
+            got = selfup.download(info, dest, progress, cancelled)
+            return {"path": str(got), "version": info.get("latest"), "app_dir": str(app_dir)}
+
+        job.start("wizard-update", up_work)
+        return {"started": True, "asset": info.get("asset")}
     if path == "/api/guide/release-info":
         return inst.fetch_release(str(body.get("version") or ""))
     if path == "/api/guide/download":
@@ -1471,6 +1488,20 @@ def self_test(core: Any) -> None:
             item = {x["id"]: x for x in ds["state"]["steps"]}["settings"]["items"][0]
             assert item["text"] == "Your screens confirmed" and item["done"]
             assert {x["id"]: x for x in ds["state"]["steps"]}["settings"]["label"] == "VPX Health Check"
+
+            # wizard update check through the handler (no network: fake GitHub)
+            real_get = selfup._http_json
+            selfup._http_json = lambda url, timeout=15: [] if "/releases" in url else [{"name": "v0.0.1"}]
+            try:
+                sc = handle_post(st2, "/api/guide/self-check", {})
+                assert sc["status"] == "current" and sc["current"] == core.__version__ and sc["app_dir"]
+                try:
+                    handle_post(st2, "/api/guide/self-download", {})
+                    raise AssertionError("nothing newer to download")
+                except ValueError:
+                    pass
+            finally:
+                selfup._http_json = real_get
 
             # release info, download and checksum through the handlers (no network: fakes)
             real_http, real_dl = inst._http_json, inst.download_release

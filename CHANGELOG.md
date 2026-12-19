@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.7-ltek.12
+
+- New **Check for wizard update** button at the top: compares this wizard with the newest one on GitHub (GitHub releases of Ltek/vpx-migration-wizard, and the ZIPs posted on its `release-files` branch). If a newer one is there, **Download it** saves the matching ZIP (portable or scripts, whichever you run) to your Downloads folder, checked against GitHub's SHA-256 when GitHub lists one, else by size. The running wizard is not replaced: stop it, unzip the new one over its folder (that keeps `migrate_vpx109.ini`) and start it again. Progress and tables are not in the wizard's folder, so they are kept.
+
 ## v1.0.7-ltek.11
 
 - Fix: Review Plan with VPX 10.9 already installed and no zip entered showed "Error: Choose the VPX 10.9 release zip". It now says which version is installed and that there is nothing to plan until you pick a newer zip; the button is not yellow then.

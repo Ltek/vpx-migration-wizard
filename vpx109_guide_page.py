@@ -134,6 +134,7 @@ PAGE = r"""<!doctype html>
   .tag { font-size:12px; padding:1px 7px; border-radius:20px; background:var(--code); border:1px solid var(--border); margin-right:4px; display:inline-block; }
   #banner { display:none; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
   #banner.err { display:block; background:#3b1519; border:1px solid var(--err); }
+  #banner.warn { display:block; background:#2d2610; border:1px solid var(--warn); }
   #banner.ok { display:block; background:#12301b; border:1px solid var(--ok); }
   #jobbar { display:none; position:fixed; left:0; right:0; bottom:0; background:var(--card); border-top:1px solid var(--border); padding:10px 20px; z-index:5; }
   progress { width:240px; }
@@ -145,7 +146,7 @@ PAGE = r"""<!doctype html>
 <header id="wiz-top">
   <div class="toprow">
     <h1>VPX Migration Wizard</h1>
-    <div class="row tight"><button id="btn-recheck-all" class="small-btn">Re-check everything</button><button id="btn-quit" class="small-btn" title="Stop the wizard's web server">Stop server</button></div>
+    <div class="row tight"><button id="btn-self-update" class="small-btn" title="Compare this wizard with the newest one on GitHub">Check for wizard update</button><button id="btn-recheck-all" class="small-btn">Re-check everything</button><button id="btn-quit" class="small-btn" title="Stop the wizard's web server">Stop server</button></div>
   </div>
   <nav id="bar" aria-label="Wizard steps"></nav>
   <div id="summary-strip"></div>
@@ -718,6 +719,29 @@ function watchJob(done) {
 }
 document.getElementById('jobcancel').addEventListener('click', () => api('/api/guide/job-cancel', {}));
 document.getElementById('btn-recheck-all').addEventListener('click', () => guard(render));
+document.getElementById('btn-self-update').addEventListener('click', () => guard(async () => {
+  const b = document.getElementById('banner');
+  b.className = 'ok'; b.textContent = 'Checking GitHub for a newer VPX Migration Wizard...';
+  const r = await api('/api/guide/self-check', {});
+  if (r.status === 'error') { banner(r.text, 'err'); return; }
+  if (r.status !== 'newer') {
+    b.className = r.status === 'current' ? 'ok' : 'warn';
+    b.innerHTML = `${esc(r.text)} <a href="${esc(r.release_page || r.page)}" target="_blank" rel="noopener">Releases</a>`;
+    return;
+  }
+  b.className = 'ok';
+  b.innerHTML = `<strong>Version ${esc(r.latest)} is available</strong> (you have ${esc(r.current)}). ${esc(r.asset)}, ${fmt(r.size)}.
+    <button id="upd-dl" class="primary small-btn">Download it</button> <a href="${esc(r.release_page)}" target="_blank" rel="noopener">What's new</a>`;
+  document.getElementById('upd-dl').addEventListener('click', () => guard(async () => {
+    await api('/api/guide/self-download', {});
+    watchJob(async j => {
+      const res = j.result || {};
+      const bb = document.getElementById('banner');
+      bb.className = 'ok';
+      bb.innerHTML = `Downloaded <code>${esc(res.path)}</code> (checked against GitHub's SHA-256). To update: click Stop server, unzip it over this wizard folder <code>${esc(res.app_dir)}</code> (that keeps your <code>migrate_vpx109.ini</code>), and start the wizard again. Your progress and tables are kept; they are not in the wizard's folder.`;
+    });
+  }));
+}));
 document.getElementById('btn-quit').addEventListener('click', async () => {
   if (!confirm("Stop the wizard web server? Your progress is saved.")) return;
   try { await api('/api/shutdown', {}); document.body.innerHTML = '<p style="padding:24px">The wizard has stopped. You can close this tab.</p>'; } catch (e) { banner(e.message, 'err'); }
