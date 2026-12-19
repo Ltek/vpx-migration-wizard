@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.7-ltek.5
+
+- Fix: a step showed **Done** while an item in its To do list was still open. A step is now Done only when its whole To do list is (or you marked it done by hand); otherwise the summary says what is left.
+- Step 1 no longer pre-selects "On the cabinet": you choose where the wizard runs, and the step stays To do until you do (until then the wizard still behaves as if it runs on the cabinet). The summary strip shows "not set" until then.
+- Step 1 has an "I don't use PinUP Popper" box, so the step can finish on a cabinet without Popper (the same setting as in the Popper step).
+- The Popper step's first item now reads "Popper database found, or Popper not used".
+
 ## v1.0.7-ltek.4
 
 - New step 3, **Choose your layout**: Default (VPX's own: program folder, settings in `%APPDATA%\VPinballX\10.9`, tables in a folder you pick, no `-PrefPath`) or Unified (program, `Settings\10.9` and `Tables` under one top-level folder). The wizard looks at the PC (your 10.8 install, Popper, an existing 10.9, drive and free space), suggests folders and says which layout fits; every folder can be edited, on any drive. A preview shows the folder tree, the launch line, whether hardlinks are possible and any problem before anything is saved. Choosing writes nothing and moves nothing; a different drive only switches the table step to Copy. The choice is saved in `migration-status.json` and the config (`[vpx109] pref_path = APPDATA` means Default).

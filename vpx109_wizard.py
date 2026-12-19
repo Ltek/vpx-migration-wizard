@@ -577,7 +577,7 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
     if sid == "popper":
         db = paths.get("source_popper_db", "")
         return [
-            {"text": "Popper database found", "done": bool(db)},
+            {"text": "Popper database found, or Popper not used", "done": bool(db) or bool(ticks.get("popper_skip", {}).get("done"))},
             {"text": "Emulator added, or Popper not used", "done": done},
         ]
     if sid == "migrate":
@@ -684,6 +684,13 @@ def compute_steps(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str,
         if sid == "test":
             step["tested_any"] = raw["migrate"].get("migrated", 0) > 0
         step["items"] = _items(sid, step, state.paths, data)
+        if step["state"] == "done" and not step["manual"] and not all(i["done"] for i in step["items"]):
+            # a step is only Done when its whole To do list is done
+            step["state"] = "todo"
+            left = next(i["text"] for i in step["items"] if not i["done"])
+            step["summary"] = f"{step['summary'].rstrip('.')}. Still to do: {left}."
+        if sid == "cabinet":
+            step["where_chosen"] = "where" in data.get("settings", {})
         step["gather"] = STEP_GUIDE[sid]["gather"]
         step["decide"] = STEP_GUIDE[sid]["decide"]
         out.append(step)
@@ -1140,6 +1147,23 @@ def self_test(core: Any) -> None:
         text = export_csv(st).decode("utf-8-sig")
         assert "Table,Result" in text and "DMD / ScoreView" in text and "DMD off screen" in text
 
+        # step 1 is Done only when its whole To do list is: folders found, where the wizard runs, Popper (or not used)
+        steps = {s["id"]: s for s in compute_steps(core, st, load_status(st))}
+        assert steps["cabinet"]["state"] == "todo" and not steps["cabinet"]["where_chosen"], steps["cabinet"]
+        assert "Still to do: Say where the tool runs" in steps["cabinet"]["summary"], steps["cabinet"]["summary"]
+        handle_post(st, "/api/guide/setting", {"key": "where", "value": "cabinet"})
+        steps = {s["id"]: s for s in compute_steps(core, st, load_status(st))}
+        assert steps["cabinet"]["state"] == "todo" and steps["cabinet"]["where_chosen"] and "Popper" in steps["cabinet"]["summary"]
+        handle_post(st, "/api/guide/tick", {"key": "popper_skip", "value": True})
+        steps = {s["id"]: s for s in compute_steps(core, st, load_status(st))}
+        assert steps["cabinet"]["state"] == "done" and steps["cabinet"]["summary"] == "10.8 tables folder found: 3 table(s).", steps["cabinet"]
+        assert steps["popper"]["state"] == "done" and all(i["done"] for i in steps["popper"]["items"])
+        handle_post(st, "/api/guide/tick", {"key": "popper_skip", "value": False})
+        steps = {s["id"]: s for s in compute_steps(core, st, load_status(st))}
+        assert steps["cabinet"]["state"] == "todo"
+        for x in steps.values():  # no step is Done with an unticked item, unless the user marked it done
+            assert x["state"] != "done" or x["manual"] or all(i["done"] for i in x["items"]), x
+        handle_post(st, "/api/guide/tick", {"key": "popper_skip", "value": True})
         steps = {s["id"]: s for s in compute_steps(core, st, load_status(st))}
         assert steps["cabinet"]["state"] == "done" and steps["migrate"]["state"] == "todo"
         assert "1 of 3" in steps["migrate"]["summary"]
@@ -1253,9 +1277,10 @@ def self_test(core: Any) -> None:
             assert x["gather"] and x["decide"] and x["manual"] is False
         by = {x["id"]: x for x in steps}
         assert [i["done"] for i in by["migrate"]["items"]][:2] == [True, True]
-        assert by["cabinet"]["items"][0]["done"] is False  # "where" not chosen yet
+        assert by["cabinet"]["items"][0]["done"] is True  # "where" was chosen above
 
         # ---- mark a step done by hand, with a note; and take it back
+        handle_post(st, "/api/guide/tick", {"key": "popper_skip", "value": False})  # so the Popper step is not done by itself
         res = handle_post(st, "/api/guide/manual-done", {"id": "popper", "value": True, "note": "added on the cabinet"})
         got = {x["id"]: x for x in res["steps"]}["popper"]
         assert got["state"] == "done" and got["manual"] and "added on the cabinet" in got["summary"]

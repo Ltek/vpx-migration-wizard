@@ -171,7 +171,7 @@ function drawSummary() {
   const p = S.paths, cfg = S.settings || {}, st = id => (S.steps.find(x => x.id === id) || {});
   const item = (k, v) => `<span><b>${k}:</b> ${v ? esc(v) : '<span class="muted">not set</span>'}</span>`;
   document.getElementById('summary-strip').innerHTML =
-    item('Runs', WHERE[S.where]) + item('10.8 tables', p.source_tables) + item('Install folder', p.vpx109_root) +
+    item('Runs', (S.steps.find(x => x.id === 'cabinet') || {}).where_chosen ? WHERE[S.where] : '') + item('10.8 tables', p.source_tables) + item('Install folder', p.vpx109_root) +
     item('Destination', p.dest_tables) + item('Popper', st('popper').state === 'done' ? st('popper').summary : 'not done yet') +
     item('Audit after migration', cfg.audit_after ? 'on' : 'off');
 }
@@ -254,21 +254,24 @@ BODY.before = async (s, el) => {
   el.querySelector('#tick-backup').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'backup', value:e.target.checked}); await render(); }));
 };
 BODY.cabinet = async (s, el) => {
-  const cfg = S.settings || {}, w = S.where;
+  const cfg = S.settings || {}, w = s.where_chosen ? S.where : '';
   el.innerHTML = `<div class="decision"><h3>Where is the wizard running?</h3>
     <label><input type="radio" name="where" value="cabinet" ${w === 'cabinet' ? 'checked' : ''}> <strong>On the cabinet</strong> (normal; every step works)</label><br>
     <label><input type="radio" name="where" value="remote" ${w === 'remote' ? 'checked' : ''}> <strong>On this PC</strong>, with the cabinet on a mapped drive or share (scan, report and stage tables; the steps that change the cabinet are switched off)</label><br>
     <label><input type="radio" name="where" value="backup" ${w === 'backup' ? 'checked' : ''}> <strong>On a backup copy</strong> of the cabinet (same limits as remote)</label>
-    <div id="remote-map" style="display:${w === 'cabinet' ? 'none' : 'block'}">
+    ${w ? '' : '<div class="small warn">Choose one to finish this step. Until you do, the wizard assumes it runs on the cabinet.</div>'}
+    <div id="remote-map" style="display:${w === 'remote' || w === 'backup' ? 'block' : 'none'}">
       <p class="small muted">Enter the drive in the <em>Scan root</em> field below (for example <code>Z:\\</code>). The two fields here tell the wizard how the cabinet names the same folders, so the Popper values it shows use the cabinet's own paths.</p>
       <div class="row"><span style="min-width:200px">Drive as seen from this PC</span><input type="text" id="rm-local" placeholder="Z:\\" value="${esc(cfg.remote_local || '')}"></div>
       <div class="row"><span style="min-width:200px">Same folder on the cabinet</span><input type="text" id="rm-cab" placeholder="C:\\" value="${esc(cfg.remote_cabinet || '')}"></div>
       <p class="small warn">Hardlinks do not work across a share: use Copy. Do not change Popper's database over the network while Popper runs.</p>
     </div></div>
+    <div class="row"><label><input type="checkbox" id="cab-nopop" ${s.items[2] && s.items[2].done && !S.paths.source_popper_db ? 'checked' : ''}> I don't use PinUP Popper</label></div>
     <p class="muted small">Press <strong>Auto-Discover</strong> in the box below, check each folder, then continue to the next step.</p>
     <iframe class="legacy" id="legacy-frame" title="Cabinet folders" src="/legacy?embed=1&section=paths"></iframe>`;
   const setting = (key, value) => guard(async () => { await api('/api/guide/setting', {key, value}); await render(); });
   el.querySelectorAll('input[name=where]').forEach(r => r.addEventListener('change', () => setting('where', r.value)));
+  el.querySelector('#cab-nopop').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_skip', value:e.target.checked}); await render(); }));
   for (const [id, key] of [['rm-local', 'remote_local'], ['rm-cab', 'remote_cabinet']]) {
     const inp = el.querySelector('#' + id);
     inp.addEventListener('change', () => guard(async () => { await api('/api/guide/setting', {key, value:inp.value}); }));
