@@ -41,6 +41,7 @@ if _SCRIPT_DIR not in sys.path:
     sys.path.insert(0, _SCRIPT_DIR)
 
 import migrate_vpx109 as core
+import vpx109_autostop
 import vpx109_guide_page
 import vpx109_layout
 import vpx109_wizard
@@ -3341,6 +3342,8 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                 query = parse_qs(parsed.query)
                 if (query.get("embed", [""])[0] or "") == "1":
                     legacy = vpx109_guide_page.embed_page(legacy, (query.get("section", [""])[0] or ""))
+                else:  # opened on its own: it keeps the wizard running like the wizard page does
+                    legacy = vpx109_autostop.with_heartbeat(legacy)
                 self._send_html(legacy)
                 return
 
@@ -3587,6 +3590,7 @@ def serve_web_ui(
     lan: bool = False,
     pin: str | None = None,
     open_browser: bool = True,
+    auto_stop: bool = True,
 ) -> int:
     """Start the local (or LAN remote) Web UI HTTP server and block until stopped."""
 
@@ -3617,6 +3621,9 @@ def serve_web_ui(
         httpd = ThreadingHTTPServer((bind_host, bind_port), handler_cls)
 
     server_holder.append(httpd)
+    if auto_stop:  # stop when the last browser page is closed (the console window then closes too)
+        state._autostop = vpx109_autostop.AutoStop(stop_server, lambda: vpx109_autostop.state_busy(state))
+        state._autostop.run()
     actual_port = httpd.server_address[1]
     local_url = f"http://127.0.0.1:{actual_port}/"
 
@@ -3635,6 +3642,8 @@ def serve_web_ui(
     else:
         print(f"VPX 10.9 Migrator Web UI running at {local_url}")
     print("Press Ctrl+C (or click 'Stop Server' in the browser) to exit.")
+    if auto_stop:
+        print("It also stops by itself when you close the browser page (start with --keep-running to keep it running).")
     if open_browser:
         threading.Timer(0.25, lambda: webbrowser.open(local_url)).start()
     try:
@@ -4001,6 +4010,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default=None, help="Bind address (default: 127.0.0.1, or 0.0.0.0 with --lan)")
     parser.add_argument("--pin", default=None, help="Custom session PIN for --lan mode (default: random 6-digit PIN)")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open the web browser")
+    parser.add_argument("--keep-running", action="store_true", help="Keep the web server running after the browser page is closed")
     parser.add_argument("--self-test", action="store_true", help="Run Web UI API self-test and exit")
     args = parser.parse_args(argv)
     if args.self_test:
@@ -4014,6 +4024,7 @@ def main(argv: list[str] | None = None) -> int:
         lan=bool(args.lan),
         pin=args.pin,
         open_browser=not bool(args.no_browser),
+        auto_stop=not bool(getattr(args, "keep_running", False)),
     )
 
 

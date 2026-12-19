@@ -16,7 +16,7 @@ Move a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet to **VPX 10
 1. Download a Windows portable ZIP from the [Releases page](https://github.com/Ltek/vpx-migration-wizard/releases) (bundles the official signed Python.org embeddable runtime):
    - **`vpxwiz-*-portable.zip`** (slim; auto-uses `PinUPSystem\Recordings\ffmpeg.exe` if present).
    - **`vpxwiz-*-portable-ffmpeg.zip`** (bundles LGPL `tools\ffmpeg.exe` for `.mp4` → `.png` Nixie frame extraction on PCs without Popper's `ffmpeg.exe`).
-2. Extract anywhere and double-click **`run_migrator_ui.bat`**.
+2. Extract anywhere and double-click **`run_migrator_ui.bat`**. The wizard opens in your browser; it stops by itself (and its window closes) when you close the browser page, unless a scan, migration, install or audit is still running. Start it with `--keep-running` to keep it running.
 3. The first page is the wizard: the nine steps run across the top. Click a step to see what to do, what to gather and what to decide. (Auto-Discover is step 1; **Scan Cabinet → Migrate Selected Tables** is step 7.)
 
 ### macOS / Linux / Existing Python 3.9+

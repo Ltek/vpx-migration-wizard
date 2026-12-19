@@ -92,6 +92,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Iterable, Iterator, Sequence
 
 import vpx109_audit
+import vpx109_autostop
 import vpx109_choose
 import vpx109_displays
 import vpx109_finish
@@ -107,7 +108,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.7-ltek.12"
+__version__ = "1.0.7-ltek.13"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -8973,6 +8974,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--pin", default=None, help="Custom session PIN for --lan mode (default: random 6-digit PIN)")
     parser.add_argument("--port", type=int, default=0, help="Port for --web (default: auto-pick, or 8090 with --lan)")
     parser.add_argument("--no-browser", action="store_true", help="Do not auto-open the browser when running --web")
+    parser.add_argument("--keep-running", action="store_true", help="With --web / --lan: keep the server running after the browser page is closed")
     parser.add_argument("--force", action="store_true", help="Overwrite an existing config file when running --init")
     parser.add_argument("--source-vpx", default=None, help=f"Legacy Visual Pinball root (default: Popper EmuLaunchDir, else {DEFAULT_SOURCE_VPX})")
     parser.add_argument("--source-tables", default=None, help=f".vpx folder (default: Popper DirGames, else {DEFAULT_SOURCE_TABLES}; follows --source-vpx)")
@@ -11143,6 +11145,7 @@ def run_self_test() -> int:
     vpx109_choose.self_test(sys.modules[__name__])
     vpx109_displays.self_test(sys.modules[__name__])
     vpx109_selfupdate.self_test(sys.modules[__name__])
+    vpx109_autostop.self_test(sys.modules[__name__])
     vpx109_popper.self_test()
     vpx109_finish.self_test()
     vpx109_wizard.self_test(sys.modules[__name__])
@@ -11172,6 +11175,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             lan=bool(args.lan),
             pin=args.pin,
             open_browser=not bool(args.no_browser),
+            auto_stop=not bool(getattr(args, "keep_running", False)),
         )
     if args.init is not None:
         return run_init(args, explicit_dests=_explicit_cli_dests(parser, raw_argv))

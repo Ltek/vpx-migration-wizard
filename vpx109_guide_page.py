@@ -851,4 +851,6 @@ def embed_page(page: str, section: str = "") -> str:
 
 
 def render_guide_html(csrf_token: str) -> str:
-    return PAGE.replace("__CSRF__", json.dumps(csrf_token)[1:-1])
+    import vpx109_autostop
+
+    return vpx109_autostop.with_heartbeat(PAGE.replace("__CSRF__", json.dumps(csrf_token)[1:-1]))

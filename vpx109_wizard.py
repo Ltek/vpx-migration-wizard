@@ -843,6 +843,12 @@ def handle_get(state: Any, path: str, query: dict[str, list[str]]) -> tuple[int,
         return 200, {"tables": table_rows(state, data), "problems": [{"id": i, "label": lab, "hint": h} for i, lab, h in PROBLEMS]}, "json"
     if path == "/api/guide/export.csv":
         return 200, export_csv(state), "csv"
+    if path in {"/api/guide/heartbeat", "/api/guide/bye"}:
+        watcher = getattr(state, "_autostop", None)
+        tab = (query.get("tab") or [""])[0]
+        if watcher is not None:
+            (watcher.beat if path.endswith("heartbeat") else watcher.bye)(tab)
+        return 200, {"ok": True}, "json"
     if path == "/api/guide/job":
         return 200, job_of(state).snapshot(), "json"
     if path == "/api/guide/removal-result":

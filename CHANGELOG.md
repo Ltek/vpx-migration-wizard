@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.7-ltek.13
+
+- The wizard stops by itself when you close its browser page, so the command window of `run_migrator_ui.bat` closes too. Every open page (the wizard and the original page) tells the server it is open; the server stops about 15 seconds after the last page is closed (a reload is fine), or after 3 minutes without any page (browser crashed, PC asleep). It never stops while a scan, migration, install, download or audit is running. `--keep-running` turns this off.
+
 ## v1.0.7-ltek.12
 
 - New **Check for wizard update** button at the top: compares this wizard with the newest one on GitHub (GitHub releases of Ltek/vpx-migration-wizard, and the ZIPs posted on its `release-files` branch). If a newer one is there, **Download it** saves the matching ZIP (portable or scripts, whichever you run) to your Downloads folder, checked against GitHub's SHA-256 when GitHub lists one, else by size. The running wizard is not replaced: stop it, unzip the new one over its folder (that keeps `migrate_vpx109.ini`) and start it again. Progress and tables are not in the wizard's folder, so they are kept.
