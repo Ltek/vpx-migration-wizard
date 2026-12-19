@@ -29,6 +29,7 @@ from typing import Any, Callable
 import vpx109_choose as choose
 import vpx109_displays as disp
 import vpx109_finish as fin
+import vpx109_iniclean as iniclean
 import vpx109_install as inst
 import vpx109_layout as lay
 import vpx109_popper as pop
@@ -157,6 +158,7 @@ CABINET_ONLY_ACTIONS = {
     "/api/guide/popper-restore": "Restoring Popper's database",
     "/api/guide/audit-run": "Auditing tables (it starts VPX 10.9)",
     "/api/fix-vpx109-ini": "Changing VPinballX.ini",
+    "/api/guide/ini-clean-apply": "Cleaning up VPinballX.ini",
     "/api/save-ini-to-pref": "Saving the settings file",
 }
 
@@ -583,6 +585,7 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
         return [
             {"text": "Your screens confirmed", "hint": "Check the screens the wizard found and pick your setup below. The Health Check then only recommends what fits it.", "done": bool((cfg.get("display") or {}).get("screens"))},
             {"text": "Settings file exists", "hint": "The install creates it. Start VPX 10.9 once and finish (or dismiss) its own setup wizard.", "done": bool(ini and ini.is_file())},
+            {"text": "Settings file has no repeated or unused settings", "hint": "Clean it up below: a dated backup is made first, and nothing changes in how VPX behaves.", "done": bool(ini and ini.is_file()) and not _ini_findings(ini)},
             {"text": "Health Check has nothing left to fix", "hint": "Run the Health Check and apply the fixes it ticks for you.", "done": done},
         ]
     if sid == "popper":
@@ -609,6 +612,21 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
             {"text": "Check says yes", "hint": "Fix what it lists, then run it again.", "done": verdict.startswith("yes")},
         ]
     return []
+
+
+def settings_ini(state: Any) -> Path | None:
+    layout = lay.layout_from_paths(state.paths)
+    sdir = layout.settings_dir
+    return sdir / lay.INI_NAME if (sdir is not None and layout.configured) else None
+
+
+def _ini_findings(ini: Path | None) -> list[dict[str, Any]]:
+    if ini is None or not ini.is_file():
+        return []
+    try:
+        return iniclean.scan(ini.read_text(encoding="utf-8", errors="replace"))
+    except OSError:
+        return []
 
 
 def _layout_step(core: Any, state: Any, data: dict[str, Any]) -> dict[str, Any]:
@@ -910,6 +928,19 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         save_status(core, state, data)
         persist_layout_config(core, state)
         return {"check": res, "state": state_payload(core, state)}
+    if path == "/api/guide/ini-clean-scan":
+        ini = settings_ini(state)
+        return {"ini": str(ini) if ini else "", "exists": bool(ini and ini.is_file()), "findings": _ini_findings(ini)}
+    if path == "/api/guide/ini-clean-apply":
+        ini = settings_ini(state)
+        if ini is None or not ini.is_file():
+            raise ValueError("No VPinballX.ini to clean (install VPX 10.9 first).")
+        if inst.running_blockers():
+            raise ValueError("Close VPX first: it rewrites VPinballX.ini when it exits.")
+        ids = body.get("ids")
+        res = iniclean.clean_file(core, ini, [str(i) for i in ids] if isinstance(ids, list) else None)
+        res["findings"] = _ini_findings(ini)
+        return res
     if path == "/api/guide/display-detect":
         data = load_status(state)
         det = disp.detect(core, state)
@@ -1479,6 +1510,22 @@ def self_test(core: Any) -> None:
             assert (base / "later" / STATUS_NAME).is_file()
             (base / "later" / STATUS_NAME).unlink()
             (base / "migration-status.json").unlink()
+
+            # settings file clean-up: found, refused remotely, applied with a backup, item ticks
+            app_ini = base / "AppData" / "VPinballX" / "10.9" / lay.INI_NAME
+            app_ini.parent.mkdir(parents=True, exist_ok=True)
+            app_ini.write_bytes(b"[Controller]\r\nDOFDroptargets = 2\r\nDOFDropTargets = 2\r\n[Player]\r\nPBWRotationValue = 0\r\n")
+            sc = handle_post(st2, "/api/guide/ini-clean-scan", {})
+            assert sc["exists"] and len(sc["findings"]) == 2, sc
+            def clean_item() -> dict[str, Any]:
+                its = {x["id"]: x for x in state_payload(core, st2)["steps"]}["settings"]["items"]
+                return next(i for i in its if i["text"].startswith("Settings file has no repeated"))
+
+            assert not clean_item()["done"]
+            cl = handle_post(st2, "/api/guide/ini-clean-apply", {"ids": None})
+            assert cl["removed"] == 2 and cl["findings"] == [] and Path(cl["backup"]).is_file()
+            assert app_ini.read_bytes() == b"[Controller]\r\nDOFDropTargets = 2\r\n[Player]\r\n"
+            assert clean_item()["done"]
 
             # screens: detect, refuse a bad setup, save a good one, and the Health Check step's item ticks
             dd = handle_post(st2, "/api/guide/display-detect", {})

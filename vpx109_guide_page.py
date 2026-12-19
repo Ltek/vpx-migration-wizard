@@ -167,7 +167,7 @@ let frameTimer = null;
 let removalResult = null;
 let installPlan = null;
 let popperPlan = null;
-const CABINET_WRITES = new Set(['in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
+const CABINET_WRITES = new Set(['clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
 const WHERE = {cabinet:'On the cabinet', remote:'Remote (mapped drive)', backup:'Backup copy'};
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -484,7 +484,7 @@ BODY.settings = async (s, el, x) => {
       ${saved.screens ? `<div class="small ok">\u2713 Saved: ${esc((DISPLAY.advice || {}).summary || '')}</div>` : '<div class="small warn">Pick your setup to finish this item.</div>'}
     </div>
     <div class="row"><button id="st-check" class="primary">Run the VPX Health Check</button></div>`;
-  x.below.innerHTML = '<div id="st-problems"></div><div id="st-out"></div>';
+  x.below.innerHTML = '<div id="st-problems"></div><div id="st-clean"></div><div id="st-out"></div>';
   x.adv.innerHTML = `<p>VPX 10.9 has three extra outputs next to the playfield: Backglass, ScoreView (the DMD) and Topper. Each is Disabled, Floating (its own window) or Embedded in the playfield. Now in your VPinballX.ini: ${['Backglass', 'ScoreView', 'Topper'].map(k => `${k} <strong>${esc((out[k] || {}).mode_name || 'not set')}</strong>`).join(', ')}.</p>
     <p>Several plugins can draw on each output (Nixie for DMDs, B2S, PinUp Player, VPX's frontend). VPX tries them from the highest priority down and shows the first one that has something to draw. A real DMD is driven by the DMDUtil plugin and is not a Windows screen.</p>`;
   const save = () => guard(async () => {
@@ -496,11 +496,31 @@ BODY.settings = async (s, el, x) => {
   el.querySelector('#scr-real').addEventListener('change', () => { if (el.querySelector('input[name=scr]:checked')) save(); });
   const probs = (DISPLAY.advice || {}).problems || [];
   if (probs.length) x.below.querySelector('#st-problems').innerHTML = `<div class="decision"><h3>Display settings that do not match your screens</h3><table class="issues"><thead><tr><th>Found</th><th>What to do</th></tr></thead><tbody>${probs.map(p => `<tr><td>${esc(p.what)}</td><td>${esc(p.fix)}</td></tr>`).join('')}</tbody></table></div>`;
+  drawClean(x.below.querySelector('#st-clean'), await api('/api/guide/ini-clean-scan', {}));
   el.querySelector('#st-check').addEventListener('click', () => guard(async () => {
     const res = await api('/api/check-vpx109-ini', {ini_path:'', paths:{vpx109_root:S.paths.vpx109_root, vpx109_pref_path:S.paths.vpx109_pref_path}});
     renderHealth(x.below.querySelector('#st-out'), res.vpx109_ini_check);
   }));
 };
+function drawClean(el, r) {
+  const f = (r && r.findings) || [];
+  if (!f.length) { el.innerHTML = ''; return; }
+  el.innerHTML = `<div class="decision"><h3>Settings file clean-up (${f.length})</h3>
+    <p class="small muted" style="margin-top:0">Settings carried over from 10.8 that are written more than once, or that VPX 10.9 no longer reads. VPX reads setting names without regard to capitals and uses the last line of a repeated setting, so removing the extra lines changes nothing in how it behaves.</p>
+    <table class="fixes"><thead><tr><th>Fix</th><th>Setting</th><th>Found</th><th>After the clean-up</th><th>Why</th></tr></thead><tbody>
+    ${f.map(x => `<tr><td class="ck"><input type="checkbox" class="cleanchk" data-id="${esc(x.id)}" checked aria-label="${esc(x.key)}"></td>
+      <td><strong>${esc(x.key)}</strong><div class="small muted">[${esc(x.section)}]</div></td>
+      <td>${x.lines.map(([n, t]) => `<div class="kv">line ${n}: ${esc(t.trim())}</div>`).join('')}</td>
+      <td>${x.keep ? `<div class="kv">${esc(x.keep)}</div>` : '<span class="muted">(removed)</span>'}</td>
+      <td class="small">${esc(x.why)}</td></tr>`).join('')}</tbody></table>
+    <div class="row"><button id="clean-go" class="primary">Clean up ticked settings</button><span class="muted small">A dated backup of <code>${esc(r.ini)}</code> is made first. Close VPX first.</span></div></div>`;
+  el.querySelector('#clean-go').addEventListener('click', () => guard(async () => {
+    const ids = Array.from(el.querySelectorAll('.cleanchk:checked')).map(c => c.dataset.id);
+    if (!ids.length) { banner('Tick at least one setting.', 'err'); return; }
+    const res = await api('/api/guide/ini-clean-apply', {ids});
+    banner(res.message, 'ok'); await render();
+  }));
+}
 function renderHealth(el, chk) {
   if (!chk) { el.innerHTML = '<p class="muted">No result.</p>'; return; }
   const warns = (chk.warnings || []).map(w => `<div class="warn">Warning: ${esc(w)}</div>`).join('');

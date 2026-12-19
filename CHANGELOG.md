@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.7-ltek.15
+
+- VPX Health Check step: **Settings file clean-up**. Lists settings in VPinballX.ini that are written more than once (same name with different capitals, often carried over from 10.8 or the Windows registry), sections written twice the same way, and settings VPX 10.9 no longer reads (PBWRotationValue, BAMHeadTracking). VPX reads names without regard to capitals and uses the last line, so the clean-up keeps exactly that line: nothing changes in how VPX behaves. Each item shows the lines found and what stays; tick the ones to clean, a dated backup is made first, VPX must be closed. A new To do item in the step tracks it.
+
 ## v1.0.7-ltek.14
 
 - Scan options: every option now also says when it is recommended. "Include Popper media" says what it really does per transfer mode: with Copy a second copy (disk space), with Hardlink the same file under a second name (no extra space), and with Move the files leave POPMedia so Popper loses them.

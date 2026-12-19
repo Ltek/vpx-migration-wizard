@@ -96,6 +96,7 @@ import vpx109_autostop
 import vpx109_choose
 import vpx109_displays
 import vpx109_finish
+import vpx109_iniclean
 import vpx109_install
 import vpx109_layout
 import vpx109_popper
@@ -108,7 +109,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.7-ltek.14"
+__version__ = "1.0.7-ltek.15"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -11146,6 +11147,7 @@ def run_self_test() -> int:
     vpx109_displays.self_test(sys.modules[__name__])
     vpx109_selfupdate.self_test(sys.modules[__name__])
     vpx109_autostop.self_test(sys.modules[__name__])
+    vpx109_iniclean.self_test(sys.modules[__name__])
     vpx109_popper.self_test()
     vpx109_finish.self_test()
     vpx109_wizard.self_test(sys.modules[__name__])
