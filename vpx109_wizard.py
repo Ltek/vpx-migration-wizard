@@ -733,6 +733,22 @@ def persist_layout_config(core: Any, state: Any) -> None:
         pass  # the status file already has the choice
 
 
+def _existing_file(p: str) -> str:
+    """The remembered zip, only while it still exists (an old path in the field would just fail)."""
+
+    try:
+        return p if p and Path(p).is_file() else ""
+    except OSError:
+        return ""
+
+
+def _installed_version(state: Any) -> str:
+    layout = lay.layout_from_paths(state.paths)
+    if not layout.root or not (Path(layout.root) / lay.EXE_NAME).is_file():
+        return ""
+    return str(inst.read_marker(Path(layout.root)).get("version") or "installed")
+
+
 def state_payload(core: Any, state: Any) -> dict[str, Any]:
     data = load_status(state)
     choose.restore(state, data)
@@ -742,7 +758,8 @@ def state_payload(core: Any, state: Any) -> dict[str, Any]:
         "problems": [{"id": i, "label": lab, "hint": h} for i, lab, h in PROBLEMS],
         "paths": {k: state.paths.get(k, "") for k in ("vpx109_root", "vpx109_pref_path", "dest_tables", "source_tables", "source_popper_db")},
         "status_file": str(status_path(state)),
-        "zip_path": data.get("steps", {}).get("install_zip", {}).get("path", ""),
+        "zip_path": _existing_file(data.get("steps", {}).get("install_zip", {}).get("path", "")),
+        "installed_version": _installed_version(state),
         "settings": data.get("settings", {}),
         "where": where_runs(data),
         "layout": data.get("layout") or {},
@@ -934,6 +951,10 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
             with state.lock:  # no layout chosen: the old behaviour, a unified install in this folder
                 state.paths["vpx109_root"] = root
                 state.paths["vpx109_pref_path"] = ""
+        installed = _installed_version(state)
+        if not zip_path and installed and path.endswith("install-plan"):
+            # Already installed and no zip given: nothing to plan, which is not an error
+            return {"ok": False, "installed_only": True, "installed_version": installed, "rows": [], "errors": [], "warnings": [], "notes": []}
         inputs = inst.inputs_from_paths(core, root, zip_path, state.paths)
         plan = inst.plan_install(core, inputs)
         if body.get("verify") and plan.sha256 and plan.version:
@@ -1404,6 +1425,12 @@ def self_test(core: Any) -> None:
             assert s2["layout"]["state"] == "done" and s2["layout"]["summary"].startswith("Default: program")
             assert "APPDATA" in Path(st2.config_path).read_text(encoding="utf-8")
             assert s2["settings"]["state"] == "todo" and "start VPX 10.9 once" in s2["settings"]["summary"]
+            (prog).mkdir(parents=True, exist_ok=True)
+            (prog / lay.EXE_NAME).write_bytes(b"x")
+            only = handle_post(st2, "/api/guide/install-plan", {"zip_path": ""})
+            assert only["installed_only"] and only["installed_version"] == "installed" and not only["errors"], only
+            assert state_payload(core, st2)["installed_version"] == "installed"
+            (prog / lay.EXE_NAME).unlink()
             pl = handle_post(st2, "/api/guide/install-plan", {"zip_path": "nope.zip"})
             assert pl["layout"] == "default" and not pl["ok"]
             vals_def = handle_post(st2, "/api/guide/popper-manual", {})["values"]

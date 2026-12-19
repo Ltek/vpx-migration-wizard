@@ -408,7 +408,8 @@ BODY.install = async (s, el, x) => {
     const have = !!(installPlan && installPlan.ok);
     conf.disabled = !have; if (!have) conf.checked = false;
     lab.classList.toggle('muted', !have);
-    rv.className = conf.checked ? 'btn-done' : 'btn-pending';
+    const idle = !!S.installed_version && !el.querySelector('#in-zip').value.trim();  // installed, nothing new to plan
+    rv.className = idle ? '' : conf.checked ? 'btn-done' : 'btn-pending';
     go.disabled = !(conf.checked && have);
   };
   conf.addEventListener('change', paint);
@@ -429,8 +430,10 @@ BODY.install = async (s, el, x) => {
   api('/api/guide/release-info', {}).then(r => {
     const box = el.querySelector('#rel-box'); if (!box) return;
     if (r.error) { box.innerHTML = `<span class="warn">${esc(r.error)}</span> <a href="https://github.com/vpinball/vpinball/releases" target="_blank" rel="noopener">Open the releases page</a>`; return; }
-    box.innerHTML = `<div class="row tight"><span>Newest on GitHub: <strong>${esc(r.name || r.tag)}</strong> ${r.prerelease ? '<span class="badge b-attention">beta</span>' : ''} <span class="muted small">${esc(r.published)} &middot; ${fmt(r.size)}</span></span>
-        <span class="spacer"></span><button id="rel-dl" class="primary">Download it for me</button> <a href="${esc(r.page)}" target="_blank" rel="noopener" class="small">Release page</a></div>`;
+    const have = S.installed_version, same = have && have === r.version;
+    box.innerHTML = `<div class="row tight"><span>Newest on GitHub: <strong>${esc(r.name || r.tag)}</strong> ${r.prerelease ? '<span class="badge b-attention">beta</span>' : ''} <span class="muted small">${esc(r.published)} &middot; ${fmt(r.size)}</span>
+        ${have ? (same ? '<span class="ok small">\u2713 You have this version.</span>' : `<span class="warn small">You have ${esc(have)}: this is an update.</span>`) : ''}</span>
+        <span class="spacer"></span><button id="rel-dl" class="${same ? '' : 'primary'}">${same ? 'Download again' : 'Download it for me'}</button> <a href="${esc(r.page)}" target="_blank" rel="noopener" class="small">Release page</a></div>`;
     box.querySelector('#rel-dl').addEventListener('click', () => guard(async () => { await api('/api/guide/download', {}); watchJob(async () => { installPlan = null; await render(); }); }));
   }).catch(() => {});
 };
@@ -438,6 +441,10 @@ BODY.install = async (s, el, x) => {
 let planFilter = 'all', planText = '';
 function renderInstallPlan(el) {
   const pl = installPlan;
+  if (pl.installed_only) {
+    el.innerHTML = `<div class="decision"><p style="margin:0">VPX 10.9 <strong>${esc(pl.installed_version)}</strong> is already installed, so there is nothing to plan. To update it, download a newer release zip (or enter one you downloaded), then click Review Plan.</p></div>`;
+    return;
+  }
   const acts = ['all', ...Array.from(new Set(pl.rows.map(r => r.action)))];
   const rows = pl.rows.filter(r => (planFilter === 'all' || r.action === planFilter) && (!planText || (r.path + ' ' + r.note).toLowerCase().includes(planText)));
   el.innerHTML = `<div>${pl.version ? `Release <strong>${esc(pl.version)}</strong> (${pl.update ? 'update' : 'new install'}).` : ''}
@@ -446,13 +453,13 @@ function renderInstallPlan(el) {
     ${pl.errors.map(e => `<div class="err">Error: ${esc(e)}</div>`).join('')}
     ${(pl.notes || []).map(n => `<div class="muted small">\u2139 ${esc(n)}</div>`).join('')}
     ${pl.warnings.map(w => `<div class="warn">Warning: ${esc(w)}</div>`).join('')}
-    <div class="pills">${acts.map(a => `<button class="pill ${planFilter === a ? 'active' : ''}" data-a="${esc(a)}">${esc(a)}${a === 'all' ? ' (' + pl.rows.length + ')' : ' (' + pl.rows.filter(r => r.action === a).length + ')'}</button>`).join('')}
+    ${pl.rows.length ? `<div class="pills">${acts.map(a => `<button class="pill ${planFilter === a ? 'active' : ''}" data-a="${esc(a)}">${esc(a)}${a === 'all' ? ' (' + pl.rows.length + ')' : ' (' + pl.rows.filter(r => r.action === a).length + ')'}</button>`).join('')}
       <input type="text" id="plan-search" placeholder="Search" value="${esc(planText)}" style="flex:0 1 200px;min-width:120px"></div>
     <details ${pl.rows.length < 25 || planFilter !== 'all' ? 'open' : ''}><summary>${rows.length} plan row(s)</summary>
-    <table><tbody>${rows.map(r => `<tr><td><span class="tag">${esc(r.action)}</span></td><td><code>${esc(r.path)}</code><div class="muted small">${esc(r.note)}</div></td></tr>`).join('')}</tbody></table></details>`;
+    <table><tbody>${rows.map(r => `<tr><td><span class="tag">${esc(r.action)}</span></td><td><code>${esc(r.path)}</code><div class="muted small">${esc(r.note)}</div></td></tr>`).join('')}</tbody></table></details>` : ''}`;
   el.querySelectorAll('.pill').forEach(b => b.addEventListener('click', () => { planFilter = b.dataset.a; renderInstallPlan(el); }));
   const sb = el.querySelector('#plan-search');
-  sb.addEventListener('input', () => { planText = sb.value.toLowerCase(); renderInstallPlan(el); const n = el.querySelector('#plan-search'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); });
+  if (sb) sb.addEventListener('input', () => { planText = sb.value.toLowerCase(); renderInstallPlan(el); const n = el.querySelector('#plan-search'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); });
 }
 
 let DISPLAY = null;  // /api/guide/display-detect

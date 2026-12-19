@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.0.7-ltek.11
+
+- Fix: Review Plan with VPX 10.9 already installed and no zip entered showed "Error: Choose the VPX 10.9 release zip". It now says which version is installed and that there is nothing to plan until you pick a newer zip; the button is not yellow then.
+- Install step: the newest GitHub release is compared with the installed version ("You have this version" or "this is an update").
+- The zip field is pre-filled with the last zip only while that file still exists. An empty plan no longer shows filter buttons and "0 plan rows".
+
 ## v1.0.7-ltek.10
 
 - Advanced details cleaned up on every step: the repeated "About this step" list is gone (the To do list already says it), each step keeps only what is not shown elsewhere, in shorter text, and a step with nothing extra (Find the cabinet, when the wizard runs on the cabinet) has no Advanced section.
