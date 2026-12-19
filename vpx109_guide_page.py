@@ -29,6 +29,7 @@ PAGE = r"""<!doctype html>
   #wiz-top { position:sticky; top:0; z-index:6; background:var(--bg); margin:-20px -20px 12px; padding:10px 20px 6px; border-bottom:1px solid var(--border); }
   .toprow { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px; }
   .toprow h1 { font-size:19px; margin:0; }
+  .toprow h1 .ver { font-size:13px; font-weight:400; color:var(--muted); margin-left:6px; }
   .row.tight { margin:0; }
   .small-btn { padding:4px 10px; font-size:13px; }
   #bar { display:flex; gap:6px; overflow-x:auto; padding:2px 2px 6px; }
@@ -148,7 +149,7 @@ PAGE = r"""<!doctype html>
 <body>
 <header id="wiz-top">
   <div class="toprow">
-    <h1>VPX Migration Wizard</h1>
+    <h1>VPX Migration Wizard <span class="ver">__VERSION__</span></h1>
     <div class="row tight"><button id="btn-self-update" class="small-btn" title="Compare this wizard with the newest one on GitHub">Check for wizard update</button><button id="btn-recheck-all" class="small-btn">Re-check everything</button><button id="btn-quit" class="small-btn" title="Stop the wizard's web server">Stop server</button></div>
   </div>
   <nav id="bar" aria-label="Wizard steps"></nav>
@@ -214,7 +215,7 @@ function drawBar() {
 function drawSummary() {
   const p = S.paths, cfg = S.settings || {}, st = id => (S.steps.find(x => x.id === id) || {});
   const item = (k, v) => `<span><b>${k}:</b> ${v ? esc(v) : '<span class="muted">not set</span>'}</span>`;
-  const lay = S.layout && S.layout.kind ? (S.layout.kind === 'unified' ? 'Unified' : 'Default') : '';
+  const lay = S.layout && S.layout.kind ? (S.layout.kind === 'unified' ? 'Unified' : 'Default') : (S.paths.vpx109_root ? (S.layout_kind === 'default' ? 'Default' : 'Unified') : '');
   document.getElementById('summary-strip').innerHTML = '<span class="muted"><b>Your choices so far</b></span>' +
     item('Runs', st('cabinet').where_chosen ? WHERE[S.where] : '') + item('10.8 tables', p.source_tables) + item('Layout', lay) +
     item('Install folder', p.vpx109_root) + item('10.9 tables', p.dest_tables) +
@@ -317,6 +318,7 @@ BODY.cabinet = async (s, el, x) => {
         <div class="lrow"><span class="lab">Same folder on the cabinet</span><input type="text" id="rm-cab" placeholder="C:\\" value="${esc(cfg.remote_cabinet || '')}"></div>
       </div></div>
     <div class="row"><label><input type="checkbox" id="cab-nopop" ${s.items[2] && s.items[2].done && !S.paths.source_popper_db ? 'checked' : ''}> I don't use PinUP Popper</label></div>`;
+  if (s.discover_note) el.insertAdjacentHTML('afterbegin', `<div class="notice">${esc(s.discover_note)}</div>`);
   x.below.innerHTML = `<iframe class="legacy" id="legacy-frame" title="Cabinet folders" src="/legacy?embed=1&section=paths"></iframe>`;
   x.adv.innerHTML = w === 'remote' || w === 'backup' ? `<p>Enter the cabinet's drive as the backup drive or folder in the folders box. Fill in the two drive fields so the Popper values use the cabinet's own paths (for example <code>Z:\\</code> here is <code>C:\\</code> on the cabinet). Hardlinks do not work across a share: use Copy. Do not change Popper's database over the network while Popper runs.</p>` : '';
   const setting = (key, value) => guard(async () => { await api('/api/guide/setting', {key, value}); await render(); });
@@ -923,4 +925,7 @@ def embed_page(page: str, section: str = "") -> str:
 def render_guide_html(csrf_token: str) -> str:
     import vpx109_autostop
 
-    return vpx109_autostop.with_heartbeat(PAGE.replace("__CSRF__", json.dumps(csrf_token)[1:-1]))
+    import vpx109_version
+
+    page = PAGE.replace("__CSRF__", json.dumps(csrf_token)[1:-1]).replace("__VERSION__", "v" + vpx109_version.VERSION)
+    return vpx109_autostop.with_heartbeat(page)

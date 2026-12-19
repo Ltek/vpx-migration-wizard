@@ -234,7 +234,14 @@ def legacy_status_paths(state: Any) -> list[Path]:
     """Older places (read only, to carry progress over): the install folder used before ltek.16."""
 
     root = (state.paths.get("vpx109_root") or "").strip()
-    return [Path(root) / STATUS_NAME] if root else []
+    if not root:
+        return []
+    out = [Path(root) / STATUS_NAME]
+    if not (Path(root) / lay.EXE_NAME).is_file():
+        moved = find_moved_install(root)
+        if moved:
+            out.append(Path(moved) / STATUS_NAME)  # the user moved the install with its progress file
+    return out
 
 
 def status_path(state: Any) -> Path:
@@ -271,6 +278,25 @@ def load_status_info(state: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     best = max(found, key=lambda x: x[0])
     data = best[2]
     info["used"] = str(best[1])
+    # Carry over an old copy (install folder, before ltek.16) once: what the newest copy does not have
+    # yet is taken from it (the newest copy wins where both have something).
+    legacy = {str(p).casefold() for p in legacy_status_paths(state)}
+    imported = set(data.get("imported") or [])
+    for _st, path, old in found:
+        key = str(path).casefold()
+        if old is data or key not in legacy or key in imported:
+            continue
+        for part in ("steps", "tables", "settings", "ui", "done_once"):
+            if isinstance(old.get(part), dict):
+                merged = dict(old[part])
+                merged.update(data.get(part) or {})
+                data[part] = merged
+        if isinstance(old.get("layout"), dict) and not data.get("layout"):
+            data["layout"] = old["layout"]
+        imported.add(key)
+        info.setdefault("imported", []).append(str(path))
+    if imported:
+        data["imported"] = sorted(imported)
     for k in ("steps", "ui", "tables"):
         data.setdefault(k, {})
     return data, info
@@ -503,8 +529,9 @@ def popper_row(db: str) -> dict[str, str] | None:
 
 
 def find_moved_install(root: str) -> str:
-    """VPX 10.9 is no longer in ``root``: look for the wizard's install (exe + its install marker) in
-    ``root``'s subfolders and next to it.  Returns the folder, or ``""``."""
+    """VPX 10.9 is no longer in ``root``: look in ``root``'s subfolders and next to it for a 10.9 install
+    made by the wizard (the exe plus its install marker, its VPinballX.cmd or a Settings\\10.9 folder).
+    Returns the folder, or ``""``."""
 
     if not root:
         return ""
@@ -518,7 +545,9 @@ def find_moved_install(root: str) -> str:
     for c in cands:
         if lay.same_path(c, base):
             continue
-        if (c / lay.EXE_NAME).is_file() and (c / inst.MARKER_NAME).is_file():
+        if (c / lay.EXE_NAME).is_file() and (
+            (c / inst.MARKER_NAME).is_file() or (c / inst.LAUNCHER_NAME).is_file() or (c / "Settings" / "10.9").is_dir()
+        ):
             return str(c)
     return ""
 
@@ -609,7 +638,7 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
         ver = f" {marker['version']}" if marker.get("version") else ""
         out.append(_step("install", "done", f"VPX 10.9{ver} is in {layout.root}."))
     elif layout.root and (moved := find_moved_install(layout.root)):
-        out.append(_step("install", "attention", f"VPX 10.9 is no longer in {layout.root}. The wizard found it in {moved}.", moved_to=moved))
+        out.append(_step("install", "changed", f"VPX 10.9 is no longer in {layout.root}. The wizard found it in {moved}.", moved_to=moved, changed_from=f"VPX 10.9 was in {layout.root}"))
     elif layout.root:
         out.append(_step("install", "todo", f"Not installed in {layout.root} yet."))
     else:
@@ -924,9 +953,48 @@ def _installed_version(state: Any) -> str:
     return str(inst.read_marker(Path(layout.root)).get("version") or "installed")
 
 
+def auto_discover(core: Any, state: Any, data: dict[str, Any]) -> str:
+    """Once per start: when the 10.8 folders are not set (or are gone), run Auto-Discover by itself and
+    save what it finds in the wizard's config.  Returns a note for step 1 ("" when nothing was done)."""
+
+    with state.lock:
+        if getattr(state, "_auto_discover", None) is not None:
+            return str(state._auto_discover)
+        state._auto_discover = ""
+    if where_runs(data) != "cabinet" or not callable(getattr(state, "discover", None)):
+        return ""
+    src_vpx = (state.paths.get("source_vpx") or "").strip()
+    src_tables = (state.paths.get("source_tables") or "").strip()
+    if src_vpx and Path(src_vpx).is_dir() and src_tables and Path(src_tables).is_dir():
+        return ""
+    before = src_vpx or "not set"
+    try:
+        sr = (getattr(state, "scan_root", "") or "").strip()
+        state.discover(scan_root=Path(sr) if sr else None)
+    except Exception as exc:  # noqa: BLE001 - discovery is best effort
+        state._auto_discover = f"Auto-Discover did not finish ({exc}). Press it below."
+        return state._auto_discover
+    now = (state.paths.get("source_vpx") or "").strip()
+    if now:
+        note = (f"The 10.8 folders were found by Auto-Discover when the wizard started ({now}). Check the folders below." if before == "not set"
+                else f"The 10.8 folder {before} is gone; Auto-Discover found {now} when the wizard started. Check the folders below.")
+        try:  # remember them for the next start
+            cfg = Path(state.config_path)
+            text = cfg.read_text(encoding="utf-8") if cfg.is_file() else ""
+            keep = {k: state.paths.get(k, "") for k, _l, _k in core.PATH_CONFIG_KEYS if state.paths.get(k)}
+            core._atomic_write_bytes(cfg, core.merge_ini_section(text, "paths", keep).encode("utf-8"))
+        except OSError:
+            pass
+    else:
+        note = "Auto-Discover ran when the wizard started but found no VPX 10.8 install. Enter the folders below."
+    state._auto_discover = note
+    return note
+
+
 def state_payload(core: Any, state: Any) -> dict[str, Any]:
     data = load_status(state)
     choose.restore(state, data)
+    discover_note = auto_discover(core, state, data)
     before = json.dumps(data.get("done_once", {}), sort_keys=True)
     steps = compute_steps(core, state, data)
     if json.dumps(data.get("done_once", {}), sort_keys=True) != before:
@@ -934,6 +1002,10 @@ def state_payload(core: Any, state: Any) -> dict[str, Any]:
             save_status(core, state, data)
         except OSError:
             pass
+    if discover_note:
+        for st_ in steps:
+            if st_["id"] == "cabinet":
+                st_["discover_note"] = discover_note
     return {
         "steps": steps,
         "ui": data.get("ui", {}),
@@ -1797,6 +1869,57 @@ def self_test(core: Any) -> None:
             pp = {x["id"]: x for x in state_payload(core, st5)["steps"]}["popper"]
             assert pp["state"] == "attention" and pp["stale"] and "old folders" in pp["summary"], pp
             assert popper_row(str(db5))["DirGames"] == str(old_root / "Tables") and popper_row("") is None
+
+            # a moved install without the marker file is still found, shows "changed" even with no history,
+            # and its old progress file is carried over (what the new copy lacks)
+            mv2 = base / "mv2"
+            (mv2 / "w").mkdir(parents=True)
+            os.environ["APPDATA"] = str(mv2 / "AppData")  # its own AppData copy
+            (mv2 / "vPinball" / "VPX109" / "Settings" / "10.9").mkdir(parents=True)
+            (mv2 / "vPinball" / "VPX109" / lay.EXE_NAME).write_bytes(b"x")
+            (mv2 / "vPinball" / "VPX109" / STATUS_NAME).write_text(json.dumps({"steps": {"backup": {"done": True}}, "settings": {"where": "remote", "audit_after": True}, "ui": {}, "tables": {"T1": {"result": "pass"}}}), encoding="utf-8")
+            st6 = _FakeState(mv2)
+            st6.config_path = str(mv2 / "w" / "migrate_vpx109.ini")
+            st6.paths.update({"vpx109_root": str(mv2 / "vPinball"), "vpx109_pref_path": "", "dest_tables": str(mv2 / "vPinball" / "Tables")})
+            (mv2 / "w" / STATUS_NAME).write_text(json.dumps({"rev": 3, "steps": {}, "settings": {"where": "cabinet"}, "ui": {}, "tables": {}}), encoding="utf-8")
+            d6, info6 = load_status_info(st6)
+            assert d6["steps"]["backup"]["done"] and d6["tables"]["T1"]["result"] == "pass", d6
+            assert d6["settings"]["where"] == "cabinet" and d6["settings"]["audit_after"] is True, "newest wins where both have it"
+            assert info6["imported"] and d6["imported"]
+            save_status(core, st6, d6)
+            assert load_status_info(st6)[1].get("imported") is None, "carried over once"
+            st6.paths["vpx109_root"] = str(mv2 / "vPinball")
+            p6 = {x["id"]: x for x in compute_steps(core, st6, load_status(st6))}
+            assert p6["install"]["state"] == "changed" and p6["install"]["moved_to"].endswith("VPX109"), p6["install"]
+
+            os.environ["APPDATA"] = str(base / "AppData")
+
+            # Auto-Discover runs by itself once per start when the 10.8 folders are not set
+            class _DS(_FakeState):
+                calls = 0
+
+                def discover(self, scan_root: Any = None) -> dict[str, Any]:
+                    _DS.calls += 1
+                    self.paths["source_vpx"] = str(base / "VP108")
+                    self.paths["source_tables"] = str(base / "VP108" / "Tables")
+                    return {}
+
+            st7 = _DS(base / "w7")
+            (base / "w7").mkdir()
+            st7.config_path = str(base / "w7" / "migrate_vpx109.ini")
+            st7.paths["source_vpx"] = ""
+            st7.paths["source_tables"] = ""
+            sp7 = state_payload(core, st7)
+            cab = {x["id"]: x for x in sp7["steps"]}["cabinet"]
+            assert _DS.calls == 1 and "found by Auto-Discover" in cab["discover_note"], cab
+            assert "source_vpx" in Path(st7.config_path).read_text(encoding="utf-8")
+            state_payload(core, st7)
+            assert _DS.calls == 1, "once per start"
+            st8 = _DS(base / "w7")
+            st8.config_path = st7.config_path
+            st8.paths["source_vpx"], st8.paths["source_tables"] = str(base / "VP108"), str(base / "VP108" / "Tables")
+            state_payload(core, st8)
+            assert _DS.calls == 1, "folders already set and present: no discovery"
 
             # wizard update check through the handler (no network: fake GitHub)
             real_get = selfup._http_json

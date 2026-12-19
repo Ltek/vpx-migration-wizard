@@ -101,6 +101,7 @@ import vpx109_install
 import vpx109_layout
 import vpx109_popper
 import vpx109_selfupdate
+import vpx109_version
 import vpx109_wizard
 
 try:
@@ -109,7 +110,8 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.7-ltek.16"
+__version__ = "1.0.7"
+__version__ = vpx109_version.VERSION  # Ltek build number (vpx109_version.py); upstream line above
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow

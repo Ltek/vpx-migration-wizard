@@ -5,16 +5,16 @@
 #   tools/package.sh --portable also the Windows portable ZIPs (downloads the Python.org embeddable
 #                               runtime and the LGPL FFmpeg build; needs curl and unzip)
 #
-# The version comes from __version__ in migrate_vpx109.py (for example 1.0.7-ltek.1).
+# The version comes from VERSION in vpx109_version.py (Ltek scheme YYYY.MM.DD.BUILD).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 PYTHON_EMBED_URL="https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
 FFMPEG_LGPL_URL="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip"
 
-VERSION="$(python3 -c "import re,sys;print(re.search(r'__version__ = \"([^\"]+)\"', open('migrate_vpx109.py').read()).group(1))")"
+VERSION="$(python3 -c "import re;print(re.search(r'^VERSION = \"([^\"]+)\"', open('vpx109_version.py').read(), re.M).group(1))")"
 FILES=(migrate_vpx109.py migrate_vpx109_ui.py vpx109_layout.py vpx109_install.py vpx109_popper.py
-       vpx109_finish.py vpx109_wizard.py vpx109_guide_page.py vpx109_audit.py vpx109_choose.py vpx109_displays.py vpx109_selfupdate.py vpx109_autostop.py vpx109_iniclean.py
+       vpx109_finish.py vpx109_wizard.py vpx109_guide_page.py vpx109_audit.py vpx109_choose.py vpx109_displays.py vpx109_selfupdate.py vpx109_autostop.py vpx109_iniclean.py vpx109_version.py
        run_migrator_ui.bat run_migrator.bat README.md CHANGELOG.md LICENSE)
 
 for f in "${FILES[@]}"; do [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }; done

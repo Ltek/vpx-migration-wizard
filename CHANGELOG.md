@@ -1,5 +1,13 @@
 # Changelog
 
+## v2026.12.19.17
+
+- Versions now follow the Ltek scheme `YYYY.MM.DD.BUILD` (the build number continues from 1.0.7-ltek.16). The version is in `vpx109_version.py` (upstream's `__version__` line is left as it is, so merges stay clean), shows next to the title at the top, and git tags carry no `v`. The update check compares both schemes correctly.
+- Fix: a moved install was not found when its `vpx-wizard-install.json` was not moved with it. It is now found by the exe plus its `VPinballX.cmd` or `Settings\10.9` folder, and Install shows **Changed** (red) with **Use <folder>** even when the progress file has no history yet.
+- Progress carried over from a moved install: the old progress file found next to the moved install (or in the old install folder) is merged in once, filling in what the newer copy does not have yet (the newer copy wins where both have something).
+- Find the cabinet: when the 10.8 folders are not set, or are gone, Auto-Discover runs by itself once when the wizard starts, saves what it finds in the wizard's config, and step 1 says so.
+- "Your choices so far" shows the layout also when it comes from the config.
+
 ## v1.0.7-ltek.16
 
 - Progress file in two places: next to the wizard (beside its migrate_vpx109.ini) and in `%APPDATA%\VPinballX\VPX Migration Wizard`. Both are written on every save, with a save counter; on start the newest copy is used, so moving or renaming the install folder no longer loses progress. An older copy in the install folder (where it lived before) is still read once to carry progress over.

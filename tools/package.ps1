@@ -8,10 +8,10 @@ Set-Location (Join-Path $PSScriptRoot "..")
 $pythonEmbedUrl = "https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip"
 $ffmpegUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl.zip"
 
-$version = (Select-String -Path migrate_vpx109.py -Pattern '__version__ = "([^"]+)"').Matches[0].Groups[1].Value
+$version = (Select-String -Path vpx109_version.py -Pattern '^VERSION = "([^"]+)"').Matches[0].Groups[1].Value
 $files = @(
   "migrate_vpx109.py", "migrate_vpx109_ui.py", "vpx109_layout.py", "vpx109_install.py", "vpx109_popper.py",
-  "vpx109_finish.py", "vpx109_wizard.py", "vpx109_guide_page.py", "vpx109_audit.py", "vpx109_choose.py", "vpx109_displays.py", "vpx109_selfupdate.py", "vpx109_autostop.py", "vpx109_iniclean.py",
+  "vpx109_finish.py", "vpx109_wizard.py", "vpx109_guide_page.py", "vpx109_audit.py", "vpx109_choose.py", "vpx109_displays.py", "vpx109_selfupdate.py", "vpx109_autostop.py", "vpx109_iniclean.py", "vpx109_version.py",
   "run_migrator_ui.bat", "run_migrator.bat", "README.md", "CHANGELOG.md", "LICENSE"
 )
 foreach ($f in $files) { if (-not (Test-Path $f)) { throw "missing $f" } }
