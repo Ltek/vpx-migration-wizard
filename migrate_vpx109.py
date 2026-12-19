@@ -99,6 +99,7 @@ import vpx109_finish
 import vpx109_iniclean
 import vpx109_install
 import vpx109_layout
+import vpx109_notes
 import vpx109_popper
 import vpx109_selfupdate
 import vpx109_version
@@ -11150,6 +11151,7 @@ def run_self_test() -> int:
     vpx109_selfupdate.self_test(sys.modules[__name__])
     vpx109_autostop.self_test(sys.modules[__name__])
     vpx109_iniclean.self_test(sys.modules[__name__])
+    vpx109_notes.self_test(sys.modules[__name__])
     vpx109_popper.self_test()
     vpx109_finish.self_test()
     vpx109_wizard.self_test(sys.modules[__name__])

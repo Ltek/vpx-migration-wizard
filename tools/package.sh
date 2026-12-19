@@ -14,7 +14,7 @@ FFMPEG_LGPL_URL="https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/
 
 VERSION="$(python3 -c "import re;print(re.search(r'^VERSION = \"([^\"]+)\"', open('vpx109_version.py').read(), re.M).group(1))")"
 FILES=(migrate_vpx109.py migrate_vpx109_ui.py vpx109_layout.py vpx109_install.py vpx109_popper.py
-       vpx109_finish.py vpx109_wizard.py vpx109_guide_page.py vpx109_audit.py vpx109_choose.py vpx109_displays.py vpx109_selfupdate.py vpx109_autostop.py vpx109_iniclean.py vpx109_version.py
+       vpx109_finish.py vpx109_wizard.py vpx109_guide_page.py vpx109_audit.py vpx109_choose.py vpx109_displays.py vpx109_selfupdate.py vpx109_autostop.py vpx109_iniclean.py vpx109_version.py vpx109_notes.py
        run_migrator_ui.bat run_migrator.bat README.md CHANGELOG.md LICENSE)
 
 for f in "${FILES[@]}"; do [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }; done

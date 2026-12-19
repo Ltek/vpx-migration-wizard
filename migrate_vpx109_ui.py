@@ -43,6 +43,7 @@ if _SCRIPT_DIR not in sys.path:
 import migrate_vpx109 as core
 import vpx109_autostop
 import vpx109_guide_page
+import vpx109_notes
 import vpx109_layout
 import vpx109_wizard
 
@@ -364,15 +365,17 @@ def _serialize_plan(
     partial_new: int = 0,
 ) -> dict[str, Any]:
     actions, infos = core.split_warnings(plan.warnings)
+    notes = vpx109_notes.notes_for(plan.warnings, plan.error or "")  # wizard: fixed / user / info
+    missing = vpx109_notes.missing_view(list(plan.missing), plan.pup_pack or "")
     tags: list[str] = []
     tags.append("migrated" if migrated else "pending")
-    if actions or plan.error:
+    if any(n["kind"] == "user" for n in notes):
         tags.append("action-needed")
-    if infos:
+    if any(n["kind"] == "info" for n in notes):
         tags.append("info-notes")
     if any(m.startswith("ROM ") for m in plan.missing):
         tags.append("missing-rom")
-    if "directb2s" in plan.missing:
+    if any(m.startswith("backglass and PuP pack") for m in missing):
         tags.append("missing-b2s")
     if any(".pac" in w for w in plan.warnings):
         tags.append("pac")
@@ -450,7 +453,8 @@ def _serialize_plan(
         "vpreg": vpreg_badge,
         "actions": actions,
         "infos": infos,
-        "missing": list(plan.missing),
+        "notes": notes,
+        "missing": missing,
         "error": plan.error or "",
         "tags": tags,
         "transfers": transfers_out,
@@ -1764,12 +1768,14 @@ def render_spa_html(
   .sub {{ font-size:12px; color:var(--muted); margin-top:3px; }}
   .msg {{ display:flex; align-items:flex-start; gap:6px; font-size:12px; line-height:1.4; padding:5px 7px; border-radius:5px; margin-bottom:6px; }}
   .msg:last-child {{ margin-bottom:0; }}
-  .msg-act {{ background:rgba(227,179,65,.10); border:1px solid rgba(227,179,65,.28); color:#f2cc60; }}
+  .msg-act {{ background:rgba(248,81,73,.10); border:1px solid rgba(248,81,73,.35); color:#ffb4ad; }}
+  .msg-fix {{ background:rgba(63,185,80,.10); border:1px solid rgba(63,185,80,.30); color:#9be4a6; }}
+  .tag-fix {{ background:rgba(63,185,80,.25); color:#7ee787; }}
   .msg-info {{ background:rgba(88,166,255,.08); border:1px solid rgba(88,166,255,.22); color:#b6c7dc; }}
   .msg-miss {{ background:rgba(255,155,113,.10); border:1px solid rgba(255,155,113,.25); color:#ffb190; }}
   .msg-err {{ background:rgba(248,81,73,.14); border:1px solid rgba(248,81,73,.38); color:#ff8078; font-weight:600; }}
   .tag {{ flex:0 0 auto; font-size:9px; font-weight:700; letter-spacing:.04em; padding:1px 5px; border-radius:3px; margin-top:1px; }}
-  .tag-act {{ background:rgba(227,179,65,.25); color:#ffd66b; }}
+  .tag-act {{ background:rgba(248,81,73,.28); color:#ffa198; }}
   .tag-info {{ background:rgba(88,166,255,.22); color:#8cc4ff; }}
   .tag-miss {{ background:rgba(255,155,113,.22); color:#ffb190; }}
   .tag-err {{ background:rgba(248,81,73,.3); color:#ffa198; }}
@@ -2015,8 +2021,8 @@ def render_spa_html(
           <th>ROMs</th>
           <th>PuP-Pack</th>
           <th>VPReg</th>
-          <th>Action Needed</th>
-          <th>Info Notes</th>
+          <th>Action</th>
+          <th>Table info</th>
           <th>Missing</th>
         </tr>
       </thead>
@@ -2674,7 +2680,7 @@ def render_spa_html(
       <div class="card card-ok"><div class="num" id="card-selected">${{selectedSet.size}}</div><div class="lbl">Selected</div></div>
       <div class="card"><div class="num" id="card-footprint">0 B</div><div class="lbl">Selected Footprint</div></div>
       <div class="card"><div class="num" id="card-est-new">0 B</div><div class="lbl">Est. New Space (${{esc(modeLbl)}})</div></div>
-      <div class="card card-act"><div class="num">${{actionCnt}}</div><div class="lbl">Action Needed</div></div>
+      <div class="card card-act"><div class="num">${{actionCnt}}</div><div class="lbl">User Action Needed</div></div>
       <div class="card"><div class="num">${{infoCnt}}</div><div class="lbl">Info Notes</div></div>
       <div class="card"><div class="num">${{cfgCnt}}</div><div class="lbl">Config Overrides</div></div>
       <div class="card"><div class="num">${{missRomCnt}}</div><div class="lbl">Missing ROM</div></div>
@@ -2690,11 +2696,11 @@ def render_spa_html(
     }}
     pills.push(
       ['selected', `Selected`],
-      ['action-needed', `Action Needed (${{actionCnt}})`],
-      ['info-notes', `Info Notes (${{infoCnt}})`],
+      ['action-needed', `User Action Needed (${{actionCnt}})`],
+      ['info-notes', `Table info (${{infoCnt}})`],
       ['config-override', `Config Overrides (${{cfgCnt}})`],
       ['missing-rom', `Missing ROM (${{missRomCnt}})`],
-      ['missing-b2s', `Missing Backglass (${{missB2sCnt}})`],
+      ['missing-b2s', `No Backglass or PuP (${{missB2sCnt}})`],
       ['pac', `.pac (${{pacCnt}})`],
     );
     if (spaCnt > 0) pills.push(['vpinspa', `VPinSPA (${{spaCnt}})`]);
@@ -2743,10 +2749,11 @@ def render_spa_html(
         romHtml += `<div class="sub">alternates: ${{t.alternate_roms.map(a => `<code>${{esc(a)}}</code>`).join(', ')}}</div>`;
       }}
 
-      const actCards = [];
-      if (t.error) actCards.push(`<div class="msg msg-err"><span class="tag tag-err">ERROR</span><span>${{esc(t.error)}}</span></div>`);
-      t.actions.forEach(m => actCards.push(`<div class="msg msg-act"><span class="tag tag-act">ACTION</span><span>${{esc(m)}}</span></div>`));
-      const infoCards = t.infos.map(m => `<div class="msg msg-info"><span class="tag tag-info">INFO</span><span>${{esc(m)}}</span></div>`);
+      const notes = t.notes || [];
+      const card = (n, cls, tag) => `<div class="msg ${{cls}}" title="${{esc(n.full)}}"><span class="tag ${{cls === 'msg-act' ? 'tag-act' : cls === 'msg-fix' ? 'tag-fix' : 'tag-info'}}">${{tag}}</span><span>${{esc(n.short)}}</span></div>`;
+      const actCards = notes.filter(n => n.kind === 'user').map(n => card(n, 'msg-act', 'USER ACTION NEEDED'))
+        .concat(notes.filter(n => n.kind === 'fixed').map(n => card(n, 'msg-fix', 'FIXED BY APP')));
+      const infoCards = notes.filter(n => n.kind === 'info').map(n => card(n, 'msg-info', 'INFO'));
       const missCards = t.missing.map(m => `<div class="msg msg-miss"><span class="tag tag-miss">MISSING</span><span>${{esc(m)}}</span></div>`);
 
       const ec = t.exec_counts || {{}};
@@ -3886,7 +3893,7 @@ def run_ui_self_test() -> int:
                 emb = resp.read().decode("utf-8")
                 assert "wizard-embed" in emb and "#scan-panel" in emb and "paths-panel" in emb
             with urllib.request.urlopen(base + "/legacy?embed=1&section=migrate") as resp:
-                assert "#paths-panel { display:none" in resp.read().decode("utf-8")
+                assert "#paths-panel, #checklist-box { display:none" in resp.read().decode("utf-8")
             try:
                 urllib.request.urlopen(
                     urllib.request.Request(base + "/api/guide/tick", data=b"{}", method="POST",

@@ -803,6 +803,32 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
     return []
 
 
+# Items of the original page's post-migration checklist that wizard steps already cover
+POST_COVERED = {"install-109": 4, "configure-109": 5, "configure-scoreview": 5, "dof-global": 5, "popper-emu": 6}
+
+
+def post_checklist(state: Any) -> dict[str, Any]:
+    """The original page's post-migration checklist for the last scan, without what steps 4-6 cover."""
+
+    import sys
+
+    ui = sys.modules.get("migrate_vpx109_ui")
+    plans = getattr(state, "last_plans", None) or []
+    if ui is None or not plans or not hasattr(ui, "_build_checklist"):
+        return {"items": [], "scanned": bool(plans)}
+    try:
+        items = ui._build_checklist(
+            plans, getattr(state, "last_dest", None),
+            dmd_global=getattr(state, "last_dmd_global", None), screenres=getattr(state, "last_screenres", None),
+            dof_check=getattr(state, "last_dof_check", None), orphans=getattr(state, "last_orphans", None),
+        )
+    except Exception as exc:  # noqa: BLE001 - the checklist is extra, never break the step
+        return {"items": [], "scanned": True, "error": str(exc)}
+    ticks = load_status(state).get("settings", {}).get("post_check", {})
+    out = [{"id": it["id"], "html": it["html"], "done": bool(ticks.get(it["id"]))} for it in items if it.get("id") not in POST_COVERED]
+    return {"items": out, "scanned": True, "covered": sorted(set(POST_COVERED.values()))}
+
+
 def settings_ini(state: Any) -> Path | None:
     layout = lay.layout_from_paths(state.paths)
     sdir = layout.settings_dir
@@ -1195,6 +1221,15 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         res = fix_ini_folders(core, ini, layout.tables)
         res["problems"] = ini_folder_problems(ini, layout.tables)
         return res
+    if path == "/api/guide/post-checklist":
+        return post_checklist(state)
+    if path == "/api/guide/post-tick":
+        cid = str(body.get("id") or "")[:60]
+        data = load_status(state)
+        ticks = data.setdefault("settings", {}).setdefault("post_check", {})
+        ticks[cid] = bool(body.get("value"))
+        save_status(core, state, data)
+        return post_checklist(state)
     if path == "/api/guide/ini-clean-scan":
         ini = settings_ini(state)
         return {"ini": str(ini) if ini else "", "exists": bool(ini and ini.is_file()), "findings": _ini_findings(ini)}
@@ -1907,6 +1942,28 @@ def self_test(core: Any) -> None:
             assert p6["install"]["state"] == "changed" and p6["install"]["moved_to"].endswith("VPX109"), p6["install"]
 
             os.environ["APPDATA"] = str(base / "AppData")
+
+            # after-migration checklist: from the original page's builder, minus what steps 4-6 cover
+            import sys as _sys
+            import types as _types
+
+            assert post_checklist(st)["items"] == [] and post_checklist(st)["scanned"] is False
+            fake_ui = _types.ModuleType("migrate_vpx109_ui")
+            fake_ui._build_checklist = lambda plans, dest, **kw: [{"id": "install-109", "html": "x"}, {"id": "review-roms", "html": "<b>ROMs</b>"}]
+            had_ui = _sys.modules.get("migrate_vpx109_ui")
+            _sys.modules["migrate_vpx109_ui"] = fake_ui
+            try:
+                st.last_plans = ["p"]
+                pc = post_checklist(st)
+                assert [i["id"] for i in pc["items"]] == ["review-roms"] and not pc["items"][0]["done"], pc
+                pc = handle_post(st, "/api/guide/post-tick", {"id": "review-roms", "value": True})
+                assert pc["items"][0]["done"]
+            finally:
+                st.last_plans = []
+                if had_ui is not None:
+                    _sys.modules["migrate_vpx109_ui"] = had_ui
+                else:
+                    _sys.modules.pop("migrate_vpx109_ui", None)
 
             # Auto-Discover runs by itself once per start when the 10.8 folders are not set
             class _DS(_FakeState):

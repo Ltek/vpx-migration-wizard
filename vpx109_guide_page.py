@@ -278,6 +278,7 @@ async function drawPanel() {
     }, true);
   }
   await BODY[s.id](s, parts.main, parts);
+  if (parts.title) panel.querySelector('#adv > summary').textContent = parts.title;
   if (!parts.adv.innerHTML.trim()) panel.querySelector('#adv').remove();  // nothing extra to say: no empty section
 }
 async function render() {
@@ -612,13 +613,23 @@ BODY.popper = async (s, el, x) => {
 BODY.migrate = async (s, el, x) => {
   const remote = S.where !== 'cabinet';
   el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose your layout in step 3)')}</code>.</div>
+    <div class="notice small"><strong>With Hardlink:</strong> while 10.8 and 10.9 are both installed, these files are shared by both:
+      the table (<code>.vpx</code>), its script (<code>.vbs</code>), backglass (<code>.directb2s</code>), ROM zips, PuP pack videos, music and Popper media.
+      Do not edit them in place with another program (a backglass editor, a PuP pack editor, a text editor on a <code>.vbs</code>): that changes them for 10.8 too.
+      Replace them with a new file instead. Settings and saves (<code>.ini</code>, <code>.nix</code>, nvram, cfg, high scores, <code>.info</code>) are separate copies: edit those freely.</div>
     ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the cabinet.</div>' : ''}
     ${(s.notes || []).length ? `<div class="decision"><h3>Found in your 10.8 Tables folder</h3>
       <table class="issues"><thead><tr><th>What was found</th><th>What it could cause</th><th>What to do</th></tr></thead><tbody>
       ${s.notes.map(n => `<tr><td><strong>${esc(n.issue)}</strong>${n.items && n.items.length ? `<details><summary class="small">Show ${n.items.length}${n.more ? '+' : ''}</summary><ul class="files">${n.items.map(i => `<li><code>${esc(i)}</code></li>`).join('')}${n.more ? `<li class="muted">and ${n.more} more</li>` : ''}</ul></details>` : ''}</td>
         <td>${esc(n.risk)}</td><td>${esc(n.fix)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
   x.below.innerHTML = `<iframe class="legacy" id="legacy-frame" title="Scan and migrate" src="/legacy?embed=1&section=migrate"></iframe>`;
-  x.adv.innerHTML = `<p><strong>Hardlinks:</strong> while 10.8 and 10.9 both exist, a linked file is one file. Do not edit a linked file in place with another tool (backglass editor, PuP-pack editor, a text editor on a .vbs); replace it instead.</p>`;
+  x.title = 'TABLE INFO DETAILS';
+  x.adv.innerHTML = `<p>After a scan, each table row shows:</p><ul>
+      <li><span class="stchip st-changed">USER ACTION NEEDED</span> something you have to do or check yourself (download a file, check a setting in VPX 10.9, replace a table).</li>
+      <li><span class="stchip st-done">FIXED BY APP</span> something the wizard handles during the migration: nothing for you to do.</li>
+      <li><strong>Table info</strong>: for your information only.</li>
+      <li><strong>Missing</strong>: files the table needs but the wizard could not find. A missing backglass is only listed when the table also has no PuP pack (most tables have one or the other).</li></ul>
+    <p class="small muted">Hover over a line to see the full note. The checklist of what to do after migrating is in step 8.</p>`;
   fitFrame(x.below.querySelector('#legacy-frame'));
 };
 
@@ -627,11 +638,21 @@ BODY.test = async (s, el, x) => {
   const res = await api('/api/guide/tables');
   TABLES = res.tables;
   el.innerHTML = `<label class="small"><input type="checkbox" id="aud-after" ${(S.settings || {}).audit_after ? 'checked' : ''}> Audit new tables automatically after a migration</label>`;
-  x.below.innerHTML = '<div id="tbl-ctl"></div><div id="tbl"></div>';
+  x.below.innerHTML = '<div id="post-chk"></div><div id="tbl-ctl"></div><div id="tbl"></div>';
+  drawPostChecklist(x.below.querySelector('#post-chk'), await api('/api/guide/post-checklist', {}));
   x.adv.innerHTML = `<p><strong>Audit</strong> runs VPX 10.9's own check (<code>-Audit</code>) on a table without playing it: script, sound and settings problems show up early. ROM, backglass, PuP, DOF and display problems still need a real play. Close VPX and Popper first, and try one table before <em>Audit all tables</em>. An audit that runs longer than two minutes is stopped and shown as Timed out.</p>`;
   el.querySelector('#aud-after').addEventListener('change', e => guard(async () => { await api('/api/guide/setting', {key:'audit_after', value:e.target.checked}); }));
   drawChecklist(x.below);
 };
+function drawPostChecklist(el, r) {
+  const items = (r && r.items) || [];
+  if (!items.length) { el.innerHTML = r && !r.scanned ? '<p class="muted small">The after-migration checklist appears here once you have scanned your tables in step 7.</p>' : ''; return; }
+  const done = items.filter(i => i.done).length;
+  el.innerHTML = `<div class="decision"><h3>After migrating: check these (${done} of ${items.length} done)</h3>
+    <p class="small muted" style="margin-top:0">From your last scan. Installing, the settings, DOF and the Popper emulator are steps 4 to 6, so they are not repeated here.</p>
+    ${items.map(i => `<label class="opt"><input type="checkbox" class="postchk" data-id="${esc(i.id)}" ${i.done ? 'checked' : ''}> <span>${i.html}</span></label>`).join('')}</div>`;
+  el.querySelectorAll('.postchk').forEach(c => c.addEventListener('change', () => guard(async () => drawPostChecklist(el, await api('/api/guide/post-tick', {id: c.dataset.id, value: c.checked})))));
+}
 function auditText(a) {
   if (!a) return 'Not audited';
   if (a.status === 'timeout') return 'Timed out';
@@ -828,7 +849,7 @@ EMBED_SECTIONS = {
     # the install, settings and Tables folders are chosen in the wizard's layout step, so they are hidden here
     "paths": "#scan-panel, #results-section, #migration-opts-panel, #summary-cards { display:none !important; }"
              " #paths-panel > .muted, #paths-panel .lockable > .grid-2:nth-of-type(1), #paths-panel .lockable > .grid-2:nth-of-type(2) { display:none !important; }",
-    "migrate": "#paths-panel { display:none !important; }",
+    "migrate": "#paths-panel, #checklist-box { display:none !important; }",  # the checklist is in step 8
 }
 # What each scan option does, shown under its name (the original page only has the short names)
 OPTION_HELP = {

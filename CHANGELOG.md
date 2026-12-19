@@ -1,5 +1,12 @@
 # Changelog
 
+## v2026.12.19.19
+
+- Migrate tables, scan results: the "Action Needed" column is now **Action**, and each line is marked **USER ACTION NEEDED** (red: you have to do or check something) or **FIXED BY APP** (green: the wizard handles it during the migration). "Info Notes" is now **Table info** (for your information only). Every note has a short, plain text; hover for the full note.
+- Missing: a missing backglass is only reported when the table also has no PuP pack ("backglass and PuP pack (the table has neither)"); most tables have one or the other. The filter is now "No Backglass or PuP".
+- Migrate tables: the hardlink note is at the top and says exactly which files are shared with 10.8 (table, script, backglass, ROMs, PuP videos, music, media: replace, do not edit in place) and which are separate copies you can edit (.ini, .nix, nvram, cfg, high scores, .info). The step's details section is now **TABLE INFO DETAILS** and explains the columns.
+- The Post-Migration Checklist moved from Migrate tables to **Test in 10.9** ("After migrating: check these"), without the items steps 4 to 6 already cover (install, settings, DOF, Popper emulator). Ticks are saved with your progress.
+
 ## v2026.12.19.18
 
 - Fix: VPX Health Check said "[RecentDir] LoadDir points at …\Tables, which does not exist" when LoadDir already was the 10.9 Tables folder, which simply does not exist until step 7 creates it, and **Fix the folders** then had nothing to change. The 10.9 Tables folder is no longer reported as missing.
