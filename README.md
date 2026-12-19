@@ -17,7 +17,7 @@ Move a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet to **VPX 10
    - **`vpxwiz-*-portable.zip`** (slim; auto-uses `PinUPSystem\Recordings\ffmpeg.exe` if present).
    - **`vpxwiz-*-portable-ffmpeg.zip`** (bundles LGPL `tools\ffmpeg.exe` for `.mp4` → `.png` Nixie frame extraction on PCs without Popper's `ffmpeg.exe`).
 2. Extract anywhere and double-click **`run_migrator_ui.bat`**.
-3. The first page is the wizard: the eight steps run across the top. Click a step to see what to do, what to gather and what to decide. (Auto-Discover is step 1; **Scan Cabinet → Migrate Selected Tables** is step 6.)
+3. The first page is the wizard: the nine steps run across the top. Click a step to see what to do, what to gather and what to decide. (Auto-Discover is step 1; **Scan Cabinet → Migrate Selected Tables** is step 7.)
 
 ### macOS / Linux / Existing Python 3.9+
 ```bash
@@ -43,14 +43,15 @@ The move takes days or weeks, so the first page is a wizard: the steps run acros
 | --- | --- | --- |
 | 1 | Find the cabinet | Where the wizard runs (on the cabinet, remote, or a backup copy) and Auto-Discover. |
 | 2 | Before you start | Backup reminder; checks that VPX and Popper are closed. |
-| 3 | Install VPX 10.9 | Install or update from the release zip into one folder. |
-| 4 | Settings | Creates `Settings\10.9\VPinballX.ini` and runs the `VPinballX.ini` Health Check. |
-| 5 | Popper emulator | Shows the values to enter, or adds the emulator itself after a backup. |
-| 6 | Migrate tables | The original scan and migration; hardlinks when both folders are on one NTFS drive. |
-| 7 | Test in 10.9 | Table checklist: played, Pass / Fail, problem boxes, notes, audit, CSV export. |
-| 8 | Ready to remove 10.8? | The read-only check below. |
+| 3 | Choose your layout | **Default** (VPX's own: program folder, settings in `%APPDATA%\VPinballX\10.9`, tables in a folder you pick) or **Unified** (program, `Settings\10.9` and `Tables` under one top-level folder). Folders start from what the wizard finds and can be any folder. |
+| 4 | Install VPX 10.9 | Unpacks the release zip into your layout (VPX 10.9 for Windows is a ZIP, not an installer). Can download it from GitHub and checks the SHA-256 against GitHub's. |
+| 5 | Settings | Creates `VPinballX.ini` in your layout and runs the Health Check. |
+| 6 | Popper emulator | Shows the values to enter, or adds the emulator itself after a backup. |
+| 7 | Migrate tables | The original scan and migration; hardlinks when both folders are on one NTFS drive. Notes any `.vpx` in subfolders the scan skips and names that would collide. |
+| 8 | Test in 10.9 | Table checklist: played, Pass / Fail, problem boxes, notes, audit, CSV export. |
+| 9 | Ready to remove 10.8? | The read-only check below. |
 
-Each step shows **Done**, **To do** or **Needs attention** with a one-line summary and a **Re-check** button (a table added to 10.8 turns step 6 back to *To do*). Long lists are collapsible and filterable.
+Each step shows **Done**, **To do** or **Needs attention** with a one-line summary and a **Re-check** button (a table added to 10.8 turns step 7 back to *To do*). Long lists are collapsible and filterable.
 
 **Running it from another PC.** In step 1 choose *On this PC* (cabinet on a mapped drive or share) or *On a backup copy*. The wizard can then scan, report and stage tables (use Copy; hardlinks need one local NTFS drive), but the steps that change the cabinet are switched off and refused by the server: install, `VPinballX.ini` fixes, the Popper emulator and the audit. Do those on the cabinet, or mark them done by hand. Enter the drive as the *Scan root*, and the drive letter and the cabinet's own path (for example `Z:\` and `C:\`) so the Popper values it shows use the cabinet's paths. A mapped network drive or `\\server\share` path now counts as off-cabinet in the Health Check. This mode is not verified on a real cabinet; for a full run, start the wizard on the cabinet with `--lan` and use it from your PC's browser.
 
@@ -60,7 +61,14 @@ Each step shows **Done**, **To do** or **Needs attention** with a one-line summa
 
 ---
 
-## 📦 Single-Folder Install
+## 📦 Install layouts
+
+VPX 10.9 for Windows is a **ZIP**, not an installer. Step 3 asks which folder structure you want; the wizard suggests folders from what it finds on the PC and you can type any folder (a different drive is allowed: the table step then uses Copy instead of Hardlink; nothing in 10.8 is ever moved).
+
+- **Default:** VPX's own layout. The program sits in a folder of its choice, settings are in `%APPDATA%\VPinballX\10.9`, tables are in a folder you pick. VPX starts without `-PrefPath`.
+- **Unified:** the program, `Settings\10.9` and `Tables` all under one top-level folder, started with `-PrefPath` (below). One folder to back up. This is not the "legacy" layout VPX discourages (that one mixes every table's music, user, cache and scripts in the program folder): in both layouts every table gets its own folder.
+
+### Unified layout
 
 Everything for VPX 10.9 lives under one folder (default `C:\vPinball`), next to your untouched 10.8 install:
 

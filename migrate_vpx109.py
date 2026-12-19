@@ -92,6 +92,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Iterable, Iterator, Sequence
 
 import vpx109_audit
+import vpx109_choose
 import vpx109_finish
 import vpx109_install
 import vpx109_layout
@@ -104,7 +105,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.7-ltek.3"
+__version__ = "1.0.7-ltek.4"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -11137,6 +11138,7 @@ def run_self_test() -> int:
         assert "Bad Cats" in mig_after and not part_after, (mig_after, part_after)
     vpx109_layout.integration_self_test(sys.modules[__name__])
     vpx109_install.self_test(sys.modules[__name__])
+    vpx109_choose.self_test(sys.modules[__name__])
     vpx109_popper.self_test()
     vpx109_finish.self_test()
     vpx109_wizard.self_test(sys.modules[__name__])

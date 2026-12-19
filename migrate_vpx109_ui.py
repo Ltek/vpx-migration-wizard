@@ -3891,7 +3891,7 @@ def run_ui_self_test() -> int:
                 state.paths["dest_tables"] = str(wiz_root / "Tables")
             gstate = json.loads(urllib.request.urlopen(base + "/api/guide/state").read().decode("utf-8"))
             assert [st["id"] for st in gstate["steps"]] == [
-                "cabinet", "before", "install", "settings", "popper", "migrate", "test", "remove"
+                "cabinet", "before", "layout", "install", "settings", "popper", "migrate", "test", "remove"
             ], gstate["steps"]
             assert gstate["where"] == "cabinet" and all(st["items"] and st["gather"] and st["decide"] for st in gstate["steps"])
             # remote run: the steps that change the cabinet are refused over HTTP too
@@ -3903,6 +3903,17 @@ def run_ui_self_test() -> int:
                 except urllib.error.HTTPError as err:
                     assert err.code == 400 and b"on the cabinet" in err.read(), blocked
             post_json("/api/guide/setting", {"key": "where", "value": "cabinet"})
+            lay_det = post_json("/api/guide/layout-detect", {})
+            assert lay_det["recommended"] in {"unified", "default"} and lay_det["unified"]["root"]
+            lay_chk = post_json("/api/guide/layout-check", {"kind": "unified", "root": str(wiz_root), "tables": ""})
+            assert lay_chk["ok"] and "-PrefPath" in lay_chk["launch"], lay_chk
+            lay_bad = post_json("/api/guide/layout-check", {"kind": "default", "root": str(wiz_root), "tables": ""})
+            assert not lay_bad["ok"]
+            try:
+                post_json("/api/guide/layout-set", {"kind": "default", "root": "relative", "tables": "x"})
+                raise AssertionError("a bad layout must be refused")
+            except urllib.error.HTTPError as err:
+                assert err.code == 400
             ticked = post_json("/api/guide/tick", {"key": "backup", "value": True})
             assert (wiz_root / "migration-status.json").is_file()
             assert next(st for st in ticked["steps"] if st["id"] == "before")["state"] in {"done", "attention"}

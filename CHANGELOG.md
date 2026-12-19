@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.0.7-ltek.4
+
+- New step 3, **Choose your layout**: Default (VPX's own: program folder, settings in `%APPDATA%\VPinballX\10.9`, tables in a folder you pick, no `-PrefPath`) or Unified (program, `Settings\10.9` and `Tables` under one top-level folder). The wizard looks at the PC (your 10.8 install, Popper, an existing 10.9, drive and free space), suggests folders and says which layout fits; every folder can be edited, on any drive. A preview shows the folder tree, the launch line, whether hardlinks are possible and any problem before anything is saved. Choosing writes nothing and moves nothing; a different drive only switches the table step to Copy. The choice is saved in `migration-status.json` and the config (`[vpx109] pref_path = APPDATA` means Default).
+- The install, settings, Popper, audit, migrate and "safe to delete 10.8?" steps follow the chosen layout (settings in AppData, audit logs and the status file in `%APPDATA%\VPinballX` for Default; no launcher for Default, a Desktop shortcut to the exe).
+- Install step: explains that VPX 10.9 for Windows is a ZIP, looks up the newest 10.9 release on GitHub (name, beta flag, size, SHA-256), can download it to your Downloads folder, and checks any chosen zip's SHA-256 against GitHub's (a mismatch blocks the install; offline just means "could not check").
+- Settings step explains VPX 10.9's own first-start setup wizard.
+- "Safe to delete 10.8?" flags a VPinMAME that Windows has registered inside the 10.8 folder (the 10.9 PinMAME plugin falls back to it for tables without their own `pinmame` folder).
+- The checklist hint for high scores mentions `user\VPReg.ini` (written by 10.9; `VPReg.stg` is still read).
+- Migrate step notes `.vpx` files in subfolders the scan skips and table names that exist in more than one folder.
+- The status file keeps its place when the install folder appears after the first steps were saved.
+- 9 steps now; saved progress keeps working.
+
 ## v1.0.7-ltek.3
 
 - The first page is now the wizard. The eight steps run across the top with Done / To do / Needs attention, a "n of 8 done" line, and a summary strip of the choices made so far. Click a step to see its panel: **To do** (items that tick themselves from what the tool can see), **Information to gather** and **Decisions**, then that step's controls and Back / Re-check / Next. It opens on the first step that is not done and remembers the last one.

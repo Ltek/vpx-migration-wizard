@@ -25,6 +25,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+import vpx109_choose as choose
 import vpx109_finish as fin
 import vpx109_install as inst
 import vpx109_layout as lay
@@ -36,6 +37,7 @@ STATUS_VERSION = 1
 STEPS: list[tuple[str, str]] = [
     ("cabinet", "Find the cabinet"),
     ("before", "Before you start"),
+    ("layout", "Choose your layout"),
     ("install", "Install VPX 10.9"),
     ("settings", "Settings"),
     ("popper", "Popper emulator"),
@@ -56,7 +58,7 @@ PROBLEMS: list[tuple[str, str, str]] = [
     ("dof", "DOF / feedback", "DOFPath, the directoutputconfig junction"),
     ("controls", "Controls / physics", "(no check; use the note)"),
     ("graphics", "Graphics / performance", "(no check; use the note)"),
-    ("saves", "High scores / saves", "pinmame\\nvram and user\\VPReg.stg are copied, not linked"),
+    ("saves", "High scores / saves", "pinmame\\nvram and user\\VPReg.stg are copied, not linked; 10.9 saves to user\\VPReg.ini and still reads VPReg.stg"),
     ("popper", "Popper launch / exit", "the Popper emulator step; launch script -PrefPath; [Input] RawKeyboard"),
     ("other", "Other", "(use the note)"),
 ]
@@ -77,14 +79,24 @@ STEP_GUIDE: dict[str, dict[str, list[str]]] = {
             "Whether the folders Auto-Discover found are the right ones.",
         ],
     },
+    "layout": {
+        "gather": [
+            "Which structure you want: Default (VPX's own: program, settings in AppData, tables in a folder you pick) or Unified (everything under one top-level folder).",
+            "The folders for it. They start from what the wizard found on this PC; type any folder you like.",
+        ],
+        "decide": [
+            "Default or Unified. Unified is not VPX's discouraged \"legacy\" layout: tables still get their own folders and settings stay per version.",
+            "Whether the tables stay on the same drive as your 10.8 tables (hardlinks) or go elsewhere (Copy). Nothing in 10.8 is ever moved.",
+        ],
+    },
     "before": {
         "gather": ["Where your backup is (a note for yourself)."],
         "decide": ["Whether you have a full backup of the VPX 10.8 folder, PinUPSystem and DirectOutput. A backup tool may store hardlinked files twice; that is fine."],
     },
     "install": {
         "gather": [
-            "The install folder, for example C:\\vPinball.",
-            "The VPX 10.9 release zip (VPinballX-10.9.*-windows-x64-Release.zip, BGFX x64).",
+            "The VPX 10.9 release zip (VPinballX-10.9.*-windows-x64-Release.zip, the BGFX x64 build). It is a ZIP, not an installer: the wizard unpacks it into your layout.",
+            "Download it yourself from the release page, or let the wizard download it and check it against GitHub's checksum.",
         ],
         "decide": [
             "Fresh install or update of an existing folder (the plan says which).",
@@ -92,7 +104,10 @@ STEP_GUIDE: dict[str, dict[str, list[str]]] = {
         ],
     },
     "settings": {
-        "gather": ["Nothing to type: the Health Check reads Settings\\10.9\\VPinballX.ini."],
+        "gather": [
+            "Nothing to type: the Health Check reads your VPinballX.ini (Settings\\10.9 or %APPDATA%\\VPinballX\\10.9, depending on your layout).",
+            "The first time you start VPX 10.9 it shows its own startup wizard (displays, cabinet size, table folders). Finish it or dismiss it with \"Don't ask again\", then run the Health Check again.",
+        ],
         "decide": ["Which recommended fixes to apply (the safe ones are ticked; a backup is made first)."],
     },
     "popper": {
@@ -186,31 +201,46 @@ def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
-def status_path(state: Any) -> Path:
-    root = (state.paths.get("vpx109_root") or "").strip()
-    if root and Path(root).is_dir():
-        return Path(root) / STATUS_NAME
+def config_status_path(state: Any) -> Path:
     return Path(state.config_path).resolve().parent / STATUS_NAME
 
 
+def status_path(state: Any) -> Path:
+    """Where the status file is written: the install folder (unified layout), the wizard's AppData
+    folder (default layout), else next to the config file."""
+
+    layout = lay.layout_from_paths(state.paths)
+    if layout.kind == "default":
+        sdir = lay.state_dir(layout)
+        if sdir is not None:
+            return sdir / STATUS_NAME
+    root = (state.paths.get("vpx109_root") or "").strip()
+    if root and layout.kind == "unified" and Path(root).is_dir():
+        return Path(root) / STATUS_NAME
+    return config_status_path(state)
+
+
 def load_status(state: Any) -> dict[str, Any]:
-    path = status_path(state)
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+    # the file may still be next to the config (written before the install folder existed)
+    for path in (status_path(state), config_status_path(state)):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
         if isinstance(data, dict):
             data.setdefault("steps", {})
             data.setdefault("ui", {})
             data.setdefault("tables", {})
             return data
-    except (OSError, ValueError):
-        pass
     return {"version": STATUS_VERSION, "steps": {}, "ui": {}, "tables": {}}
 
 
 def save_status(core: Any, state: Any, data: dict[str, Any]) -> None:
     data["version"] = STATUS_VERSION
     data["saved"] = _now()
-    core._atomic_write_bytes(status_path(state), json.dumps(data, indent=2).encode("utf-8"))
+    path = status_path(state)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    core._atomic_write_bytes(path, json.dumps(data, indent=2).encode("utf-8"))
 
 
 # --------------------------------------------------------------------------- table checklist
@@ -415,7 +445,7 @@ def popper_has_emulator(db: str) -> bool:
 def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str, Any]]:
     paths = state.paths
     ticks = data["steps"]
-    layout = lay.layout_from_values(paths.get("vpx109_root", ""), paths.get("vpx109_pref_path", ""))
+    layout = lay.layout_from_paths(paths)
     out: list[dict[str, Any]] = []
 
     blockers = inst.running_blockers()
@@ -447,7 +477,8 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
     else:
         out.append(_step("install", "todo", "Choose an install folder and the release zip."))
 
-    ini = Path(layout.pref_path) / lay.INI_NAME if layout.pref_path else None
+    sdir = layout.settings_dir
+    ini = sdir / lay.INI_NAME if (sdir is not None and layout.configured) else None
     if ini is not None and ini.is_file():
         try:
             dest_for_check = Path(paths["dest_tables"]) if paths.get("dest_tables") else None
@@ -459,7 +490,7 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
                   "Settings file is good." if pending == 0 else f"{pending} recommended fix(es) in the Health Check.")
         )
     else:
-        out.append(_step("settings", "todo", "No settings file yet (the install creates it)."))
+        out.append(_step("settings", "todo", "No settings file yet (the install creates it)." if layout.kind == "unified" else "No settings file yet: start VPX 10.9 once (the install creates it from your 10.8 settings)."))
 
     db = paths.get("source_popper_db", "")
     if ticks.get("popper_skip", {}).get("done"):
@@ -511,7 +542,7 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
 
     ticks = data["steps"]
     cfg = data.get("settings", {})
-    layout = lay.layout_from_values(paths.get("vpx109_root", ""), paths.get("vpx109_pref_path", ""))
+    layout = lay.layout_from_paths(paths)
     exe = bool(layout.root) and (Path(layout.root) / lay.EXE_NAME).is_file()
     done = step["state"] == "done"
     if sid == "cabinet":
@@ -520,6 +551,11 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
             {"text": "10.8 VPX and Tables folders found", "done": _exists_dir(paths.get("source_vpx", "")) and _exists_dir(paths.get("source_tables", ""))},
             {"text": "Popper database found (or you do not use Popper)", "done": bool(paths.get("source_popper_db")) or bool(ticks.get("popper_skip", {}).get("done"))},
         ]
+    if sid == "layout":
+        return [
+            {"text": "Choose Default or Unified", "done": bool(step.get("chosen"))},
+            {"text": "The folders pass the checks", "done": bool(step.get("chosen")) and not step.get("problems")},
+        ]
     if sid == "before":
         return [
             {"text": "VPX and Popper are closed", "done": not inst.running_blockers()},
@@ -527,12 +563,13 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
         ]
     if sid == "install":
         return [
-            {"text": "Install folder chosen", "done": bool(layout.root)},
+            {"text": "Layout chosen (step 3)", "done": bool(layout.root)},
             {"text": "Release zip chosen", "done": bool(ticks.get("install_zip", {}).get("path")) or exe},
             {"text": "VPX 10.9 installed", "done": exe},
         ]
     if sid == "settings":
-        ini = Path(layout.pref_path) / lay.INI_NAME if layout.pref_path else None
+        sdir = layout.settings_dir
+        ini = sdir / lay.INI_NAME if (sdir is not None and layout.configured) else None
         return [
             {"text": "Settings file exists", "done": bool(ini and ini.is_file())},
             {"text": "Health Check has nothing left to fix", "done": done},
@@ -563,10 +600,70 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
     return []
 
 
+def _layout_step(core: Any, state: Any, data: dict[str, Any]) -> dict[str, Any]:
+    saved = data.get("layout") if isinstance(data.get("layout"), dict) else None
+    cur = lay.layout_from_paths(state.paths)
+    if not cur.root:
+        sug = choose.detect(core, state)
+        return _step("layout", "todo", f"Choose Default or Unified. Suggested: {sug['recommended'].capitalize()}.", chosen=False, recommended=sug["recommended"])
+    res = choose.check(core, state, cur.kind, cur.root, cur.tables)
+    what = "Unified" if cur.kind == "unified" else "Default"
+    where = cur.root if cur.kind == "unified" else f"program {cur.root}, tables {cur.tables}"
+    origin = "" if saved else " (from your saved settings)"
+    if res["errors"]:
+        return _step("layout", "attention", f"{what}: {res['errors'][0]}", chosen=True, problems=res["errors"])
+    return _step("layout", "done", f"{what}: {where}{origin}", chosen=True, problems=[])
+
+
+def source_scan_notes(state: Any) -> list[str]:
+    """Things in the 10.8 Tables folder the scan will not pick up (.vpx in subfolders) or that would collide."""
+
+    src = (state.paths.get("source_tables") or "").strip()
+    if not src or not Path(src).is_dir():
+        return []
+    skip = {"pupvideos", "altsound", "altcolor", "music", "pinmame", "serum", "vni", "cache", "medias", "autosave", "user", "videos"}
+    top: list[str] = []
+    sub: list[str] = []
+    seen = 0
+    base_depth = len(Path(src).parts)
+    for dirpath, dirnames, filenames in os.walk(src):
+        depth = len(Path(dirpath).parts) - base_depth
+        dirnames[:] = [d for d in dirnames if d.casefold() not in skip] if depth < 3 else []
+        for f in filenames:
+            seen += 1
+            if f.casefold().endswith(".vpx"):
+                (top if depth == 0 else sub).append(os.path.relpath(os.path.join(dirpath, f), src))
+        if seen > 20000:
+            break
+    notes: list[str] = []
+    if sub and not state.options.get("recursive"):
+        eg = ", ".join(sub[:3])
+        notes.append(
+            f"{len(sub)} .vpx file(s) in subfolders are not part of the scan (Scan subfolders is off), for example {eg}. "
+            "If they are real tables, turn on Scan subfolders; if they sit in DMD or asset folders, ignore this."
+        )
+    names: dict[str, int] = {}
+    for rel in top + sub:
+        stem = Path(rel).stem.casefold()
+        names[stem] = names.get(stem, 0) + 1
+    dup = sorted(k for k, v in names.items() if v > 1)
+    if dup:
+        notes.append(
+            f"{len(dup)} table name(s) exist in more than one folder (for example {', '.join(dup[:3])}). "
+            "In the folder-per-table layout two tables with one name would land in the same folder: check them before migrating."
+        )
+    return notes
+
+
 def compute_steps(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str, Any]]:
     """The steps in wizard order, each with a state, a summary, a "To do" list and its Gather / Decide text."""
 
+    choose.restore(state, data)
     raw = {s["id"]: s for s in _compute_steps_raw(core, state, data)}
+    raw["layout"] = _layout_step(core, state, data)
+    if not raw["layout"]["chosen"] and raw["install"]["state"] != "done":
+        raw["install"]["summary"] = "Choose your layout first (step 3)."
+    raw["migrate"]["notes"] = source_scan_notes(state)
     where = where_runs(data)
     ticks = data["steps"]
     out: list[dict[str, Any]] = []
@@ -593,8 +690,26 @@ def compute_steps(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str,
     return out
 
 
+def persist_layout_config(core: Any, state: Any) -> None:
+    """Write the chosen folders into the config file too, so a restart or the original page sees them."""
+
+    cfg = Path(state.config_path)
+    layout = lay.layout_from_paths(state.paths)
+    if not layout.root:
+        return
+    try:
+        existing = cfg.read_text(encoding="utf-8") if cfg.is_file() else ""
+        merged = core.merge_ini_section(existing, "vpx109", {"root": layout.root, "pref_path": layout.pref_value})
+        if layout.tables:
+            merged = core.merge_ini_section(merged, "paths", {"dest_tables": layout.tables})
+        core._atomic_write_bytes(cfg, merged.encode("utf-8"))
+    except OSError:
+        pass  # the status file already has the choice
+
+
 def state_payload(core: Any, state: Any) -> dict[str, Any]:
     data = load_status(state)
+    choose.restore(state, data)
     return {
         "steps": compute_steps(core, state, data),
         "ui": data.get("ui", {}),
@@ -604,6 +719,8 @@ def state_payload(core: Any, state: Any) -> dict[str, Any]:
         "zip_path": data.get("steps", {}).get("install_zip", {}).get("path", ""),
         "settings": data.get("settings", {}),
         "where": where_runs(data),
+        "layout": data.get("layout") or {},
+        "layout_kind": lay.layout_from_paths(state.paths).kind,
         "current": data.get("ui", {}).get("current", ""),
     }
 
@@ -733,17 +850,57 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         job.cancel.set()
         return {"ok": True}
 
+    if path == "/api/guide/layout-detect":
+        return choose.detect(core, state)
+    if path == "/api/guide/layout-check":
+        return choose.check(core, state, str(body.get("kind") or ""), str(body.get("root") or ""), str(body.get("tables") or ""))
+    if path == "/api/guide/layout-set":
+        data = load_status(state)
+        res = choose.apply(core, state, data, str(body.get("kind") or ""), str(body.get("root") or ""), str(body.get("tables") or ""), _now())
+        save_status(core, state, data)
+        persist_layout_config(core, state)
+        return {"check": res, "state": state_payload(core, state)}
+    if path == "/api/guide/release-info":
+        return inst.fetch_release(str(body.get("version") or ""))
+    if path == "/api/guide/download":
+        info = inst.fetch_release(str(body.get("version") or ""))
+        if info.get("error"):
+            raise ValueError(str(info["error"]))
+        folder = str(body.get("folder") or "").strip().strip('"')
+        dest = Path(folder) if folder else inst.default_download_dir()
+
+        def dl_work(progress: Callable[[int, int, str], None], cancelled: Callable[[], bool]) -> Any:
+            got = inst.download_release(info, dest, progress, cancelled)
+            data2 = load_status(state)
+            data2["steps"]["install_zip"] = {"path": str(got), "at": _now()}
+            save_status(core, state, data2)
+            return {"path": str(got)}
+
+        job.start("download", dl_work)
+        return {"started": True, "asset": info.get("asset"), "size": info.get("size")}
+
     if path in {"/api/guide/install-plan", "/api/guide/install-execute"}:
-        root = str(body.get("root") or "").strip()
         zip_path = str(body.get("zip_path") or "").strip().strip('"')
+        data0 = load_status(state)
+        choose.restore(state, data0)
+        decided = data0.get("layout") if isinstance(data0.get("layout"), dict) else {}
+        root = str(decided.get("root") or "").strip() or lay.layout_from_paths(state.paths).root
         if not root:
-            raise ValueError("Choose the install folder first.")
-        with state.lock:
-            state.paths["vpx109_root"] = root
-            state.paths["vpx109_pref_path"] = ""  # follows the install folder
+            root = str(body.get("root") or "").strip()
+            if not root:
+                raise ValueError("Choose your layout first (step 3).")
+            with state.lock:  # no layout chosen: the old behaviour, a unified install in this folder
+                state.paths["vpx109_root"] = root
+                state.paths["vpx109_pref_path"] = ""
         inputs = inst.inputs_from_paths(core, root, zip_path, state.paths)
         plan = inst.plan_install(core, inputs)
+        if body.get("verify") and plan.sha256 and plan.version:
+            status, text = inst.checksum_status(plan.sha256, inst.fetch_release(plan.version))
+            plan.checksum = {"status": status, "text": text}  # type: ignore[attr-defined]
+            if status == "mismatch":
+                plan.errors.append(text)
         payload = inst.plan_to_dict(plan)
+        payload["checksum"] = getattr(plan, "checksum", None)
         if path.endswith("install-plan"):
             return payload
         _need_idle(state)
@@ -756,9 +913,9 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         def work(progress: Callable[[int, int, str], None], cancelled: Callable[[], bool]) -> Any:
             log = inst.execute_install(core, plan, config_path=cfg, progress=progress)
             with state.lock:
-                lay_new = lay.layout_from_values(root, "")
+                lay_new = inst.layout_of(inputs, root)
                 state.paths["vpx109_root"] = lay_new.root
-                state.paths["vpx109_pref_path"] = lay_new.pref_path
+                state.paths["vpx109_pref_path"] = lay_new.pref_value
                 if not state.paths.get("dest_tables") or state.paths["dest_tables"] == core.DEFAULT_DEST_TABLES:
                     state.paths["dest_tables"] = lay_new.tables
             data = load_status(state)
@@ -770,7 +927,7 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"started": True}
 
     if path in {"/api/guide/popper-plan", "/api/guide/popper-apply", "/api/guide/popper-manual"}:
-        layout = lay.layout_from_values(state.paths.get("vpx109_root", ""), state.paths.get("vpx109_pref_path", ""))
+        layout = lay.layout_from_paths(state.paths)
         db = state.paths.get("source_popper_db", "")
         media_root = state.paths.get("source_popper_media", "")
         media = lay.join_path(media_root, "Visual Pinball X") if media_root else ""
@@ -800,7 +957,7 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("PUPDatabase.db was not found.")
         if not body.get("confirm"):
             raise ValueError("Confirm first: this hides the 10.8 emulator in Popper (after a backup).")
-        layout = lay.layout_from_values(state.paths.get("vpx109_root", ""), state.paths.get("vpx109_pref_path", ""))
+        layout = lay.layout_from_paths(state.paths)
         backup, names = pop.hide_old_emulators(Path(db), layout)
         return {"ok": True, "backup": str(backup), "hidden": names}
     if path == "/api/guide/setting":
@@ -828,8 +985,8 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "kept": str(keep)}
 
     if path == "/api/guide/removal-check":
-        layout = lay.layout_from_values(state.paths.get("vpx109_root", ""), state.paths.get("vpx109_pref_path", ""))
-        inputs = fin.inputs_from_paths(core, layout.root, layout.pref_path, dict(state.paths))
+        layout = lay.layout_from_paths(state.paths)
+        inputs = fin.inputs_from_paths(core, layout.root, layout.pref_value, dict(state.paths))
 
         def work(progress: Callable[[int, int, str], None], cancelled: Callable[[], bool]) -> Any:
             res = fin.check(inputs, cancel=cancelled, progress=lambda n, where: progress(n, 0, f"Checked {n} files ({where})"))
@@ -841,7 +998,9 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
                 data["steps"]["remove_check"] = {"verdict": res.verdict, "at": _now()}
                 save_status(core, state, data)
                 if layout.root and Path(layout.root).is_dir():
-                    core._atomic_write_bytes(Path(layout.root) / "removal_check.html", fin.format_html(res).encode("utf-8"))
+                    report = (lay.work_dir(layout, "") / "removal_check.html") if layout.kind == "default" else Path(layout.root) / "removal_check.html"
+                    report.parent.mkdir(parents=True, exist_ok=True)
+                    core._atomic_write_bytes(report, fin.format_html(res).encode("utf-8"))
             return {"verdict": res.verdict}
 
         job.start("removal-check", work)
@@ -891,7 +1050,7 @@ class _ArgsState:
             paths = {k: str(v.path) for k, v in found.items() if v.path is not None}
         layout = lay.layout_from_args(args)
         paths["vpx109_root"] = layout.root
-        paths["vpx109_pref_path"] = layout.pref_path
+        paths["vpx109_pref_path"] = layout.pref_value
         dest = str(getattr(args, "dest_tables", "") or "")
         paths["dest_tables"] = layout.tables if layout.root and dest == core.DEFAULT_DEST_TABLES else dest
         self.paths = paths
@@ -1148,6 +1307,120 @@ def self_test(core: Any) -> None:
         assert to_cabinet("D:\\other", "Z:\\", "C:\\") == "D:\\other" and to_cabinet("Z:\\a", "", "C:\\") == "Z:\\a"
         handle_post(st, "/api/guide/setting", {"key": "where", "value": "cabinet"})
         require_cabinet(st, "/api/guide/popper-apply")
+
+        # ---- the layout step
+        old_app = os.environ.get("APPDATA")
+        os.environ["APPDATA"] = str(base / "AppData")
+        try:
+            steps = {x["id"]: x for x in compute_steps(core, st, load_status(st))}
+            assert [x["id"] for x in compute_steps(core, st, load_status(st))][:3] == ["cabinet", "before", "layout"]
+            assert steps["layout"]["state"] == "done" and "saved settings" in steps["layout"]["summary"], steps["layout"]
+
+            st2 = _FakeState(base)
+            st2.paths["vpx109_root"] = ""
+            st2.paths["vpx109_pref_path"] = ""
+            st2.paths["dest_tables"] = ""
+            s2 = {x["id"]: x for x in compute_steps(core, st2, load_status(st2))}
+            assert s2["layout"]["state"] == "todo" and s2["layout"]["recommended"] in {"unified", "default"}
+            assert s2["install"]["summary"] == "Choose your layout first (step 3)."
+            det = handle_post(st2, "/api/guide/layout-detect", {})
+            assert det["unified"]["root"] and det["default"]["tables"] and det["facts"]
+            prog = base / "Prog"
+            chk = handle_post(st2, "/api/guide/layout-check", {"kind": "default", "root": str(prog), "tables": str(base / "NewTables")})
+            assert chk["ok"] and "-PrefPath" not in chk["launch"]
+            bad = handle_post(st2, "/api/guide/layout-check", {"kind": "default", "root": str(prog), "tables": str(prog / "T")})
+            assert not bad["ok"]
+            try:
+                handle_post(st2, "/api/guide/layout-set", {"kind": "default", "root": str(prog), "tables": str(prog / "T")})
+                raise AssertionError("a bad layout must not be saved")
+            except ValueError:
+                pass
+            assert not prog.exists(), "choosing a layout creates nothing"
+            res = handle_post(st2, "/api/guide/layout-set", {"kind": "default", "root": str(prog), "tables": str(base / "NewTables")})
+            assert res["check"]["ok"] and res["state"]["layout_kind"] == "default" and res["state"]["layout"]["kind"] == "default"
+            assert st2.paths["vpx109_pref_path"] == "APPDATA" and st2.paths["dest_tables"] == str(base / "NewTables")
+            assert status_path(st2) == base / "AppData" / "VPinballX" / "VPX Migration Wizard" / STATUS_NAME and status_path(st2).is_file()
+            s2 = {x["id"]: x for x in compute_steps(core, st2, load_status(st2))}
+            assert s2["layout"]["state"] == "done" and s2["layout"]["summary"].startswith("Default: program")
+            assert "APPDATA" in Path(st2.config_path).read_text(encoding="utf-8")
+            assert s2["settings"]["state"] == "todo" and "start VPX 10.9 once" in s2["settings"]["summary"]
+            pl = handle_post(st2, "/api/guide/install-plan", {"zip_path": "nope.zip"})
+            assert pl["layout"] == "default" and not pl["ok"]
+            vals_def = handle_post(st2, "/api/guide/popper-manual", {})["values"]
+            assert "-PrefPath" not in vals_def["Launch"] and vals_def["Games folder"] == str(base / "NewTables")
+            # a new session that only has the saved config
+            st3 = _FakeState(base)
+            st3.config_path = st2.config_path
+            loaded = core.load_config_ini(Path(st2.config_path))
+            st3.paths["vpx109_root"] = loaded.vpx109["root"]
+            st3.paths["vpx109_pref_path"] = loaded.vpx109["pref_path"]
+            st3.paths["dest_tables"] = loaded.paths.get("dest_tables", "")
+            s3 = {x["id"]: x for x in compute_steps(core, st3, load_status(st3))}
+            assert s3["layout"]["summary"].startswith("Default"), s3["layout"]
+            # status file: written before the install folder existed, still found after it appears
+            st4 = _FakeState(base)
+            st4.paths["vpx109_root"] = str(base / "later")
+            st4.paths["vpx109_pref_path"] = ""
+            (base / "migration-status.json").write_text(json.dumps({"steps": {"backup": {"done": True}}, "ui": {}, "tables": {}}), encoding="utf-8")
+            assert load_status(st4)["steps"]["backup"]["done"]
+            (base / "later").mkdir()
+            assert status_path(st4) == base / "later" / STATUS_NAME and load_status(st4)["steps"]["backup"]["done"]
+            save_status(core, st4, load_status(st4))
+            assert (base / "later" / STATUS_NAME).is_file()
+            (base / "later" / STATUS_NAME).unlink()
+            (base / "migration-status.json").unlink()
+
+            # release info, download and checksum through the handlers (no network: fakes)
+            real_http, real_dl = inst._http_json, inst.download_release
+            zname = "VPinballX-10.9.0-5-eeeeeee-windows-x64-Release.zip"
+            rel = {"tag_name": "v10.9.0-5-eeeeeee", "name": "10.9 Beta", "prerelease": True, "published_at": "2026-12-12T00:00:00Z",
+                   "assets": [{"name": zname, "size": 10, "digest": "sha256:" + "ab" * 32,
+                               "browser_download_url": "https://github.com/vpinball/vpinball/releases/download/v10.9.0-5-eeeeeee/" + zname}]}
+            inst._http_json = lambda url, timeout=15: [rel] if "per_page" in url else rel
+            try:
+                ri = handle_post(st2, "/api/guide/release-info", {})
+                assert ri["asset"] == zname and ri["prerelease"] and ri["sha256"] == "ab" * 32
+
+                def fake_dl(info: dict[str, Any], dest: Path, progress: Any = None, cancelled: Any = None, opener: Any = None) -> Path:
+                    dest.mkdir(parents=True, exist_ok=True)
+                    (dest / info["asset"]).write_bytes(b"zip")
+                    return dest / info["asset"]
+
+                inst.download_release = fake_dl
+                assert handle_post(st2, "/api/guide/download", {"folder": str(base / "dl")})["started"]
+                for _ in range(400):
+                    snap = job_of(st2).snapshot()
+                    if snap["status"] != "running":
+                        break
+                    time.sleep(0.02)
+                assert snap["status"] == "done" and Path(snap["result"]["path"]).name == zname, snap
+                assert load_status(st2)["steps"]["install_zip"]["path"].endswith(zname)
+                inst._http_json = lambda url, timeout=15: (_ for _ in ()).throw(OSError("offline"))
+                assert "error" in handle_post(st2, "/api/guide/release-info", {})
+                try:
+                    handle_post(st2, "/api/guide/download", {})
+                    raise AssertionError("offline download")
+                except ValueError as exc:
+                    assert "Could not reach GitHub" in str(exc)
+            finally:
+                inst._http_json, inst.download_release = real_http, real_dl
+
+            # scan notes: .vpx the scan skips, and names that would collide
+            (base / "VP108" / "Tables" / "Alpha.FlexDMD").mkdir()
+            (base / "VP108" / "Tables" / "Alpha.FlexDMD" / "Alpha.vpx").write_bytes(b"V")
+            notes = source_scan_notes(st)
+            assert any("subfolders are not part of the scan" in n and "Alpha.FlexDMD" in n for n in notes), notes
+            assert any("more than one folder" in n for n in notes), notes
+            st.options["recursive"] = True
+            assert not any("subfolders" in n for n in source_scan_notes(st))
+            st.options["recursive"] = False
+            (base / "VP108" / "Tables" / "Alpha.FlexDMD" / "Alpha.vpx").unlink()
+            (base / "VP108" / "Tables" / "Alpha.FlexDMD").rmdir()
+        finally:
+            if old_app is None:
+                os.environ.pop("APPDATA", None)
+            else:
+                os.environ["APPDATA"] = old_app
     print("vpx109_wizard self-test passed")
 
 

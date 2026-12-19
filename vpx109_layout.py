@@ -5,11 +5,17 @@ Everything the wizard adds on top of sharkusk/vpx109-migrator lives here, so tha
 ``migrate_vpx109.py`` and ``migrate_vpx109_ui.py`` only need small hooks and upstream
 changes keep merging cleanly.  Standard library only (Python 3.9+).
 
-Layout this module works with::
+Two layouts (``kind``) are supported::
 
-    <root>\\                         VPX 10.9 program (release zip, unchanged)
-    <root>\\Settings\\10.9\\          VPinballX.ini (used with -PrefPath)
-    <root>\\Tables\\<Table>\\         migrated tables
+    unified   <root>\\                         VPX 10.9 program (release zip, unchanged)
+              <root>\\Settings\\10.9\\          VPinballX.ini (used with -PrefPath)
+              <root>\\Tables\\<Table>\\         migrated tables
+
+    default   <root>\\                         VPX 10.9 program (any folder)
+              %APPDATA%\\VPinballX\\10.9\\      VPinballX.ini (VPX's own place, no -PrefPath)
+              <tables>\\<Table>\\                migrated tables (a folder the user picks)
+
+The kind is stored in the existing ``pref_path`` setting: the value ``APPDATA`` means "default".
 """
 
 from __future__ import annotations
@@ -57,12 +63,17 @@ def same_path(a: str | Path, b: str | Path) -> bool:
 # --------------------------------------------------------------------------- layout
 
 
+APPDATA_VALUE = "APPDATA"  # stored in ``pref_path`` for the "default" layout
+
+
 @dataclass
 class Vpx109Layout:
-    """Where the single-folder 10.9 install lives."""
+    """Where the 10.9 install lives (``kind`` is ``unified`` or ``default``)."""
 
     root: str  # e.g. C:\vPinball ("" = not configured)
-    pref_path: str  # e.g. C:\vPinball\Settings\10.9
+    pref_path: str  # unified: C:\vPinball\Settings\10.9; default: "" (= %APPDATA%\VPinballX\10.9)
+    kind: str = "unified"
+    tables_dir: str = ""  # default layout only: the Tables folder the user chose
 
     @property
     def configured(self) -> bool:
@@ -74,7 +85,24 @@ class Vpx109Layout:
 
     @property
     def tables(self) -> str:
+        if self.kind == "default":
+            return self.tables_dir
         return join_path(self.root, "Tables") if self.root else ""
+
+    @property
+    def pref_value(self) -> str:
+        """What is saved in the ``pref_path`` setting."""
+
+        return APPDATA_VALUE if self.kind == "default" else self.pref_path
+
+    @property
+    def settings_dir(self) -> Path | None:
+        """The folder holding ``VPinballX.ini`` (the AppData one for the default layout)."""
+
+        if self.pref_path:
+            return Path(self.pref_path)
+        app = appdata_ini()
+        return app.parent if app is not None else None
 
     @property
     def ini(self) -> str:
@@ -119,11 +147,17 @@ def appdata_ini() -> Path | None:
     return Path(appdata) / "VPinballX" / "10.9" / INI_NAME
 
 
-def layout_from_values(root: Any = "", pref_path: Any = "") -> Vpx109Layout:
-    """Build a layout from the two settings; a root alone implies ``<root>\\Settings\\10.9``."""
+def layout_from_values(root: Any = "", pref_path: Any = "", tables: Any = "") -> Vpx109Layout:
+    """Build a layout from the settings.
+
+    A root alone implies the unified layout (``<root>\\Settings\\10.9``); ``pref_path = APPDATA`` means
+    the default layout, whose Tables folder is ``tables``.
+    """
 
     r = str(root or "").strip().strip('"')
     p = str(pref_path or "").strip().strip('"')
+    if p.casefold() in {"appdata", "%appdata%"}:
+        return Vpx109Layout(root=r, pref_path="", kind="default", tables_dir=str(tables or "").strip().strip('"'))
     if r and not p:
         p = default_pref_path(r)
     return Vpx109Layout(root=r, pref_path=p)
@@ -131,8 +165,49 @@ def layout_from_values(root: Any = "", pref_path: Any = "") -> Vpx109Layout:
 
 def layout_from_args(args: Any) -> Vpx109Layout:
     return layout_from_values(
-        getattr(args, "vpx109_root", None), getattr(args, "vpx109_pref_path", None)
+        getattr(args, "vpx109_root", None),
+        getattr(args, "vpx109_pref_path", None),
+        getattr(args, "dest_tables", None),
     )
+
+
+def layout_from_paths(paths: dict[str, str]) -> Vpx109Layout:
+    """The layout described by the web UI / config path settings."""
+
+    return layout_from_values(paths.get("vpx109_root", ""), paths.get("vpx109_pref_path", ""), paths.get("dest_tables", ""))
+
+
+def make_layout(root: str, kind: str, tables: str = "") -> Vpx109Layout:
+    """A layout of the given kind (``unified`` or ``default``)."""
+
+    if kind == "default":
+        return layout_from_values(root, APPDATA_VALUE, tables)
+    return layout_from_values(root, "")
+
+
+def appdata_base() -> Path | None:
+    app = os.environ.get("APPDATA")
+    return Path(app) / "VPinballX" if app else None
+
+
+def work_dir(layout: Vpx109Layout, name: str) -> Path:
+    """A folder the wizard writes its own files into (audit logs, reports): the install folder for the
+    unified layout, ``%APPDATA%\\VPinballX`` for the default one (the program folder may be read-only)."""
+
+    if layout.kind == "default":
+        base = appdata_base()
+        if base is not None:
+            return base / name
+    return Path(layout.root) / name
+
+
+def state_dir(layout: Vpx109Layout) -> Path | None:
+    """Where ``migration-status.json`` lives."""
+
+    if layout.kind == "default":
+        base = appdata_base()
+        return base / "VPX Migration Wizard" if base is not None else None
+    return Path(layout.root) if layout.root else None
 
 
 _active: Vpx109Layout = Vpx109Layout("", "")

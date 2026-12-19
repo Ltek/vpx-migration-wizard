@@ -66,6 +66,12 @@ class InstallInputs:
     dof_root: str = ""
     legacy_ini_candidates: list[Path] = field(default_factory=list)
     allow_non_windows: bool = False  # tests only
+    layout_kind: str = "unified"  # unified | default (see vpx109_layout)
+    tables_dir: str = ""  # default layout: the Tables folder the user chose
+
+
+def layout_of(inputs: InstallInputs, root: str) -> lay.Vpx109Layout:
+    return lay.make_layout(root, inputs.layout_kind, inputs.tables_dir)
 
 
 @dataclass
@@ -340,7 +346,7 @@ def plan_install(
         plan.errors.append("Choose the install folder first (for example C:\\vPinball).")
         return plan
     root = Path(root_s)
-    layout = lay.layout_from_values(root_s, "")
+    layout = layout_of(inputs, root_s)
 
     if sys.platform != "win32" and not inputs.allow_non_windows:
         plan.warnings.append("Preview only: installing needs Windows (NTFS).")
@@ -365,7 +371,7 @@ def plan_install(
     plan.sha256 = sha256_of(zp)
 
     # the zip must never write into folders the wizard owns or the Baller installer uses
-    clash = [t for t in tops if t.casefold() in PROTECTED_TOP or t.casefold() in {"settings", "tables"}]
+    clash = [t for t in tops if t.casefold() in PROTECTED_TOP or (layout.kind == "unified" and t.casefold() in {"settings", "tables"})]
     if clash:
         plan.errors.append(f"The zip has top-level folders that would clash with the install: {clash}.")
         return plan
@@ -386,12 +392,22 @@ def plan_install(
         plan.warnings.append(
             f"The install drive is {fs}, not NTFS. Installing works, but table hardlinks need NTFS."
         )
-    if inputs.tables_10_8 and _drive(root_s) and _drive(inputs.tables_10_8):
-        plan.same_drive_as_10_8 = _drive(root_s) == _drive(inputs.tables_10_8)
+    if layout.kind == "default":
+        if not layout.tables:
+            plan.errors.append("Choose the Tables folder for the default layout.")
+            return plan
+        low = root_s.replace("/", "\\").casefold()
+        if "\\program files" in low:
+            plan.warnings.append(
+                "C:\\Program Files needs administrator rights to write to. Start the wizard as administrator, "
+                "or choose a folder outside Program Files."
+            )
+    if inputs.tables_10_8 and _drive(layout.tables) and _drive(inputs.tables_10_8):
+        plan.same_drive_as_10_8 = _drive(layout.tables) == _drive(inputs.tables_10_8)
         if not plan.same_drive_as_10_8:
             plan.warnings.append(
-                "The install folder is on a different drive than your 10.8 tables, so the table "
-                "step must use Copy (hardlinks only work on one drive)."
+                "The 10.9 Tables folder is on a different drive than your 10.8 tables, so the table "
+                "step must use Copy (hardlinks only work on one drive). Nothing in 10.8 is moved."
             )
 
     plan.update = (root / lay.EXE_NAME).is_file()
@@ -412,15 +428,20 @@ def plan_install(
         else:
             plan.rows.append(InstallRow("NEW", str(root / top)))
     if plan.update:
-        plan.rows.append(InstallRow("KEEP", str(root / "Settings"), "never touched"))
-        plan.rows.append(InstallRow("KEEP", str(root / "Tables"), "never touched"))
+        if layout.kind == "unified":
+            plan.rows.append(InstallRow("KEEP", str(root / "Settings"), "never touched"))
+            plan.rows.append(InstallRow("KEEP", str(root / "Tables"), "never touched"))
         if plan.previous_exists:
             plan.warnings.append(
                 f"{root / '_previous'} already holds an older update. It is kept; delete it yourself "
                 "when you no longer need it."
             )
 
-    ini = Path(layout.pref_path) / lay.INI_NAME
+    sdir = layout.settings_dir
+    if sdir is None:
+        plan.errors.append("Cannot find %APPDATA% for the settings folder.")
+        return plan
+    ini = sdir / lay.INI_NAME
     if ini.is_file():
         plan.rows.append(InstallRow("SKIP", str(ini), "already exists; only the folders below are merged"))
         plan.settings_source = "existing"
@@ -440,14 +461,19 @@ def plan_install(
     if not inputs.popper_db:
         plan.warnings.append("No PUPDatabase.db found: PUPFolder is not set.")
 
-    cmd = root / LAUNCHER_NAME
-    if cmd.is_file() and LAUNCHER_MARK not in _read(cmd):
-        plan.rows.append(InstallRow("SKIP", str(cmd), "exists and is not ours; not overwritten"))
+    if layout.kind == "unified":
+        cmd = root / LAUNCHER_NAME
+        if cmd.is_file() and LAUNCHER_MARK not in _read(cmd):
+            plan.rows.append(InstallRow("SKIP", str(cmd), "exists and is not ours; not overwritten"))
+        else:
+            plan.rows.append(InstallRow("CREATE", str(cmd), "launcher with -PrefPath"))
+        plan.rows.append(
+            InstallRow("CREATE", "Desktop\\" + SHORTCUT_NAME, "shortcut to the launcher (skipped if it fails)")
+        )
     else:
-        plan.rows.append(InstallRow("CREATE", str(cmd), "launcher with -PrefPath"))
-    plan.rows.append(
-        InstallRow("CREATE", "Desktop\\" + SHORTCUT_NAME, "shortcut to the launcher (skipped if it fails)")
-    )
+        plan.rows.append(
+            InstallRow("CREATE", "Desktop\\" + SHORTCUT_NAME, "shortcut to the program (skipped if it fails)")
+        )
     plan.rows.append(InstallRow("INFO", "Popper", "emulator values are shown after the install"))
     return plan
 
@@ -465,6 +491,7 @@ def plan_to_dict(plan: InstallPlan) -> dict[str, Any]:
         "warnings": list(plan.warnings),
         "unpack_bytes": plan.unpack_bytes,
         "settings_source": plan.settings_source,
+        "layout": layout_of(plan.inputs, plan.root).kind if plan.inputs else "unified",
         "rows": [{"action": r.action, "path": r.path, "note": r.note} for r in plan.rows],
     }
 
@@ -529,7 +556,9 @@ def seed_settings(core: Any, plan: InstallPlan, layout: lay.Vpx109Layout) -> lis
     """Create/merge ``Settings\\10.9``; returns log lines."""
 
     log: list[str] = []
-    pref = Path(layout.pref_path)
+    pref = layout.settings_dir
+    if pref is None:
+        raise OSError("Cannot find %APPDATA% for the settings folder.")
     pref.mkdir(parents=True, exist_ok=True)
     ini = pref / lay.INI_NAME
     if not ini.is_file():
@@ -592,6 +621,8 @@ def write_launcher(layout: lay.Vpx109Layout) -> str:
 
 
 def make_shortcut(layout: lay.Vpx109Layout) -> str:
+    """A Desktop shortcut: to the launcher (unified layout) or to the program itself (default layout)."""
+
     if sys.platform != "win32":
         return "shortcut skipped (not Windows)"
     desktop = Path(os.environ.get("USERPROFILE", "")) / "Desktop"
@@ -605,7 +636,7 @@ def make_shortcut(layout: lay.Vpx109Layout) -> str:
         "$s.TargetPath='{tgt}';$s.WorkingDirectory='{wd}';$s.IconLocation='{ico}';$s.Save()"
     ).format(
         lnk=str(link).replace("'", "''"),
-        tgt=str(Path(layout.root) / LAUNCHER_NAME).replace("'", "''"),
+        tgt=str(Path(layout.root) / (LAUNCHER_NAME if layout.pref_path else lay.EXE_NAME)).replace("'", "''"),
         wd=layout.root.replace("'", "''"),
         ico=str(Path(layout.root) / lay.EXE_NAME).replace("'", "''"),
     )
@@ -619,7 +650,7 @@ def make_shortcut(layout: lay.Vpx109Layout) -> str:
 def save_vpx109_config(core: Any, config_path: Path, layout: lay.Vpx109Layout) -> str:
     existing = config_path.read_text(encoding="utf-8") if config_path.is_file() else ""
     merged = core.merge_ini_section(
-        existing, "vpx109", {"root": layout.root, "pref_path": layout.pref_path}
+        existing, "vpx109", {"root": layout.root, "pref_path": layout.pref_value}
     )
     core._atomic_write_bytes(config_path, merged.encode("utf-8"))
     return f"saved [vpx109] in {config_path}"
@@ -644,7 +675,7 @@ def execute_install(
     if blockers:
         raise OSError("Close these programs first: " + ", ".join(blockers))
     root = Path(plan.root)
-    layout = lay.layout_from_values(plan.root, "")
+    layout = layout_of(plan.inputs, plan.root) if plan.inputs else lay.layout_from_values(plan.root, "")
     log: list[str] = []
     root.mkdir(parents=True, exist_ok=True)
     staging = root / ".staging" / plan.version
@@ -697,7 +728,8 @@ def execute_install(
 
     say(0, 1, "Settings...")
     log.extend(seed_settings(core, plan, layout))
-    log.append(write_launcher(layout))
+    if layout.kind == "unified":
+        log.append(write_launcher(layout))
     log.append(make_shortcut(layout))
     marker = {
         "version": plan.version,
@@ -742,9 +774,12 @@ def inputs_from_paths(
                 dof_root = dof.display_root
         except Exception:  # discovery is best effort
             dof_root = ""
+    chosen = lay.layout_from_values(root, paths.get("vpx109_pref_path", ""), paths.get("dest_tables", ""))
     return InstallInputs(
         root=root,
         zip_path=zip_path,
+        layout_kind=chosen.kind,
+        tables_dir=chosen.tables_dir,
         source_dirs=sources,
         tables_10_8=str(p("source_tables") or ""),
         popper_db=str(p("source_popper_db") or ""),
@@ -760,6 +795,8 @@ def inputs_from_args(core: Any, args: Any) -> InstallInputs:
     if not any(paths.values()):
         found = core.discover_cabinet(scan_root=None, explicit_popper_db=None)
         paths = {k: str(v.path) for k, v in found.items() if v.path is not None}
+    paths["vpx109_pref_path"] = str(getattr(args, "vpx109_pref_path", "") or "")  # APPDATA = the default layout
+    paths["dest_tables"] = str(getattr(args, "dest_tables", "") or "")
     return inputs_from_paths(
         core, str(args.install_vpx109), str(getattr(args, "vpx109_zip", "") or ""), paths
     )
@@ -771,7 +808,7 @@ def run_install_cli(core: Any, args: Any) -> int:
     print(format_plan_cli(plan))
     if not plan.ok:
         return 2
-    layout = lay.layout_from_values(plan.root, "")
+    layout = layout_of(inputs, plan.root)
     if not getattr(args, "execute", False):
         print("\n[DRY-RUN] Nothing was written. Add --execute to install.")
         print(format_popper_manual(layout, inputs))
@@ -808,6 +845,148 @@ def format_popper_manual(layout: lay.Vpx109Layout, inputs: InstallInputs) -> str
     out += [f"  {k + ':':<16} {v}" for k, v in popper_values(layout, inputs).items()]
     out.append("  Then run Games Manager > Scan for new games on the new emulator.")
     return "\n".join(out)
+
+
+# --------------------------------------------------------------------------- GitHub release info and download
+
+RELEASES_URL = "https://api.github.com/repos/vpinball/vpinball/releases"
+RELEASES_PAGE = "https://github.com/vpinball/vpinball/releases"
+
+
+def _http_json(url: str, timeout: int = 15) -> Any:
+    """GET a GitHub API url and parse the JSON (replaced by tests)."""
+
+    import urllib.request
+
+    req = urllib.request.Request(
+        url, headers={"User-Agent": "vpx-migration-wizard", "Accept": "application/vnd.github+json"}
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 - fixed https GitHub URLs
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _release_summary(rel: dict[str, Any]) -> dict[str, Any] | None:
+    """The Windows BGFX x64 asset of a GitHub release, or ``None`` when it has none."""
+
+    for asset in rel.get("assets") or []:
+        name = str(asset.get("name") or "")
+        m = ZIP_RE.match(name)
+        if not m:
+            continue
+        digest = str(asset.get("digest") or "")
+        sha = digest.split(":", 1)[1].lower() if digest.lower().startswith("sha256:") else ""
+        url = str(asset.get("browser_download_url") or "")
+        if not url.startswith("https://github.com/vpinball/vpinball/releases/download/"):
+            continue
+        return {
+            "tag": str(rel.get("tag_name") or ""),
+            "name": str(rel.get("name") or ""),
+            "prerelease": bool(rel.get("prerelease")),
+            "published": str(rel.get("published_at") or "")[:10],
+            "page": str(rel.get("html_url") or RELEASES_PAGE),
+            "version": m.group("version"),
+            "asset": name,
+            "size": int(asset.get("size") or 0),
+            "sha256": sha,
+            "url": url,
+        }
+    return None
+
+
+def fetch_release(version: str = "", http: Callable[[str], Any] | None = None) -> dict[str, Any]:
+    """Release info for ``version`` (as in the zip name) or the newest 10.9 release.
+
+    Returns ``{"error": ...}`` when GitHub cannot be reached; the wizard works without it.
+    """
+
+    get = http or _http_json
+    try:
+        if version:
+            rel = get(f"{RELEASES_URL}/tags/v{version}")
+            found = _release_summary(rel) if isinstance(rel, dict) else None
+        else:
+            found = None
+            for rel in get(f"{RELEASES_URL}?per_page=20"):
+                if rel.get("draft"):
+                    continue
+                cand = _release_summary(rel)
+                if cand is not None:
+                    found = cand
+                    break
+    except Exception as exc:  # noqa: BLE001 - offline, rate limit, bad JSON: all just "could not check"
+        return {"error": f"Could not reach GitHub ({exc}). Download the file from {RELEASES_PAGE} yourself."}
+    if found is None:
+        return {"error": f"No Windows x64 release zip was found on GitHub. See {RELEASES_PAGE}."}
+    return found
+
+
+def checksum_status(zip_sha: str, info: dict[str, Any]) -> tuple[str, str]:
+    """``(status, text)``: ``match``, ``mismatch`` or ``unknown`` (could not check)."""
+
+    if info.get("error"):
+        return "unknown", str(info["error"])
+    want = str(info.get("sha256") or "")
+    if not want:
+        return "unknown", "GitHub does not list a checksum for this file."
+    if want.lower() == zip_sha.lower():
+        return "match", f"Matches the SHA-256 GitHub lists for {info.get('asset', 'this release')}."
+    return "mismatch", (
+        f"Does NOT match the SHA-256 GitHub lists for {info.get('asset', 'this release')}. "
+        "Download the file again; do not install this copy."
+    )
+
+
+def download_release(
+    info: dict[str, Any],
+    dest_dir: Path,
+    progress: Callable[[int, int, str], None] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+    opener: Callable[[str], Any] | None = None,
+) -> Path:
+    """Download the asset in ``info`` into ``dest_dir`` and check its SHA-256; returns the zip path."""
+
+    import urllib.request
+
+    url = str(info.get("url") or "")
+    name = str(info.get("asset") or "")
+    if not url.startswith("https://github.com/vpinball/vpinball/releases/download/") or not ZIP_RE.match(name):
+        raise OSError("Not a VPX 10.9 release download.")
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    final = dest_dir / name
+    part = dest_dir / (name + ".part")
+    req = urllib.request.Request(url, headers={"User-Agent": "vpx-migration-wizard"})
+    h = hashlib.sha256()
+    try:
+        with (opener or (lambda u: urllib.request.urlopen(req, timeout=60)))(url) as resp, open(part, "wb") as out:  # noqa: S310
+            total = int(resp.headers.get("Content-Length") or info.get("size") or 0)
+            done = 0
+            while True:
+                chunk = resp.read(1024 * 1024)
+                if not chunk:
+                    break
+                if cancelled is not None and cancelled():
+                    raise OSError("Download cancelled.")
+                out.write(chunk)
+                h.update(chunk)
+                done += len(chunk)
+                if progress is not None:
+                    progress(done, total, f"Downloading {name}: {done // (1024 * 1024)} of {max(total // (1024 * 1024), 1)} MB")
+        want = str(info.get("sha256") or "").lower()
+        if want and h.hexdigest().lower() != want:
+            raise OSError("The downloaded file does not match the SHA-256 GitHub lists; it was deleted. Try again.")
+        os.replace(part, final)
+    except Exception:
+        try:
+            part.unlink()
+        except OSError:
+            pass
+        raise
+    return final
+
+
+def default_download_dir() -> Path:
+    home = os.environ.get("USERPROFILE") or str(Path.home())
+    return Path(home) / "Downloads"
 
 
 # --------------------------------------------------------------------------- self test
@@ -999,6 +1178,106 @@ def _run_checks(core: Any, base: Path) -> None:
     vals = popper_values(lay.layout_from_values(str(root), ""), inp)
     assert vals["Games folder"].endswith("Tables") and "-PrefPath" in vals["Launch"]
     assert "Visual Pinball X" in vals["Media folder"]
+
+    # ---- default layout: program anywhere, settings in AppData, tables where the user says
+    prog = base / "progs" / "VPX109"
+    tbl = base / "mytables"
+    appini = base / "AppData" / "VPinballX" / "10.9" / lay.INI_NAME
+    assert not appini.exists()
+    inp_d = InstallInputs(**{**inp.__dict__, "root": str(prog), "zip_path": str(zpath), "layout_kind": "default", "tables_dir": str(tbl)})
+    pd = plan_install(core, inp_d, process_lister=none_running, fs_type=ntfs)
+    assert pd.ok, pd.errors
+    assert any(r.action == "CREATE" and r.path == str(appini) for r in pd.rows), [r.path for r in pd.rows]
+    assert not any(LAUNCHER_NAME in r.path for r in pd.rows) and not any(r.action == "KEEP" for r in pd.rows)
+    assert plan_to_dict(pd)["layout"] == "default"
+    no_tables = plan_install(core, InstallInputs(**{**inp_d.__dict__, "tables_dir": ""}), process_lister=none_running, fs_type=ntfs)
+    assert not no_tables.ok and "Tables folder" in no_tables.errors[0]
+    cfg_d = base / "default.ini"
+    execute_install(core, pd, config_path=cfg_d, process_lister=none_running)
+    assert (prog / lay.EXE_NAME).read_bytes() == b"EXE1"
+    assert not (prog / "Settings").exists() and not (prog / LAUNCHER_NAME).exists() and not (prog / lay.INI_NAME).exists()
+    ini_d = appini.read_text(encoding="utf-8")
+    assert "SyncMode = 1" in ini_d and str(tbl) in ini_d and "PUPFolder" in ini_d, ini_d
+    loaded = core.load_config_ini(cfg_d).vpx109
+    assert loaded["root"] == str(prog) and loaded["pref_path"] == "APPDATA"
+    dl = lay.layout_from_values(loaded["root"], loaded["pref_path"], str(tbl))
+    assert dl.kind == "default" and dl.tables == str(tbl) and "-PrefPath" not in dl.launch_line()
+    vals_d = popper_values(dl, inp_d)
+    assert vals_d["Games folder"] == str(tbl) and "-PrefPath" not in vals_d["Launch"]
+    # inputs_from_paths reads the kind from the saved settings
+    from_paths = inputs_from_paths(core, str(prog), "", {"vpx109_pref_path": "APPDATA", "dest_tables": str(tbl)})
+    assert from_paths.layout_kind == "default" and from_paths.tables_dir == str(tbl)
+
+    # ---- GitHub release info, checksum and download (no network: fakes)
+    real_sha = sha256_of(zpath)
+    rel = {
+        "tag_name": "v10.9.0-1-aaaaaaa", "name": "Visual Pinball X 10.9.0 Beta 2", "prerelease": True,
+        "published_at": "2026-12-12T15:14:20Z", "html_url": "https://github.com/vpinball/vpinball/releases/tag/v10.9.0-1-aaaaaaa",
+        "assets": [
+            {"name": "VPinballX-10.9.0-1-aaaaaaa-linux-x64-Release.tar.gz", "size": 1, "digest": "sha256:00",
+             "browser_download_url": "https://github.com/vpinball/vpinball/releases/download/v10.9.0-1-aaaaaaa/x.tar.gz"},
+            {"name": zpath.name, "size": zpath.stat().st_size, "digest": "sha256:" + real_sha.upper(),
+             "browser_download_url": "https://github.com/vpinball/vpinball/releases/download/v10.9.0-1-aaaaaaa/" + zpath.name},
+        ],
+    }
+    seen: list[str] = []
+
+    def fake_http(url: str) -> Any:
+        seen.append(url)
+        return [{"draft": True, "assets": []}, {"tag_name": "v10.8.1", "assets": []}, rel] if "per_page" in url else rel
+
+    info = fetch_release("", http=fake_http)
+    assert info["asset"] == zpath.name and info["sha256"] == real_sha and info["prerelease"] and info["version"] == "10.9.0-1-aaaaaaa"
+    assert fetch_release("10.9.0-1-aaaaaaa", http=fake_http)["tag"] == "v10.9.0-1-aaaaaaa" and seen[-1].endswith("/tags/v10.9.0-1-aaaaaaa")
+    assert checksum_status(real_sha, info)[0] == "match"
+    assert checksum_status("0" * 64, info)[0] == "mismatch" and "not install" in checksum_status("0" * 64, info)[1]
+
+    def offline(url: str) -> Any:
+        raise OSError("offline")
+
+    gone = fetch_release("", http=offline)
+    assert "error" in gone and checksum_status(real_sha, gone)[0] == "unknown"
+    assert "error" in fetch_release("", http=lambda url: [{"assets": []}])
+    evil = dict(rel, assets=[{"name": zpath.name, "size": 1, "digest": "", "browser_download_url": "https://evil.example/" + zpath.name}])
+    assert "error" in fetch_release("", http=lambda url: evil if "tags" in url else [evil])
+
+    class _Resp:
+        def __init__(self, data: bytes) -> None:
+            self.data, self.pos = data, 0
+            self.headers = {"Content-Length": str(len(data))}
+
+        def __enter__(self) -> "_Resp":
+            return self
+
+        def __exit__(self, *exc: Any) -> bool:
+            return False
+
+        def read(self, n: int) -> bytes:
+            chunk = self.data[self.pos:self.pos + n]
+            self.pos += n
+            return chunk
+
+    ticks: list[int] = []
+    got = download_release(info, base / "dl", progress=lambda a, b, m: ticks.append(a), opener=lambda u: _Resp(zpath.read_bytes()))
+    assert got.read_bytes() == zpath.read_bytes() and ticks and not list((base / "dl").glob("*.part"))
+    bad_info = dict(info, sha256="0" * 64)
+    try:
+        download_release(bad_info, base / "dl2", opener=lambda u: _Resp(zpath.read_bytes()))
+        raise AssertionError("a wrong checksum must fail")
+    except OSError as exc:
+        assert "does not match" in str(exc)
+    assert not list((base / "dl2").glob("*")), "nothing is left behind after a failed download"
+    try:
+        download_release(dict(info, url="https://evil.example/x.zip"), base / "dl3", opener=lambda u: _Resp(b""))
+        raise AssertionError("only GitHub release downloads are allowed")
+    except OSError:
+        pass
+    try:
+        download_release(info, base / "dl4", cancelled=lambda: True, opener=lambda u: _Resp(zpath.read_bytes()))
+        raise AssertionError("cancel")
+    except OSError as exc:
+        assert "cancelled" in str(exc)
+    assert not list((base / "dl4").glob("*"))
 
 
 if __name__ == "__main__":

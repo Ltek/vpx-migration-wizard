@@ -13,6 +13,7 @@ from __future__ import annotations
 import filecmp
 import html
 import os
+import sys
 import re
 import sqlite3
 import stat
@@ -52,6 +53,7 @@ class FinishInputs:
     popper_media: str = ""
     pupvideos: str = ""
     dof_root: str = ""
+    settings_ini: str = ""  # the VPinballX.ini VPX reads (the AppData one for the default layout)
 
 
 @dataclass
@@ -383,11 +385,29 @@ def link_pointers(root: Path, folders: list[Path], dof_root: str, cancel: Callab
 # --------------------------------------------------------------------------- main check
 
 
+def registered_vpinmame() -> str:
+    """The folder of the VPinMAME that Windows has registered (its COM server), or ``""``."""
+
+    if sys.platform != "win32":
+        return ""
+    try:
+        import winreg  # type: ignore[import-not-found]
+
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, r"VPinMAME.Controller\CLSID") as k:
+            clsid = str(winreg.QueryValueEx(k, "")[0])
+        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, rf"CLSID\{clsid}\InprocServer32") as k:
+            dll = str(winreg.QueryValueEx(k, "")[0])
+        return str(Path(dll).parent)
+    except (OSError, ImportError, ValueError):
+        return ""
+
+
 def check(
     inputs: FinishInputs,
     *,
     cancel: Callable[[], bool] | None = None,
     progress: Callable[[int, str], None] | None = None,
+    vpinmame_lookup: Callable[[], str] | None = None,
 ) -> FinishResult:
     res = FinishResult()
     sources = top_level_sources([p for p in inputs.source_dirs if p.is_dir()])
@@ -440,7 +460,7 @@ def check(
                 res.safe_to_delete.append(str(src))
 
     # still pointing into 10.8
-    pref = Path(inputs.pref_path) / lay.INI_NAME if inputs.pref_path else None
+    pref = Path(inputs.settings_ini) if inputs.settings_ini else (Path(inputs.pref_path) / lay.INI_NAME if inputs.pref_path else None)
     if pref is not None:
         res.pointers.extend(scan_ini_pointers(pref, folders))
     if tables is not None:
@@ -457,6 +477,20 @@ def check(
         )
     if inputs.root:
         res.pointers.extend(link_pointers(Path(inputs.root), folders, inputs.dof_root, cancel))
+    vpm = (vpinmame_lookup or registered_vpinmame)()
+    if vpm:
+        for src in sources:
+            if inside(vpm, src):
+                res.pointers.append(
+                    Finding(
+                        "VPinMAME registration",
+                        f"VPinMAME is registered at {vpm}, inside the 10.8 folder {src}. VPX 10.9's PinMAME plugin falls back to "
+                        "it (ROMs, NVRAM, settings) for any table that has no pinmame folder of its own.",
+                        "Make sure every table you play has its own pinmame folder in 10.9, or re-register VPinMAME from a folder "
+                        "outside 10.8 before deleting it.",
+                    )
+                )
+                break
     return res
 
 
@@ -464,7 +498,7 @@ def inputs_from_paths(core: Any, root: str, pref_path: str, paths: dict[str, str
     def p(key: str) -> str:
         return (paths.get(key) or "").strip()
 
-    layout = lay.layout_from_values(root, pref_path)
+    layout = lay.layout_from_values(root, pref_path, paths.get("dest_tables", ""))
     sources: list[Path] = []
     for key in (
         "source_vpx", "source_tables", "source_music", "source_user", "source_scripts", "source_pov",
@@ -481,9 +515,11 @@ def inputs_from_paths(core: Any, root: str, pref_path: str, paths: dict[str, str
                 dof_root = dof.display_root
         except Exception:
             dof_root = ""
+    sdir = layout.settings_dir
     return FinishInputs(
         root=layout.root,
         pref_path=layout.pref_path,
+        settings_ini=str(sdir / lay.INI_NAME) if (sdir is not None and layout.configured) else "",
         tables_dir=p("dest_tables") or layout.tables,
         source_dirs=sources,
         source_tables=p("source_tables"),
@@ -594,11 +630,12 @@ def run_cli(core: Any, args: Any) -> int:
     layout = lay.layout_from_args(args)
     if paths["dest_tables"] == core.DEFAULT_DEST_TABLES and layout.root:
         paths["dest_tables"] = layout.tables
-    inputs = inputs_from_paths(core, layout.root, layout.pref_path, paths)
+    inputs = inputs_from_paths(core, layout.root, layout.pref_value, paths)
     res = check(inputs)
     print(format_cli(res))
     if layout.root and Path(layout.root).is_dir():
-        report = Path(layout.root) / "removal_check.html"
+        report = lay.work_dir(layout, "") / "removal_check.html" if layout.kind == "default" else Path(layout.root) / "removal_check.html"
+        report.parent.mkdir(parents=True, exist_ok=True)
         core._atomic_write_bytes(report, format_html(res).encode("utf-8"))
         print(f"\nReport: {report}")
     return 0 if res.verdict.startswith("yes") else 3
@@ -734,6 +771,26 @@ def self_test() -> None:
         assert r0.notes and r0.only_files > 0 and r0.verdict != "yes"
         # cancelled
         assert check(inputs, cancel=lambda: True).cancelled
+
+        # VPinMAME registered inside the 10.8 folder is a pointer; one outside is not
+        vin = check(rb_inputs := FinishInputs(
+            root=str(bal), pref_path=str(bal / "Settings" / "10.9"), tables_dir=str(bal / "Tables"),
+            source_dirs=[bal / "VisualPinball"], source_tables=str(bal / "VisualPinball" / "Tables"),
+        ), vpinmame_lookup=lambda: str(bal / "VisualPinball" / "VPinMAME"))
+        assert any(f.where == "VPinMAME registration" for f in vin.pointers), vin.pointers
+        vout = check(rb_inputs, vpinmame_lookup=lambda: str(base / "elsewhere" / "VPinMAME"))
+        assert not any(f.where == "VPinMAME registration" for f in vout.pointers)
+        assert not any(f.where == "VPinMAME registration" for f in check(rb_inputs, vpinmame_lookup=lambda: "").pointers)
+
+        # default layout: the AppData ini is the one checked for pointers into 10.8
+        appini = base / "appdata" / "VPinballX" / "10.9" / lay.INI_NAME
+        appini.parent.mkdir(parents=True)
+        appini.write_text(f"[Frontend]\nTableFolders = {bal / 'VisualPinball' / 'Tables'}\n", encoding="utf-8")
+        dres = check(FinishInputs(
+            root=str(bal / "P"), pref_path="", settings_ini=str(appini), tables_dir=str(bal / "Tables"),
+            source_dirs=[bal / "VisualPinball"], source_tables=str(bal / "VisualPinball" / "Tables"),
+        ), vpinmame_lookup=lambda: "")
+        assert any("VPinballX.ini" in f.where or "TableFolders" in f.detail for f in dres.pointers), dres.pointers
     print("vpx109_finish self-test passed")
 
 

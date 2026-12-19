@@ -52,6 +52,16 @@ PAGE = r"""<!doctype html>
   .nav { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:16px; padding-top:12px; border-top:1px solid var(--border); }
   .nav .spacer { flex:1; }
   .decision { border:1px solid var(--border); border-radius:8px; padding:10px 12px; margin:8px 0 12px; background:var(--card2); }
+  .cards2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:12px; margin:8px 0 12px; }
+  .lcard { display:block; border:1px solid var(--border); border-radius:10px; padding:12px 14px; background:var(--card2); cursor:pointer; }
+  .lcard:hover { border-color:var(--accent); }
+  .lcard.sel { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset; background:#162033; }
+  .lcard h4 { margin:0 0 4px; font-size:17px; }
+  .lcard ul { margin:6px 0 0; padding-left:18px; } .lcard li { margin:3px 0; }
+  .rec { font-size:11px; padding:1px 8px; border-radius:20px; border:1px solid var(--ok); color:var(--ok); margin-left:6px; vertical-align:middle; }
+  .lrow { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; }
+  .lrow > span.lab { min-width:150px; }
+  .chip { font-size:13px; padding:2px 9px; border-radius:20px; background:var(--btn); border:1px solid var(--border); cursor:pointer; color:var(--text); }
   iframe.legacy { width:100%; min-height:380px; border:1px solid var(--border); border-radius:8px; background:var(--bg); }
   .num { color:var(--muted); min-width:18px; }
   .badge { font-size:12px; padding:2px 9px; border-radius:20px; border:1px solid var(--border); white-space:nowrap; }
@@ -265,18 +275,109 @@ BODY.cabinet = async (s, el) => {
   }
   fitFrame(el.querySelector('#legacy-frame'));
 };
+const KIND_LABEL = {unified:'Unified', default:'Default'};
+let LAYOUT = {vals:null, kind:'', timer:null};
+BODY.layout = async (s, el) => {
+  const det = await api('/api/guide/layout-detect', {});
+  const chosen = S.layout && S.layout.kind ? S.layout : null;
+  if (!LAYOUT.vals) {
+    LAYOUT.vals = {unified:{root:det.unified.root, tables:det.unified.tables}, default:{root:det.default.root, tables:det.default.tables}};
+    if (chosen) LAYOUT.vals[chosen.kind] = {root:chosen.root, tables:chosen.tables};
+    LAYOUT.kind = (chosen && chosen.kind) || det.recommended;
+  }
+  const rec = k => k === det.recommended ? '<span class="rec">Suggested for you</span>' : '';
+  el.innerHTML = `
+    <div class="decision"><h3>What the wizard found on this PC</h3><ul style="margin:0;padding-left:18px">${det.facts.map(f => `<li>${esc(f)}</li>`).join('')}</ul>
+      <p class="small muted" style="margin:8px 0 0">${esc(det.why)}</p></div>
+    <p><strong>Which folder structure do you want for VPX 10.9?</strong> Nothing is created or moved by this step, and your 10.8 files are never touched.</p>
+    <div class="cards2">
+      <label class="lcard" data-kind="default"><input type="radio" name="lk" value="default"> <h4 style="display:inline">Default${rec('default')}</h4>
+        <div class="muted small">VPX's own layout, the one its authors recommend.</div>
+        <ul><li>The program sits in a folder of its own (any folder you choose).</li>
+          <li>Settings live in <code>%APPDATA%\\VPinballX\\10.9</code>, VPX's standard place.</li>
+          <li>Tables live in a folder you choose.</li>
+          <li>VPX starts with no extra options, so any tool can launch it.</li></ul></label>
+      <label class="lcard" data-kind="unified"><input type="radio" name="lk" value="unified"> <h4 style="display:inline">Unified${rec('unified')}</h4>
+        <div class="muted small">Everything under one top-level folder.</div>
+        <ul><li>Program, <code>Settings\\10.9</code> and <code>Tables</code> all inside one folder.</li>
+          <li>One folder to back up or copy to another PC.</li>
+          <li>Started with <code>-PrefPath</code>: the wizard writes <code>VPinballX.cmd</code> and the Popper launch line for you.</li>
+          <li>This is <em>not</em> the old "legacy" layout VPX discourages: every table still gets its own folder and settings stay per version.</li></ul></label>
+    </div>
+    <div class="decision" id="lay-fields"></div>
+    <div id="lay-preview"></div>
+    <div class="row"><button id="lay-use" class="primary" disabled>Use this layout</button><span id="lay-msg" class="muted small"></span></div>
+    <p class="muted small">You can change the folders later. If VPX is already installed, a new choice does not move it: the next install goes to the new folders and you move or delete the old ones yourself.</p>`;
+  const fields = el.querySelector('#lay-fields');
+  const drawFields = () => {
+    const v = LAYOUT.vals[LAYOUT.kind], sug = det[LAYOUT.kind];
+    const chip = (k, val) => val && val !== v[k] ? `<button type="button" class="chip" data-fill="${k}" data-v="${esc(val)}">Use ${esc(val)}</button>` : '';
+    fields.innerHTML = LAYOUT.kind === 'default' ? `
+      <h3>Folders for the Default layout</h3>
+      <div class="lrow"><span class="lab">Program folder</span><input type="text" id="lf-root" value="${esc(v.root)}"> ${chip('root', sug.root)}</div>
+      <div class="lrow"><span class="lab">Tables folder</span><input type="text" id="lf-tables" value="${esc(v.tables)}"> ${chip('tables', sug.tables)}</div>
+      <div class="small muted">Type any folder you like. A different drive is allowed: the table step then uses Copy instead of Hardlink.</div>` : `
+      <h3>Folder for the Unified layout</h3>
+      <div class="lrow"><span class="lab">Top-level folder</span><input type="text" id="lf-root" value="${esc(v.root)}"> ${chip('root', sug.root)}</div>
+      <div class="small muted">Tables will be in <code>&lt;folder&gt;\\Tables</code> and settings in <code>&lt;folder&gt;\\Settings\\10.9</code>. Type any folder you like; a different drive from your 10.8 tables means Copy instead of Hardlink.</div>`;
+    fields.querySelectorAll('input[type=text]').forEach(inp => inp.addEventListener('input', () => {
+      v.root = fields.querySelector('#lf-root').value; if (LAYOUT.kind === 'default') v.tables = fields.querySelector('#lf-tables').value;
+      schedule();
+    }));
+    fields.querySelectorAll('.chip').forEach(c => c.addEventListener('click', () => { v[c.dataset.fill] = c.dataset.v; drawFields(); preview(); }));
+  };
+  const paintKind = () => {
+    el.querySelectorAll('.lcard').forEach(c => { c.classList.toggle('sel', c.dataset.kind === LAYOUT.kind); c.querySelector('input').checked = c.dataset.kind === LAYOUT.kind; });
+  };
+  const preview = async () => {
+    const v = LAYOUT.vals[LAYOUT.kind];
+    const r = await api('/api/guide/layout-check', {kind:LAYOUT.kind, root:v.root, tables:v.tables});
+    const hl = r.hardlink === true ? '<span class="ok">Hardlinks are possible: the tables stay on the same drive as your 10.8 tables.</span>'
+      : r.hardlink === false ? '<span class="warn">Different drive: the table step will use Copy.</span>' : '<span class="muted">Hardlinks: the wizard cannot tell for these folders.</span>';
+    el.querySelector('#lay-preview').innerHTML = `<div class="decision"><h3>What this layout looks like</h3>
+      <pre>${esc(r.tree.join('\n'))}</pre>
+      ${r.launch ? `<div class="small">Popper / launch line: <code>${esc(r.launch)}</code></div>` : ''}
+      <div class="small">Settings: <code>${esc(r.settings)}</code></div>
+      <div class="small">${hl}${r.free_gb != null ? ` Free space there: ${r.free_gb} GB.` : ''}</div>
+      ${r.errors.map(e => `<div class="err">${esc(e)}</div>`).join('')}${r.warnings.map(w => `<div class="warn">${esc(w)}</div>`).join('')}</div>`;
+    el.querySelector('#lay-use').disabled = !r.ok;
+    const cur = S.layout && S.layout.kind === LAYOUT.kind && S.layout.root === v.root.trim() && (LAYOUT.kind === 'unified' || S.layout.tables === v.tables.trim());
+    el.querySelector('#lay-msg').textContent = cur ? 'This is your current layout.' : '';
+  };
+  const schedule = () => { clearTimeout(LAYOUT.timer); LAYOUT.timer = setTimeout(() => guard(preview), 350); };
+  el.querySelectorAll('.lcard').forEach(c => c.addEventListener('click', e => { if (e.target.tagName === 'INPUT') return; LAYOUT.kind = c.dataset.kind; paintKind(); drawFields(); preview(); }));
+  el.querySelectorAll('input[name=lk]').forEach(r => r.addEventListener('change', () => { LAYOUT.kind = r.value; paintKind(); drawFields(); preview(); }));
+  el.querySelector('#lay-use').addEventListener('click', () => guard(async () => {
+    const v = LAYOUT.vals[LAYOUT.kind];
+    await api('/api/guide/layout-set', {kind:LAYOUT.kind, root:v.root, tables:v.tables});
+    LAYOUT.vals = null;
+    banner('Layout saved: ' + KIND_LABEL[LAYOUT.kind] + '. Nothing was created or moved.', 'ok');
+    await render();
+  }));
+  paintKind(); drawFields(); await preview();
+};
+
 BODY.install = async (s, el) => {
-  const p = S.paths;
-  el.innerHTML = `<p>Download <code>VPinballX-10.9.*-windows-x64-Release.zip</code> (BGFX x64) from the VPX 10.9 release page, then point the wizard at it.</p>
-    <div class="row"><span style="min-width:120px">Install folder</span><input type="text" id="in-root" placeholder="C:\\vPinball" value="${esc(p.vpx109_root || '')}"></div>
+  const lay = S.layout && S.layout.root ? S.layout : null;
+  const root = lay ? lay.root : (S.paths.vpx109_root || '');
+  const kind = lay ? lay.kind : (S.layout_kind || 'unified');
+  el.innerHTML = `<div class="decision"><h3>Your layout</h3>
+      ${root ? `<p style="margin:0"><strong>${KIND_LABEL[kind]}</strong>: program in <code>${esc(root)}</code>${kind === 'default' ? `, settings in <code>%APPDATA%\\VPinballX\\10.9</code>, tables in <code>${esc(S.paths.dest_tables)}</code>` : `, settings in <code>Settings\\10.9</code>, tables in <code>Tables</code>`}.</p>`
+        : '<p class="warn" style="margin:0">Choose your layout first (step 3).</p>'}
+      <div class="row"><button id="in-change">${root ? 'Change layout' : 'Choose layout'}</button></div></div>
+    <h3>The VPX 10.9 release zip</h3>
+    <p class="small muted">VPX 10.9 for Windows is a ZIP, not an installer (no EXE or MSI). The wizard unpacks it into your layout, keeps your settings and tables on updates, and puts the old program in <code>_previous</code>.
+      Use the file named <code>VPinballX-10.9.…-windows-x64-Release.zip</code> (the BGFX 64-bit build). The "Legacy" zips are the old editor builds and are refused.</p>
+    <div class="decision" id="rel-box"><span class="muted">Looking up the newest 10.9 release on GitHub...</span></div>
     <div class="row"><span style="min-width:120px">Release zip</span><input type="text" id="in-zip" placeholder="C:\\Users\\you\\Downloads\\VPinballX-10.9.0-...-windows-x64-Release.zip" value="${esc(S.zip_path || '')}"></div>
-    <div class="row"><button id="in-preview">Preview</button>
+    <div class="row"><button id="in-preview" ${root ? '' : 'disabled'}>Preview</button>
       <label><input type="checkbox" id="in-confirm"> I reviewed the plan</label>
       <button id="in-go" class="primary" disabled>Install / update</button></div>
     <div id="in-plan"></div>`;
+  el.querySelector('#in-change').addEventListener('click', () => gotoStep('layout'));
   const go = el.querySelector('#in-go'), conf = el.querySelector('#in-confirm');
   conf.addEventListener('change', () => go.disabled = !(conf.checked && installPlan && installPlan.ok));
-  const payload = () => ({root: el.querySelector('#in-root').value.trim(), zip_path: el.querySelector('#in-zip').value.trim()});
+  const payload = () => ({root, zip_path: el.querySelector('#in-zip').value.trim(), verify:true});
   el.querySelector('#in-preview').addEventListener('click', () => guard(async () => {
     installPlan = await api('/api/guide/install-plan', payload());
     renderInstallPlan(el.querySelector('#in-plan'));
@@ -287,6 +388,16 @@ BODY.install = async (s, el) => {
     watchJob(async () => { await render(); });
   }));
   if (installPlan) renderInstallPlan(el.querySelector('#in-plan'));
+  api('/api/guide/release-info', {}).then(r => {
+    const box = el.querySelector('#rel-box'); if (!box) return;
+    if (r.error) { box.innerHTML = `<span class="warn">${esc(r.error)}</span> <a href="https://github.com/vpinball/vpinball/releases" target="_blank" rel="noopener">Open the releases page</a>`; return; }
+    box.innerHTML = `<div>Newest on GitHub: <strong>${esc(r.name || r.tag)}</strong> ${r.prerelease ? '<span class="badge b-attention">pre-release (beta)</span>' : ''} <span class="muted">${esc(r.published)}</span></div>
+      <div class="small">File: <code>${esc(r.asset)}</code> (${fmt(r.size)})${r.sha256 ? ` &middot; SHA-256 <code>${esc(r.sha256.slice(0, 16))}&hellip;</code>` : ''}</div>
+      <div class="row"><button id="rel-dl" class="primary">Download it for me</button>
+        <a href="${esc(r.page)}" target="_blank" rel="noopener">Open the release page</a>
+        <span class="small muted">It goes to your Downloads folder and is checked against the checksum GitHub lists.</span></div>`;
+    box.querySelector('#rel-dl').addEventListener('click', () => guard(async () => { await api('/api/guide/download', {}); watchJob(async () => { installPlan = null; await render(); }); }));
+  }).catch(() => {});
 };
 let planFilter = 'all', planText = '';
 function renderInstallPlan(el) {
@@ -295,6 +406,7 @@ function renderInstallPlan(el) {
   const rows = pl.rows.filter(r => (planFilter === 'all' || r.action === planFilter) && (!planText || (r.path + ' ' + r.note).toLowerCase().includes(planText)));
   el.innerHTML = `<div>${pl.version ? `Release <strong>${esc(pl.version)}</strong> (${pl.update ? 'update' : 'new install'}).` : ''}
       ${pl.sha256 ? `<div class="small muted">Zip SHA-256 <code>${esc(pl.sha256)}</code>: compare it with the one GitHub lists next to the download.</div>` : ''}</div>
+    ${pl.checksum ? `<div class="small ${pl.checksum.status === 'match' ? 'ok' : pl.checksum.status === 'mismatch' ? 'err' : 'muted'}">Checksum: ${esc(pl.checksum.text)}</div>` : ''}
     ${pl.errors.map(e => `<div class="err">Error: ${esc(e)}</div>`).join('')}
     ${pl.warnings.map(w => `<div class="warn">Warning: ${esc(w)}</div>`).join('')}
     <div class="pills">${acts.map(a => `<button class="pill ${planFilter === a ? 'active' : ''}" data-a="${esc(a)}">${esc(a)}${a === 'all' ? ' (' + pl.rows.length + ')' : ' (' + pl.rows.filter(r => r.action === a).length + ')'}</button>`).join('')}
@@ -307,7 +419,9 @@ function renderInstallPlan(el) {
 }
 
 BODY.settings = async (s, el) => {
-  el.innerHTML = `<p>${esc(s.summary)}</p><div class="row"><button id="st-check">Run the Health Check</button></div><div id="st-out"></div>`;
+  el.innerHTML = `<p>${esc(s.summary)}</p>
+    <div class="decision"><h3>First start of VPX 10.9</h3><p class="small" style="margin:0">The first time VPX 10.9 starts it shows its own setup wizard (display mode, which screen is which, cabinet size, table folders) and can import settings from an earlier install. Start it once from ${S.layout_kind === 'default' ? 'its exe or the Desktop shortcut' : '<code>VPinballX.cmd</code> or the Desktop shortcut'}, finish that setup (or dismiss it with "Don't ask again"), close VPX, then run the Health Check here.</p></div>
+    <div class="row"><button id="st-check">Run the Health Check</button></div><div id="st-out"></div>`;
   el.querySelector('#st-check').addEventListener('click', () => guard(async () => {
     const res = await api('/api/check-vpx109-ini', {ini_path:'', paths:{vpx109_root:S.paths.vpx109_root, vpx109_pref_path:S.paths.vpx109_pref_path}});
     renderHealth(el.querySelector('#st-out'), res.vpx109_ini_check);
@@ -375,6 +489,7 @@ BODY.migrate = async (s, el) => {
   const remote = S.where !== 'cabinet';
   el.innerHTML = `<p class="muted small">Scan, choose the tables, then migrate. Tables go to <code>${esc(S.paths.dest_tables || '(set the destination below)')}</code>.
     Hardlink caution: a linked file is one file while 10.8 and 10.9 both exist. Do not edit a linked file in place with another tool (backglass editor, PuP-pack editor, a text editor on a .vbs); replace it instead.</p>
+    ${(s.notes || []).map(n => `<div class="notice">${esc(n)}</div>`).join('')}
     ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, and a destination folder on this PC. Then copy the finished <code>Tables</code> folder onto the cabinet and do the install, settings and Popper steps there. Hardlinks need one local NTFS drive.</div>' : ''}
     <iframe class="legacy" id="legacy-frame" title="Scan and migrate" src="/legacy?embed=1&section=migrate"></iframe>`;
   fitFrame(el.querySelector('#legacy-frame'));

@@ -79,6 +79,10 @@ def parse_audit_log(text: str) -> dict[str, Any]:
 
 
 def audit_pref_dir(layout: lay.Vpx109Layout) -> Path:
+    """``<root>\\Settings\\audit`` (unified layout) or ``%APPDATA%\\VPinballX\\audit-settings`` (default layout)."""
+
+    if layout.kind == "default":
+        return lay.work_dir(layout, "audit-settings")
     return Path(layout.root) / "Settings" / "audit"
 
 
@@ -87,7 +91,8 @@ def prepare_audit_pref(core: Any, layout: lay.Vpx109Layout) -> Path:
 
     folder = audit_pref_dir(layout)
     folder.mkdir(parents=True, exist_ok=True)
-    real = Path(layout.pref_path) / lay.INI_NAME
+    sdir = layout.settings_dir
+    real = (sdir / lay.INI_NAME) if sdir is not None else Path(lay.INI_NAME)
     text = real.read_text(encoding="utf-8", errors="replace") if real.is_file() else ""
     text = core.merge_ini_section(text, "Global", {"EnableLog": "1"})
     core._atomic_write_bytes(folder / lay.INI_NAME, text.encode("utf-8"))
@@ -170,7 +175,7 @@ def run_one(
         parsed = parse_audit_log(out_text)
         if parsed["status"] == "failed":
             parsed["findings"] = ["The log has no 'Table audit:' block (VPX did not audit this table)."]
-    audit_dir = Path(layout.root) / "Audit"
+    audit_dir = lay.work_dir(layout, "Audit")
     audit_dir.mkdir(parents=True, exist_ok=True)
     safe = re.sub(r'[<>:"/\\|?*]', "_", stem)
     log_out = audit_dir / f"{safe}.log"
@@ -198,7 +203,7 @@ def handle_post(
 ) -> dict[str, Any]:
     if path != "/api/guide/audit-run":
         raise ValueError("Unknown request.")
-    layout = lay.layout_from_values(state.paths.get("vpx109_root", ""), state.paths.get("vpx109_pref_path", ""))
+    layout = lay.layout_from_paths(state.paths)
     if not layout.root or not (Path(layout.root) / lay.EXE_NAME).is_file():
         raise ValueError("Install VPX 10.9 first (step 3): the audit runs the installed VPX.")
     blockers = inst.running_blockers()
