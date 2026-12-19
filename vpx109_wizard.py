@@ -566,7 +566,7 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
         return [
             {"text": "Layout chosen (step 3)", "hint": "Change it in step 3.", "done": bool(layout.root)},
             {"text": "Release zip chosen", "hint": "Let the wizard download it, or enter the file you downloaded.", "done": bool(ticks.get("install_zip", {}).get("path")) or exe},
-            {"text": "VPX 10.9 installed", "hint": "Preview, tick \"I reviewed the plan\", then Install.", "done": exe},
+            {"text": "VPX 10.9 installed", "hint": "Click Review Plan, tick \"Plan Reviewed & Approved\", then Install.", "done": exe},
         ]
     if sid == "settings":
         sdir = layout.settings_dir

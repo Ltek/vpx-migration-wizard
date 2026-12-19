@@ -82,6 +82,12 @@ PAGE = r"""<!doctype html>
   table.issues th { cursor:default; }
   table.issues td:first-child { width:32%; } table.issues td { font-size:14px; }
   ul.files { margin:4px 0 0; padding-left:18px; max-height:220px; overflow:auto; } ul.files li { margin:2px 0; }
+  button.btn-pending { background:var(--warn); border-color:var(--warn); color:#0d1117; font-weight:600; }
+  button.btn-done { background:#1a7f37; border-color:var(--ok); color:#fff; font-weight:600; }
+  table.fixes td, table.fixes th { padding:8px 10px; font-size:14px; }
+  table.fixes th { cursor:default; }
+  table.fixes td.ck { width:36px; text-align:center; }
+  table.fixes .kv { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; white-space:nowrap; }
   .notice { padding:10px 12px; border-radius:8px; border:1px solid var(--warn); background:#2d2610; margin:10px 0; }
   .nav { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:12px; padding:10px 0; border-top:1px solid var(--border); border-bottom:1px solid var(--border); }
   .nav .spacer { flex:1; }
@@ -397,26 +403,37 @@ BODY.install = async (s, el, x) => {
   el.innerHTML = `<div class="small">${root ? `<strong>${KIND_LABEL[kind]}</strong> layout: program in <code>${esc(root)}</code>${kind === 'default' ? `, tables in <code>${esc(S.paths.dest_tables)}</code>` : ''}. <a href="#" id="in-change">Change</a>` : '<span class="warn">Choose your layout first (step 3).</span> <a href="#" id="in-change">Choose</a>'}</div>
     <div class="decision" id="rel-box"><span class="muted">Looking up the newest 10.9 release on GitHub...</span></div>
     <div class="lrow"><span class="lab">Release zip</span><input type="text" id="in-zip" placeholder="C:\\Users\\you\\Downloads\\VPinballX-10.9.0-...-windows-x64-Release.zip" value="${esc(S.zip_path || '')}"></div>
-    <div class="row"><button id="in-preview" ${root ? '' : 'disabled'}>Preview</button>
-      <label><input type="checkbox" id="in-confirm"> I reviewed the plan</label>
+    <div class="row"><button id="in-preview" class="btn-pending" ${root ? '' : 'disabled'}>Review Plan</button>
+      <label id="in-confirm-lab" class="muted"><input type="checkbox" id="in-confirm" disabled> Plan Reviewed &amp; Approved</label>
       <button id="in-go" class="primary" disabled>Install / update</button></div>`;
   x.below.innerHTML = '<div id="in-plan"></div>';
   x.adv.innerHTML = `<p>VPX 10.9 for Windows is a ZIP, not an installer (no EXE or MSI). The wizard unpacks it into your layout, keeps your settings and tables on updates, and puts the replaced program files in <code>_previous</code>.</p>
     <p>Use the file named <code>VPinballX-10.9.\u2026-windows-x64-Release.zip</code> (the BGFX 64-bit build). The "Legacy" zips are the old editor builds and are refused. The zip's SHA-256 is compared with the one GitHub lists; a mismatch stops the install.</p>`;
   el.querySelector('#in-change').addEventListener('click', e => { e.preventDefault(); gotoStep('layout'); });
   const go = el.querySelector('#in-go'), conf = el.querySelector('#in-confirm');
-  conf.addEventListener('change', () => go.disabled = !(conf.checked && installPlan && installPlan.ok));
+  const rv = el.querySelector('#in-preview'), lab = el.querySelector('#in-confirm-lab');
+  const paint = () => {
+    const have = !!(installPlan && installPlan.ok);
+    conf.disabled = !have; if (!have) conf.checked = false;
+    lab.classList.toggle('muted', !have);
+    rv.className = conf.checked ? 'btn-done' : 'btn-pending';
+    go.disabled = !(conf.checked && have);
+  };
+  conf.addEventListener('change', paint);
   const payload = () => ({root, zip_path: el.querySelector('#in-zip').value.trim(), verify:true});
   el.querySelector('#in-preview').addEventListener('click', () => guard(async () => {
     installPlan = await api('/api/guide/install-plan', payload());
+    conf.checked = false;
     renderInstallPlan(x.below.querySelector('#in-plan'));
-    go.disabled = !(conf.checked && installPlan.ok);
+    paint();
   }));
+  el.querySelector('#in-zip').addEventListener('input', () => { installPlan = null; x.below.querySelector('#in-plan').innerHTML = ''; paint(); });
   go.addEventListener('click', () => guard(async () => {
     await api('/api/guide/install-execute', Object.assign(payload(), {confirm:true}));
     watchJob(async () => { await render(); });
   }));
   if (installPlan) renderInstallPlan(x.below.querySelector('#in-plan'));
+  paint();
   api('/api/guide/release-info', {}).then(r => {
     const box = el.querySelector('#rel-box'); if (!box) return;
     if (r.error) { box.innerHTML = `<span class="warn">${esc(r.error)}</span> <a href="https://github.com/vpinball/vpinball/releases" target="_blank" rel="noopener">Open the releases page</a>`; return; }
@@ -458,16 +475,24 @@ BODY.settings = async (s, el, x) => {
 function renderHealth(el, chk) {
   if (!chk) { el.innerHTML = '<p class="muted">No result.</p>'; return; }
   const warns = (chk.warnings || []).map(w => `<div class="warn">Warning: ${esc(w)}</div>`).join('');
-  if (!chk.exists) { el.innerHTML = `${warns}<p class="warn">No VPinballX.ini found at <code>${esc(chk.ini_path || chk.pref_ini || '')}</code>. Install VPX 10.9 (step 3) and start it once.</p>`; return; }
+  if (!chk.exists) { el.innerHTML = `${warns}<p class="warn">No VPinballX.ini found at <code>${esc(chk.ini_path || chk.pref_ini || '')}</code>. Install VPX 10.9 (step 4) and start it once.</p>`; return; }
   const fixes = (chk.fixes || []).filter(f => f.needs_fix);
-  el.innerHTML = `${warns}<p><code>${esc(chk.ini_path)}</code></p>
+  const name = t => String(t).replace(/\s*\(.*\)\s*$/, '');
+  const kv = (sec, o) => Object.keys(o || {}).length ? Object.entries(o).map(([k, v]) => `<div class="kv">${esc(k)} = ${v === '' || v == null ? '<span class="muted">(not set)</span>' : esc(v)}</div>`).join('') : '<span class="muted">(not set)</span>';
+  const now = f => { const o = {}; for (const k of Object.keys(f.updates || {})) o[k] = (f.current || {})[k] ?? ''; return o; };
+  el.innerHTML = `${warns}<div class="small muted">Checked <code>${esc(chk.ini_path)}</code></div>
     ${chk.can_save_to_pref ? `<div class="row"><button id="st-save">Save this file as ${esc(chk.pref_ini)}</button></div>` : ''}
-    ${fixes.length ? `<p>${fixes.length} recommended fix(es). A timestamped backup is made first.</p>
-      <div class="pills">${fixes.map(f => `<label><input type="checkbox" class="fixchk" data-id="${esc(f.id)}" ${f.tier === 1 ? 'checked' : ''}> ${esc(f.title)}</label>`).join('')}</div>
-      <button id="st-apply" class="primary">Apply selected fixes</button>` : '<p class="ok">Nothing to fix.</p>'}`;
+    ${fixes.length ? `<div class="decision"><h3>${fixes.length} setting${fixes.length === 1 ? '' : 's'} to fix</h3>
+      <table class="fixes"><thead><tr><th>Fix</th><th>Setting</th><th>Why</th><th>Now</th><th>Will be</th></tr></thead><tbody>
+      ${fixes.map(f => `<tr><td class="ck"><input type="checkbox" class="fixchk" data-id="${esc(f.id)}" ${f.tier === 1 ? 'checked' : ''} aria-label="${esc(name(f.title))}"></td>
+        <td><strong>${esc(name(f.title))}</strong><div class="small ${f.tier === 1 ? 'ok' : 'muted'}">${f.tier === 1 ? 'Recommended' : 'Optional'}</div><div class="small muted">[${esc(f.section)}]</div></td>
+        <td>${esc(f.reason)}</td><td>${kv(f.section, now(f))}</td><td>${kv(f.section, f.updates)}</td></tr>`).join('')}</tbody></table>
+      <div class="row"><button id="st-apply" class="primary">Apply ticked fixes</button><span class="muted small">A dated backup of the file is made first.</span></div></div>`
+      : '<p class="ok">\u2713 Nothing to fix.</p>'}`;
   const apply = el.querySelector('#st-apply');
   if (apply) apply.addEventListener('click', () => guard(async () => {
     const ids = Array.from(el.querySelectorAll('.fixchk:checked')).map(c => c.dataset.id);
+    if (!ids.length) { banner('Tick at least one fix.', 'err'); return; }
     const res = await api('/api/fix-vpx109-ini', {ini_path: chk.ini_path, fix_ids: ids});
     banner(res.message || 'Updated.', 'ok'); await render();
   }));

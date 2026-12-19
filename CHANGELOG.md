@@ -1,5 +1,10 @@
 # Changelog
 
+## v1.0.7-ltek.8
+
+- Settings step: the Health Check results are a table: tick to fix, the setting (Recommended or Optional, and its section), why it matters, the values now, and the values after the fix. Recommended fixes are ticked; "Apply ticked fixes" asks for at least one.
+- Install step: **Review Plan** (was Preview) is yellow until you tick **Plan Reviewed & Approved** (was "I reviewed the plan"), then green. The tick box only works once a plan without errors is shown, and changing the zip clears it.
+
 ## v1.0.7-ltek.7
 
 - Step header: **Next** (row 1) and "I did this another way: mark it done" with its note (row 2) now sit at the far right of the step's title row. The Back and Re-check buttons are gone (click any step in the bar; every action re-checks the step, and "Re-check everything" stays at the top).
