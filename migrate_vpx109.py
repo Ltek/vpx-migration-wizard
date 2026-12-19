@@ -104,7 +104,7 @@ except ImportError:  # pure-Python CompoundFileReader handles .vpx and VPReg.stg
     olefile = None  # type: ignore[assignment]
 
 
-__version__ = "1.0.7-ltek.2"
+__version__ = "1.0.7-ltek.3"
 
 # Built-in Windows paths. A Popper emulator path that exists on disk is
 # preferred, and an explicit flag wins over both. Child folders follow
@@ -3972,12 +3972,14 @@ def _is_backup_source(vpx_root: Path | None = None, scan_root: Path | None = Non
         if any("backup" in part.casefold() for part in vpx_root.parts):
             return True
         drive = vpx_root.drive
+        if drive.startswith("\\\\"):  # \\server\share
+            return True
         if drive:
             try:
                 import ctypes
 
                 drive_type = ctypes.windll.kernel32.GetDriveTypeW(f"{drive}\\")  # type: ignore[attr-defined]
-                if drive_type == 2:  # DRIVE_REMOVABLE
+                if drive_type in (2, 4):  # DRIVE_REMOVABLE, DRIVE_REMOTE (a mapped network drive)
                     return True
             except Exception:
                 pass

@@ -17,11 +17,11 @@ Move a legacy **Visual Pinball X (≤ 10.8) + PinUP Popper** cabinet to **VPX 10
    - **`vpxwiz-*-portable.zip`** (slim; auto-uses `PinUPSystem\Recordings\ffmpeg.exe` if present).
    - **`vpxwiz-*-portable-ffmpeg.zip`** (bundles LGPL `tools\ffmpeg.exe` for `.mp4` → `.png` Nixie frame extraction on PCs without Popper's `ffmpeg.exe`).
 2. Extract anywhere and double-click **`run_migrator_ui.bat`**.
-3. Click **Migration guide** at the top and follow the eight steps. (The original page, **Auto-Discover → Scan Cabinet → Migrate Selected Tables**, is step 6.)
+3. The first page is the wizard: the eight steps run across the top. Click a step to see what to do, what to gather and what to decide. (Auto-Discover is step 1; **Scan Cabinet → Migrate Selected Tables** is step 6.)
 
 ### macOS / Linux / Existing Python 3.9+
 ```bash
-# Local Web UI (http://127.0.0.1), then open /guide
+# Local Web UI (http://127.0.0.1): the first page is the wizard
 python3 migrate_vpx109.py --web
 
 # Remote LAN Web UI (control your cabinet from a laptop/tablet; 6-digit PIN protected)
@@ -37,12 +37,12 @@ python3 migrate_vpx109.py --guide
 
 ## 🧭 The Migration Guide
 
-The move takes days or weeks, so the guide (button on the main page, or `/guide`) shows every step and remembers where you are in `migration-status.json` (in the install folder; kept when you update the tool).
+The move takes days or weeks, so the first page is a wizard: the steps run across the top and show which are done. Click a step and the panel below lists **To do** (items that tick themselves), the **information to gather** and the **decisions** to make, with the controls for that step. It remembers where you are in `migration-status.json` (in the install folder; kept when you update the tool). Any step can be marked done by hand, with a note, when you did it another way. The original three-stage page is still at `/legacy`.
 
 | # | Step | What it does |
 | --- | --- | --- |
-| 1 | Before you start | Backup reminder; checks that VPX and Popper are closed. |
-| 2 | Find the cabinet | Auto-Discover on the main page. |
+| 1 | Find the cabinet | Where the wizard runs (on the cabinet, remote, or a backup copy) and Auto-Discover. |
+| 2 | Before you start | Backup reminder; checks that VPX and Popper are closed. |
 | 3 | Install VPX 10.9 | Install or update from the release zip into one folder. |
 | 4 | Settings | Creates `Settings\10.9\VPinballX.ini` and runs the `VPinballX.ini` Health Check. |
 | 5 | Popper emulator | Shows the values to enter, or adds the emulator itself after a backup. |
@@ -51,6 +51,8 @@ The move takes days or weeks, so the guide (button on the main page, or `/guide`
 | 8 | Ready to remove 10.8? | The read-only check below. |
 
 Each step shows **Done**, **To do** or **Needs attention** with a one-line summary and a **Re-check** button (a table added to 10.8 turns step 6 back to *To do*). Long lists are collapsible and filterable.
+
+**Running it from another PC.** In step 1 choose *On this PC* (cabinet on a mapped drive or share) or *On a backup copy*. The wizard can then scan, report and stage tables (use Copy; hardlinks need one local NTFS drive), but the steps that change the cabinet are switched off and refused by the server: install, `VPinballX.ini` fixes, the Popper emulator and the audit. Do those on the cabinet, or mark them done by hand. Enter the drive as the *Scan root*, and the drive letter and the cabinet's own path (for example `Z:\` and `C:\`) so the Popper values it shows use the cabinet's paths. A mapped network drive or `\\server\share` path now counts as off-cabinet in the Health Check. This mode is not verified on a real cabinet; for a full run, start the wizard on the cabinet with `--lan` and use it from your PC's browser.
 
 **Table checklist.** One row per migrated table: *Played in 10.9* (from the `VPX` block 10.9 writes into the table's `.info`), **Pass** / **Fail**, thirteen problem boxes each with a "where to look" hint (won't load, ROM, DMD, backglass, PuP pack, colorization, sound, DOF, controls, graphics, high scores, Popper launch, other), a note, and a marker when a linked file in 10.8 and 10.9 has quietly separated. Filter by result, problem, audit result or notes; export to CSV to share a list of problem tables.
 

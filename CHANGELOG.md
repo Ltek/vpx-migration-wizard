@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.0.7-ltek.3
+
+- The first page is now the wizard. The eight steps run across the top with Done / To do / Needs attention, a "n of 8 done" line, and a summary strip of the choices made so far. Click a step to see its panel: **To do** (items that tick themselves from what the tool can see), **Information to gather** and **Decisions**, then that step's controls and Back / Re-check / Next. It opens on the first step that is not done and remembers the last one.
+- "Find the cabinet" is now step 1 and "Before you start" step 2 (step ids and saved progress are unchanged).
+- Steps 1 and 6 show the original scan and migrate page inside the step, restyled for reading (larger text, higher contrast). The original page is at `/legacy`; `/guide` redirects to `/`.
+- Any step can be marked done by hand, with a note ("Done (by you)").
+- Step 1 asks where the wizard runs: on the cabinet, on this PC with the cabinet on a mapped drive or share, or on a backup copy. For the last two, the steps that change the cabinet (install, `VPinballX.ini` fixes, Popper changes, audit) are switched off in the page and refused by the server, and the Popper values are shown with the cabinet's own paths (a drive-letter map you enter). Not verified on a real cabinet.
+- A mapped network drive or UNC path now counts as off-cabinet in the Health Check.
+- Fixed the placeholder text in the original page (`C:\vPinball`, `\10.9`), which showed a stray character.
+
 ## v1.0.7-ltek.2
 
 - Popper: "Hide the old 10.8 emulator" (guide step 5) sets only `Visible = 0` on your legacy Visual Pinball emulator rows after a backup, so you can delete 10.8 without Popper still listing it. Nothing is deleted; Popper must be closed.

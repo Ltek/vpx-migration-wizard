@@ -1824,7 +1824,7 @@ def render_spa_html(
     <div class="subtitle">Zero-dependency web interface &middot; Legacy VPX &lt;10.8 &rarr; VPX 10.9 per-table folders{lan_hint}</div>
   </div>
   <div class="top-actions">
-    <a href="/guide" style="margin-right:8px;"><button type="button" class="btn-primary">Migration guide</button></a>
+    <a href="/" style="margin-right:8px;"><button type="button" class="btn-primary">Back to the wizard</button></a>
     <button id="btn-load-cfg" type="button">Load Config</button>
     <button id="btn-save-cfg" type="button">Save Config</button>
     <button id="btn-quit" type="button" class="btn-danger">Stop Server</button>
@@ -1850,7 +1850,7 @@ def render_spa_html(
   </div>
 
   <div class="muted" style="font-size:12px; margin-bottom:10px;">
-    <strong>Tip:</strong> Install and launch <strong>VPX 10.9</strong> once on your cabinet before scanning so it creates <code>%APPDATA%\VPinballX\10.9\VPinballX.ini</code> with your cabinet displays &mdash; the migrator can then automatically review &amp; fix your rendering priorities, Windowed ScoreView, and DOF settings.
+    <strong>Tip:</strong> Install and launch <strong>VPX 10.9</strong> once on your cabinet before scanning so it creates <code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code> with your cabinet displays &mdash; the migrator can then automatically review &amp; fix your rendering priorities, Windowed ScoreView, and DOF settings.
   </div>
 
   <div class="lockable">
@@ -1858,14 +1858,14 @@ def render_spa_html(
       <div class="field">
         <label><span>VPX 10.9 Install Folder</span><span class="status-dot">optional: single-folder install</span></label>
         <div class="input-row">
-          <input id="path-vpx109_root" type="text" placeholder="C:\vPinball">
+          <input id="path-vpx109_root" type="text" placeholder="C:\\vPinball">
           <button type="button" class="btn-sm browse-btn" data-browse="vpx109_root" data-kind="dir">Browse&hellip;</button>
         </div>
       </div>
       <div class="field">
-        <label><span>VPX 10.9 Settings Folder (-PrefPath)</span><span class="status-dot">default: install folder\Settings\10.9</span></label>
+        <label><span>VPX 10.9 Settings Folder (-PrefPath)</span><span class="status-dot">default: install folder\\Settings\\10.9</span></label>
         <div class="input-row">
-          <input id="path-vpx109_pref_path" type="text" placeholder="C:\vPinball\Settings\10.9">
+          <input id="path-vpx109_pref_path" type="text" placeholder="C:\\vPinball\\Settings\\10.9">
           <button type="button" class="btn-sm browse-btn" data-browse="vpx109_pref_path" data-kind="dir">Browse&hellip;</button>
         </div>
       </div>
@@ -1978,7 +1978,7 @@ def render_spa_html(
       <div class="row" style="justify-content:space-between; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
         <div class="row" style="gap:6px; flex:1; min-width:260px;">
           <span class="muted" style="font-size:12px;">File:</span>
-          <input id="vpx109-ini-path" type="text" placeholder="%APPDATA%\VPinballX\10.9\VPinballX.ini" style="flex:1; min-width:220px; font-size:12px;">
+          <input id="vpx109-ini-path" type="text" placeholder="%APPDATA%\\VPinballX\\10.9\\VPinballX.ini" style="flex:1; min-width:220px; font-size:12px;">
           <button id="btn-recheck-vpx109-ini" type="button" class="btn-sm">Re-check</button>
         </div>
         <button id="btn-apply-vpx109-ini" type="button" class="btn-primary btn-sm">Apply Selected Fixes (creates backup)</button>
@@ -3320,7 +3320,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
-            if path in {"/", "/index.html"}:
+            if path in {"/", "/index.html", "/legacy"}:
                 if not self._is_authorized():
                     qs = parse_qs(parsed.query)
                     pin_q = (qs.get("pin", [""])[0] or "").strip()
@@ -3329,20 +3329,23 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         return
                     self._send_html(render_pin_login_html())
                     return
-                self._send_html(
-                    render_spa_html(
-                        state.csrf_token,
-                        lan_mode=state.lan_mode,
-                        lan_urls=state.lan_urls if self._is_loopback_client() else None,
-                    )
+                if path != "/legacy":
+                    # The first page is the wizard; the original three-stage page lives at /legacy.
+                    self._send_html(vpx109_guide_page.render_guide_html(state.csrf_token))
+                    return
+                legacy = render_spa_html(
+                    state.csrf_token,
+                    lan_mode=state.lan_mode,
+                    lan_urls=state.lan_urls if self._is_loopback_client() else None,
                 )
+                query = parse_qs(parsed.query)
+                if (query.get("embed", [""])[0] or "") == "1":
+                    legacy = vpx109_guide_page.embed_page(legacy, (query.get("section", [""])[0] or ""))
+                self._send_html(legacy)
                 return
 
             if path == "/guide":
-                if not self._is_authorized():
-                    self._send_html(render_pin_login_html())
-                    return
-                self._send_html(vpx109_guide_page.render_guide_html(state.csrf_token))
+                self._send_redirect("/")
                 return
 
             if not self._is_authorized():
@@ -3521,10 +3524,12 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     self._send_json(vpx109_wizard.handle_post(state, path, body))
                     return
                 if path == "/api/save-ini-to-pref":
+                    vpx109_wizard.require_cabinet(state, path)
                     state.set_vpx109_paths(body.get("paths"))
                     self._send_json(state.save_ini_to_pref())
                     return
                 if path == "/api/fix-vpx109-ini":
+                    vpx109_wizard.require_cabinet(state, path)
                     fix_ids = body.get("fix_ids") or []
                     if not isinstance(fix_ids, list):
                         raise ValueError("fix_ids must be a list.")
@@ -3687,7 +3692,7 @@ def run_ui_self_test() -> int:
             # 1. HTML loads and embeds CSRF token
             with urllib.request.urlopen(base + "/") as resp:
                 page = resp.read().decode("utf-8")
-                assert "VPX Migration Wizard" in page and "/guide" in page
+                assert "VPX Migration Wizard" in page and 'id="bar"' in page and "/legacy" in page
                 assert state.csrf_token in page
 
             # 2. POST without CSRF must return 403
@@ -3861,9 +3866,17 @@ def run_ui_self_test() -> int:
             assert (wiz_root / "Settings" / "10.9" / "VPinballX.ini").read_text(encoding="utf-8") == fixed_txt
 
             # 8f. Migration guide page and API
-            with urllib.request.urlopen(base + "/guide") as resp:
+            with urllib.request.urlopen(base + "/guide") as resp:  # old address: redirects to the wizard
                 guide_page = resp.read().decode("utf-8")
-                assert "Migration guide" in guide_page and state.csrf_token in guide_page
+                assert resp.geturl().rstrip("/") == base and 'id="bar"' in guide_page and state.csrf_token in guide_page
+            with urllib.request.urlopen(base + "/legacy") as resp:
+                legacy_page = resp.read().decode("utf-8")
+                assert "Cabinet Paths" in legacy_page and "Back to the wizard" in legacy_page and "wizard-embed" not in legacy_page
+            with urllib.request.urlopen(base + "/legacy?embed=1&section=paths") as resp:
+                emb = resp.read().decode("utf-8")
+                assert "wizard-embed" in emb and "#scan-panel" in emb and "paths-panel" in emb
+            with urllib.request.urlopen(base + "/legacy?embed=1&section=migrate") as resp:
+                assert "#paths-panel { display:none" in resp.read().decode("utf-8")
             try:
                 urllib.request.urlopen(
                     urllib.request.Request(base + "/api/guide/tick", data=b"{}", method="POST",
@@ -3878,8 +3891,18 @@ def run_ui_self_test() -> int:
                 state.paths["dest_tables"] = str(wiz_root / "Tables")
             gstate = json.loads(urllib.request.urlopen(base + "/api/guide/state").read().decode("utf-8"))
             assert [st["id"] for st in gstate["steps"]] == [
-                "before", "cabinet", "install", "settings", "popper", "migrate", "test", "remove"
+                "cabinet", "before", "install", "settings", "popper", "migrate", "test", "remove"
             ], gstate["steps"]
+            assert gstate["where"] == "cabinet" and all(st["items"] and st["gather"] and st["decide"] for st in gstate["steps"])
+            # remote run: the steps that change the cabinet are refused over HTTP too
+            post_json("/api/guide/setting", {"key": "where", "value": "remote"})
+            for blocked in ("/api/fix-vpx109-ini", "/api/save-ini-to-pref", "/api/guide/popper-apply"):
+                try:
+                    post_json(blocked, {"fix_ids": [], "paths": {}, "confirm": True})
+                    raise AssertionError("remote run must refuse " + blocked)
+                except urllib.error.HTTPError as err:
+                    assert err.code == 400 and b"on the cabinet" in err.read(), blocked
+            post_json("/api/guide/setting", {"key": "where", "value": "cabinet"})
             ticked = post_json("/api/guide/tick", {"key": "backup", "value": True})
             assert (wiz_root / "migration-status.json").is_file()
             assert next(st for st in ticked["steps"] if st["id"] == "before")["state"] in {"done", "attention"}

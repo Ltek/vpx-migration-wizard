@@ -34,8 +34,8 @@ STATUS_NAME = "migration-status.json"
 STATUS_VERSION = 1
 
 STEPS: list[tuple[str, str]] = [
-    ("before", "Before you start"),
     ("cabinet", "Find the cabinet"),
+    ("before", "Before you start"),
     ("install", "Install VPX 10.9"),
     ("settings", "Settings"),
     ("popper", "Popper emulator"),
@@ -61,6 +61,122 @@ PROBLEMS: list[tuple[str, str, str]] = [
     ("other", "Other", "(use the note)"),
 ]
 PROBLEM_IDS = {p[0] for p in PROBLEMS}
+
+
+# What each step panel shows besides the controls: the information to gather and the decisions to make.
+STEP_GUIDE: dict[str, dict[str, list[str]]] = {
+    "cabinet": {
+        "gather": [
+            "Where the tool runs: on the cabinet, on this PC with the cabinet on a mapped drive, or on a backup copy.",
+            "Your 10.8 VPX folder and its Tables folder.",
+            "Popper's PUPDatabase.db, the ROMs and media folders, the DirectOutput (DOF) folder.",
+            "Remote or backup only: the drive letter you see here (for example Z:\\) and the path the cabinet itself uses (for example C:\\).",
+        ],
+        "decide": [
+            "Where the tool runs (below). A remote or backup run can scan and stage tables but cannot install, change settings or edit Popper: those are done on the cabinet.",
+            "Whether the folders Auto-Discover found are the right ones.",
+        ],
+    },
+    "before": {
+        "gather": ["Where your backup is (a note for yourself)."],
+        "decide": ["Whether you have a full backup of the VPX 10.8 folder, PinUPSystem and DirectOutput. A backup tool may store hardlinked files twice; that is fine."],
+    },
+    "install": {
+        "gather": [
+            "The install folder, for example C:\\vPinball.",
+            "The VPX 10.9 release zip (VPinballX-10.9.*-windows-x64-Release.zip, BGFX x64).",
+        ],
+        "decide": [
+            "Fresh install or update of an existing folder (the plan says which).",
+            "Review the plan and tick the box before anything is written.",
+        ],
+    },
+    "settings": {
+        "gather": ["Nothing to type: the Health Check reads Settings\\10.9\\VPinballX.ini."],
+        "decide": ["Which recommended fixes to apply (the safe ones are ticked; a backup is made first)."],
+    },
+    "popper": {
+        "gather": ["The location of PUPDatabase.db (found in step 1)."],
+        "decide": [
+            "Add the emulator by hand, let the tool do it after a backup, or not use Popper.",
+            "Hide the old 10.8 emulator once you no longer launch 10.8 from Popper.",
+        ],
+    },
+    "migrate": {
+        "gather": [
+            "The source Tables folder (10.8) and the destination Tables folder (10.9).",
+            "Scan options: recursive folders, DMD positions, nix files, PuP packs.",
+        ],
+        "decide": [
+            "Copy, Hardlink (one NTFS drive only) or Move.",
+            "Which tables to migrate now; a few first is fine.",
+        ],
+    },
+    "test": {
+        "gather": ["For each table: whether you played it in 10.9 and any problem you saw."],
+        "decide": [
+            "Pass or Fail per table, with the problem boxes and a note.",
+            "Audit one table first, then all; whether new tables are audited after each migration.",
+        ],
+    },
+    "remove": {
+        "gather": ["Nothing: the check is read-only."],
+        "decide": [
+            "Rename, keep or delete the 10.8 folder. The tool never deletes it.",
+            "Delete only when the check says yes and you have played your tables in 10.9.",
+        ],
+    },
+}
+
+WHERE_CHOICES = ("cabinet", "remote", "backup")
+# Steps that write to, or run programs on, the cabinet: they cannot be done from a remote or backup run.
+CABINET_ONLY_STEPS = ("install", "settings", "popper")
+# Write actions refused unless the tool runs on the cabinet.
+CABINET_ONLY_ACTIONS = {
+    "/api/guide/install-execute": "Installing VPX 10.9",
+    "/api/guide/popper-apply": "Changing Popper's database",
+    "/api/guide/popper-hide-old": "Hiding the old Popper emulator",
+    "/api/guide/popper-restore": "Restoring Popper's database",
+    "/api/guide/audit-run": "Auditing tables (it starts VPX 10.9)",
+    "/api/fix-vpx109-ini": "Changing VPinballX.ini",
+    "/api/save-ini-to-pref": "Saving the settings file",
+}
+
+
+def where_runs(data: dict[str, Any]) -> str:
+    value = str(data.get("settings", {}).get("where") or "cabinet")
+    return value if value in WHERE_CHOICES else "cabinet"
+
+
+def require_cabinet(state: Any, path: str) -> None:
+    """Refuse a write that only makes sense on the cabinet itself (remote and backup runs)."""
+
+    what = CABINET_ONLY_ACTIONS.get(path)
+    if what is None:
+        return
+    where = where_runs(load_status(state))
+    if where != "cabinet":
+        raise ValueError(
+            f"{what} has to be done on the cabinet. You told the wizard it runs "
+            f"{'on a backup copy' if where == 'backup' else 'remotely'} (step 1), so this is switched off. "
+            "Run the wizard on the cabinet for this step."
+        )
+
+
+def _norm(p: str) -> str:
+    return str(p).replace("/", "\\")
+
+
+def to_cabinet(value: str, local_prefix: str, cabinet_prefix: str) -> str:
+    """Turn a path as seen from this PC (``Z:\\vPinball``) into the path the cabinet uses (``C:\\vPinball``)."""
+
+    lp, cp = _norm(local_prefix).rstrip("\\"), _norm(cabinet_prefix).rstrip("\\")
+    if not lp or not cp:
+        return value
+    v = _norm(value)
+    if v.casefold() == lp.casefold() or v.casefold().startswith(lp.casefold() + "\\"):
+        return cp + v[len(lp):]
+    return value
 
 
 # --------------------------------------------------------------------------- status file
@@ -296,7 +412,7 @@ def popper_has_emulator(db: str) -> bool:
         con.close()
 
 
-def compute_steps(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str, Any]]:
+def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str, Any]]:
     paths = state.paths
     ticks = data["steps"]
     layout = lay.layout_from_values(paths.get("vpx109_root", ""), paths.get("vpx109_pref_path", ""))
@@ -317,7 +433,7 @@ def compute_steps(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str,
         _step(
             "cabinet",
             "done" if vpx_ok else "todo",
-            f"10.8 tables folder found: {len(stems)} table(s)." if vpx_ok else "Find your 10.8 install (Auto-Discover on the main page).",
+            f"10.8 tables folder found: {len(stems)} table(s)." if vpx_ok else "Find your 10.8 install (Auto-Discover, below).",
         )
     )
 
@@ -390,6 +506,93 @@ def compute_steps(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str,
     return out
 
 
+def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str, Any]) -> list[dict[str, Any]]:
+    """The "To do" checklist of a step: what the tool can see is done."""
+
+    ticks = data["steps"]
+    cfg = data.get("settings", {})
+    layout = lay.layout_from_values(paths.get("vpx109_root", ""), paths.get("vpx109_pref_path", ""))
+    exe = bool(layout.root) and (Path(layout.root) / lay.EXE_NAME).is_file()
+    done = step["state"] == "done"
+    if sid == "cabinet":
+        return [
+            {"text": "Say where the tool runs", "done": "where" in cfg},
+            {"text": "10.8 VPX and Tables folders found", "done": _exists_dir(paths.get("source_vpx", "")) and _exists_dir(paths.get("source_tables", ""))},
+            {"text": "Popper database found (or you do not use Popper)", "done": bool(paths.get("source_popper_db")) or bool(ticks.get("popper_skip", {}).get("done"))},
+        ]
+    if sid == "before":
+        return [
+            {"text": "VPX and Popper are closed", "done": not inst.running_blockers()},
+            {"text": "Full backup made", "done": bool(ticks.get("backup", {}).get("done"))},
+        ]
+    if sid == "install":
+        return [
+            {"text": "Install folder chosen", "done": bool(layout.root)},
+            {"text": "Release zip chosen", "done": bool(ticks.get("install_zip", {}).get("path")) or exe},
+            {"text": "VPX 10.9 installed", "done": exe},
+        ]
+    if sid == "settings":
+        ini = Path(layout.pref_path) / lay.INI_NAME if layout.pref_path else None
+        return [
+            {"text": "Settings file exists", "done": bool(ini and ini.is_file())},
+            {"text": "Health Check has nothing left to fix", "done": done},
+        ]
+    if sid == "popper":
+        db = paths.get("source_popper_db", "")
+        return [
+            {"text": "Popper database found", "done": bool(db)},
+            {"text": "Emulator added, or Popper not used", "done": done},
+        ]
+    if sid == "migrate":
+        return [
+            {"text": "10.8 tables found", "done": step.get("total", 0) > 0},
+            {"text": "Destination folder chosen", "done": bool(paths.get("dest_tables"))},
+            {"text": "All tables migrated", "done": done},
+        ]
+    if sid == "test":
+        return [
+            {"text": "Tables migrated", "done": bool(step.get("tested_any")) or done},
+            {"text": "Every table marked Pass or Fail", "done": done},
+        ]
+    if sid == "remove":
+        verdict = str(ticks.get("remove_check", {}).get("verdict", ""))
+        return [
+            {"text": "Check run", "done": bool(verdict)},
+            {"text": "Check says yes", "done": verdict.startswith("yes")},
+        ]
+    return []
+
+
+def compute_steps(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str, Any]]:
+    """The steps in wizard order, each with a state, a summary, a "To do" list and its Gather / Decide text."""
+
+    raw = {s["id"]: s for s in _compute_steps_raw(core, state, data)}
+    where = where_runs(data)
+    ticks = data["steps"]
+    out: list[dict[str, Any]] = []
+    for sid, _label in STEPS:
+        step = raw[sid]
+        step["manual"] = False
+        step["cabinet_only"] = False
+        if where != "cabinet" and sid in CABINET_ONLY_STEPS and step["state"] != "done":
+            step["cabinet_only"] = True
+            step["state"] = "todo"
+            step["summary"] = "Do this on the cabinet: the wizard is not running there." if where == "remote" else "Do this on the cabinet after you copy the tables over."
+        manual = ticks.get(f"manual_{sid}", {})
+        if manual.get("done") and step["state"] != "done":
+            note = str(manual.get("note") or "").strip()
+            step["state"] = "done"
+            step["manual"] = True
+            step["summary"] = "Done (by you)" + (f": {note}" if note else ".")
+        if sid == "test":
+            step["tested_any"] = raw["migrate"].get("migrated", 0) > 0
+        step["items"] = _items(sid, step, state.paths, data)
+        step["gather"] = STEP_GUIDE[sid]["gather"]
+        step["decide"] = STEP_GUIDE[sid]["decide"]
+        out.append(step)
+    return out
+
+
 def state_payload(core: Any, state: Any) -> dict[str, Any]:
     data = load_status(state)
     return {
@@ -400,6 +603,8 @@ def state_payload(core: Any, state: Any) -> dict[str, Any]:
         "status_file": str(status_path(state)),
         "zip_path": data.get("steps", {}).get("install_zip", {}).get("path", ""),
         "settings": data.get("settings", {}),
+        "where": where_runs(data),
+        "current": data.get("ui", {}).get("current", ""),
     }
 
 
@@ -502,6 +707,26 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         data["ui"][str(body.get("id") or "")] = bool(body.get("open"))
         save_status(core, state, data)
         return {"ok": True}
+    if path == "/api/guide/current":
+        sid = str(body.get("id") or "")
+        if sid not in dict(STEPS):
+            raise ValueError("Unknown step.")
+        data = load_status(state)
+        data["ui"]["current"] = sid
+        save_status(core, state, data)
+        return {"ok": True}
+    if path == "/api/guide/manual-done":
+        sid = str(body.get("id") or "")
+        if sid not in dict(STEPS):
+            raise ValueError("Unknown step.")
+        data = load_status(state)
+        if body.get("value"):
+            data["steps"][f"manual_{sid}"] = {"done": True, "note": str(body.get("note") or "")[:300], "at": _now()}
+        else:
+            data["steps"].pop(f"manual_{sid}", None)
+        save_status(core, state, data)
+        return state_payload(core, state)
+    require_cabinet(state, path)
     if path == "/api/guide/table-result":
         return set_table_result(core, state, body)
     if path == "/api/guide/job-cancel":
@@ -550,7 +775,11 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         media_root = state.paths.get("source_popper_media", "")
         media = lay.join_path(media_root, "Visual Pinball X") if media_root else ""
         if path.endswith("popper-manual"):
-            return {"values": inst.popper_values(layout, inst.InstallInputs(layout.root, "", popper_media=media_root))}
+            values = inst.popper_values(layout, inst.InstallInputs(layout.root, "", popper_media=media_root))
+            cfg = load_status(state).get("settings", {})
+            if where_runs(load_status(state)) != "cabinet":
+                values = {k: to_cabinet(str(v), cfg.get("remote_local", ""), cfg.get("remote_cabinet", "")) for k, v in values.items()}
+            return {"values": values}
         if not db:
             raise ValueError("PUPDatabase.db was not found; use the manual values.")
         plan = pop.plan_popper(Path(db), layout, media)
@@ -576,10 +805,18 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "backup": str(backup), "hidden": names}
     if path == "/api/guide/setting":
         key = str(body.get("key") or "")
-        if key not in {"audit_after"}:
+        if key not in {"audit_after", "where", "remote_local", "remote_cabinet"}:
             raise ValueError("Unknown setting.")
         data = load_status(state)
-        data.setdefault("settings", {})[key] = bool(body.get("value"))
+        if key == "where":
+            value: Any = str(body.get("value") or "")
+            if value not in WHERE_CHOICES:
+                raise ValueError("Choose cabinet, remote or backup.")
+        elif key in {"remote_local", "remote_cabinet"}:
+            value = str(body.get("value") or "").strip().strip('"')[:260]
+        else:
+            value = bool(body.get("value"))
+        data.setdefault("settings", {})[key] = value
         save_status(core, state, data)
         return {"ok": True, "settings": data["settings"]}
     if path == "/api/guide/popper-restore":
@@ -848,6 +1085,69 @@ def self_test(core: Any) -> None:
             pass
         # the audit never changes the user's verdict
         assert {r["stem"]: r["result"] for r in table_rows(st, load_status(st))}["Alpha"] == "pass"
+
+        # ---- wizard front page: order, To do lists, Gather / Decide text
+        steps = compute_steps(core, st, load_status(st))
+        assert [x["id"] for x in steps] == [i for i, _ in STEPS] and steps[0]["id"] == "cabinet" and steps[1]["id"] == "before"
+        for x in steps:
+            assert x["items"] and all({"text", "done"} <= set(i) for i in x["items"]), x["id"]
+            assert x["gather"] and x["decide"] and x["manual"] is False
+        by = {x["id"]: x for x in steps}
+        assert [i["done"] for i in by["migrate"]["items"]][:2] == [True, True]
+        assert by["cabinet"]["items"][0]["done"] is False  # "where" not chosen yet
+
+        # ---- mark a step done by hand, with a note; and take it back
+        res = handle_post(st, "/api/guide/manual-done", {"id": "popper", "value": True, "note": "added on the cabinet"})
+        got = {x["id"]: x for x in res["steps"]}["popper"]
+        assert got["state"] == "done" and got["manual"] and "added on the cabinet" in got["summary"]
+        res = handle_post(st, "/api/guide/manual-done", {"id": "popper", "value": False})
+        assert {x["id"]: x for x in res["steps"]}["popper"]["manual"] is False
+        try:
+            handle_post(st, "/api/guide/manual-done", {"id": "bogus", "value": True})
+            raise AssertionError("unknown step")
+        except ValueError:
+            pass
+        handle_post(st, "/api/guide/current", {"id": "migrate"})
+        assert state_payload(core, st)["current"] == "migrate"
+
+        # ---- where the tool runs: remote and backup runs cannot write to the cabinet
+        assert state_payload(core, st)["where"] == "cabinet"
+        require_cabinet(st, "/api/guide/install-execute")  # allowed on the cabinet
+        for bad in ("elsewhere", ""):
+            try:
+                handle_post(st, "/api/guide/setting", {"key": "where", "value": bad})
+                raise AssertionError("bad where")
+            except ValueError:
+                pass
+        handle_post(st, "/api/guide/setting", {"key": "where", "value": "remote"})
+        handle_post(st, "/api/guide/setting", {"key": "remote_local", "value": "Z:\\"})
+        handle_post(st, "/api/guide/setting", {"key": "remote_cabinet", "value": "C:\\"})
+        for blocked in CABINET_ONLY_ACTIONS:
+            try:
+                require_cabinet(st, blocked)
+                raise AssertionError("not blocked: " + blocked)
+            except ValueError as exc:
+                assert "on the cabinet" in str(exc)
+        for blocked in ("/api/guide/popper-apply", "/api/guide/popper-hide-old", "/api/guide/popper-restore", "/api/guide/audit-run"):
+            try:
+                handle_post(st, blocked, {"confirm": True, "stems": None})
+                raise AssertionError("not blocked: " + blocked)
+            except ValueError as exc:
+                assert "on the cabinet" in str(exc), exc
+        require_cabinet(st, "/api/guide/removal-check")  # read-only checks stay available
+        steps = {x["id"]: x for x in compute_steps(core, st, load_status(st))}
+        assert steps["popper"]["cabinet_only"] and steps["popper"]["state"] == "todo" and "cabinet" in steps["popper"]["summary"]
+        assert not any(x["cabinet_only"] and x["state"] == "done" for x in steps.values())
+        assert steps["migrate"]["cabinet_only"] is False and steps["cabinet"]["items"][0]["done"] is True
+        # the Popper values are shown the way the cabinet sees the folders
+        rem_vals = handle_post(st, "/api/guide/popper-manual", {})["values"]
+        assert "-PrefPath" in rem_vals["Launch"]
+        assert to_cabinet("Z:\\vPinball\\Tables", "Z:\\", "C:\\") == "C:\\vPinball\\Tables"
+        assert to_cabinet("z:/vPinball", "Z:", "C:\\") == "C:\\vPinball"
+        assert to_cabinet("Z:\\vPinballX", "Z:\\vPinball", "C:\\vPinball") == "Z:\\vPinballX", "a longer folder name must not match"
+        assert to_cabinet("D:\\other", "Z:\\", "C:\\") == "D:\\other" and to_cabinet("Z:\\a", "", "C:\\") == "Z:\\a"
+        handle_post(st, "/api/guide/setting", {"key": "where", "value": "cabinet"})
+        require_cabinet(st, "/api/guide/popper-apply")
     print("vpx109_wizard self-test passed")
 
 
