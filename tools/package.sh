@@ -23,18 +23,18 @@ python3 migrate_vpx109_ui.py --self-test >/dev/null 2>&1
 
 rm -rf build release
 mkdir -p build release
-NAME="vpx-migration-wizard-v$VERSION"
+NAME="vpxwiz-$VERSION"
 
 mkdir -p "build/$NAME"
 cp "${FILES[@]}" "build/$NAME/"
 (cd build && python3 -c "import shutil,sys;shutil.make_archive('../release/$NAME','zip','.','$NAME')")
-echo "built release/$NAME.zip"
+echo "built release/$NAME-scripts.zip"
 
 if [ "${1:-}" = "--portable" ]; then
   command -v curl >/dev/null && command -v unzip >/dev/null || { echo "--portable needs curl and unzip" >&2; exit 1; }
   curl -fsSL -o build/python-embed.zip "$PYTHON_EMBED_URL"
   curl -fsSL -o build/ffmpeg-lgpl.zip "$FFMPEG_LGPL_URL"
-  PORT="$NAME-win64-portable"
+  PORT="$NAME-portable"
   mkdir -p "build/$PORT/python"
   cp "${FILES[@]}" "build/$PORT/"
   unzip -q build/python-embed.zip -d "build/$PORT/python"

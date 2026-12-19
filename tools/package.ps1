@@ -20,17 +20,17 @@ if ($LASTEXITCODE -ne 0) { throw "self-test failed" }
 
 Remove-Item -Recurse -Force build, release -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force -Path build, release | Out-Null
-$name = "vpx-migration-wizard-v$version"
+$name = "vpxwiz-$version"
 
 New-Item -ItemType Directory -Force -Path "build\$name" | Out-Null
 foreach ($f in $files) { Copy-Item $f "build\$name" }
-Compress-Archive -Path "build\$name" -DestinationPath "release\$name.zip" -Force
-Write-Host "built release\$name.zip"
+Compress-Archive -Path "build\$name" -DestinationPath "release\$name-scripts.zip" -Force
+Write-Host "built release\$name-scripts.zip"
 
 if ($Portable) {
   Invoke-WebRequest -Uri $pythonEmbedUrl -OutFile build\python-embed.zip
   Invoke-WebRequest -Uri $ffmpegUrl -OutFile build\ffmpeg-lgpl.zip
-  $port = "$name-win64-portable"
+  $port = "$name-portable"
   New-Item -ItemType Directory -Force -Path "build\$port\python" | Out-Null
   foreach ($f in $files) { Copy-Item $f "build\$port" }
   Expand-Archive -Path build\python-embed.zip -DestinationPath "build\$port\python" -Force
