@@ -1,5 +1,9 @@
 # Changelog
 
+## v1.0.7-ltek.14
+
+- Scan options: every option now also says when it is recommended. "Include Popper media" says what it really does per transfer mode: with Copy a second copy (disk space), with Hardlink the same file under a second name (no extra space), and with Move the files leave POPMedia so Popper loses them.
+
 ## v1.0.7-ltek.13
 
 - The wizard stops by itself when you close its browser page, so the command window of `run_migrator_ui.bat` closes too. Every open page (the wizard and the original page) tells the server it is open; the server stops about 15 seconds after the last page is closed (a reload is fine), or after 3 minutes without any page (browser crashed, PC asleep). It never stops while a scan, migration, install, download or audit is running. `--keep-running` turns this off.

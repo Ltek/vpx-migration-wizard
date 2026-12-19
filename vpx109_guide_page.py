@@ -783,6 +783,7 @@ EMBED_CSS = r"""<style id="wizard-embed">
   .toggle input { margin-top:4px; }
   .toggle > span { font-weight:600; }
   .toggle .wiz-desc { display:block; font-weight:400; font-size:13.5px; color:var(--muted); margin-top:2px; }
+  .toggle .wiz-when { color:var(--text); } .toggle .wiz-when b { color:var(--ok); font-weight:600; }
 </style>"""
 EMBED_SECTIONS = {
     # the install, settings and Tables folders are chosen in the wizard's layout step, so they are hidden here
@@ -792,16 +793,46 @@ EMBED_SECTIONS = {
 }
 # What each scan option does, shown under its name (the original page only has the short names)
 OPTION_HELP = {
-    "opt-copy_media": "Copies each table's Popper pictures and videos (wheel, backglass, playfield ...) into the table's own medias folder, for VPX 10.9's built-in frontend. Popper itself keeps using POPMedia.",
-    "opt-verify_all_copies": "Slower. Files that change during play (nvram, cfg, ini, VPReg) are always checked; this also checks every other copied file.",
-    "opt-skip_menu_media": "Leaves out the media for Popper's Menu screen, which only Popper's menu uses.",
-    "opt-recursive": "Also finds .vpx files in subfolders of the Tables folder. Turn it on if your tables already sit in their own folders; leave it off if the subfolders only hold DMD or asset files.",
-    "opt-include_tests": "Also migrates tables on the IgnoreFileScan list of your Popper emulator (normally skipped).",
-    "opt-split_parents": "Copies the parent ROM zip that a clone ROM needs to run (for example tz_92 for tz_94ch). Leave it on.",
-    "opt-empty_vpreg": "Gives each table a new, empty save file instead of its part of the shared VPReg.stg: high scores and saved table settings start over.",
-    "opt-migrate_dmd_positions": "Moves the DMD positions and on/off switches from DmdDevice.ini into each table's [ScoreView] settings, so the DMD appears where it did in 10.8.",
-    "opt-generate_nix": "Builds Nixie FullDMD layouts from Popper's in-game (KeepDisplays) media. Videos need ffmpeg.",
-    "opt-force_dmd_ini": "Also adds the DMD settings to .ini and .nix files that already exist in 10.9, without touching their other settings.",
+    "opt-copy_media": (
+        "Puts each table's Popper pictures and videos (wheel, backglass, playfield ...) in the table's own medias folder, for VPX 10.9's built-in frontend. With Copy that is a second copy (uses disk space); with Hardlink it is the same file under a second name (no extra space). Popper keeps using POPMedia; with Move the files leave POPMedia, so Popper loses them.",
+        "You want VPX 10.9's own frontend to show table pictures. Not needed if you only use Popper.",
+    ),
+    "opt-verify_all_copies": (
+        "Slower. Files that change during play (nvram, cfg, ini, VPReg) are always checked; this also checks every other copied file.",
+        "You copy to another drive, a USB disk or over the network. Not needed with Hardlink on one drive.",
+    ),
+    "opt-skip_menu_media": (
+        "Leaves out the media for Popper's Menu screen.",
+        "You copy media and want to save space: only Popper's menu uses those files.",
+    ),
+    "opt-recursive": (
+        "Also finds .vpx files in subfolders of the Tables folder.",
+        "Your 10.8 tables already sit in their own folders. Leave it off if the subfolders only hold DMD or asset files (the table above says which).",
+    ),
+    "opt-include_tests": (
+        "Also migrates tables on the IgnoreFileScan list of your Popper emulator (normally skipped).",
+        "You really play tables that Popper is told to ignore. Usually off.",
+    ),
+    "opt-split_parents": (
+        "Copies the parent ROM zip that a clone ROM needs to run (for example tz_92 for tz_94ch).",
+        "Always: leave it on. Only turn it off if all your ROMs are merged sets.",
+    ),
+    "opt-empty_vpreg": (
+        "Gives each table a new, empty save file instead of its part of the shared VPReg.stg: high scores and saved table settings start over.",
+        "A table's saved data is broken, or you want fresh high scores. Usually off.",
+    ),
+    "opt-migrate_dmd_positions": (
+        "Moves the DMD positions and on/off switches from DmdDevice.ini into each table's [ScoreView] settings, so the DMD appears where it did in 10.8.",
+        "You moved or resized the DMD for some tables in 10.8.",
+    ),
+    "opt-generate_nix": (
+        "Builds Nixie FullDMD layouts from Popper's in-game (KeepDisplays) media. Videos need ffmpeg.",
+        "You use Popper's in-game DMD backgrounds and want them behind the DMD in VPX 10.9.",
+    ),
+    "opt-force_dmd_ini": (
+        "Also adds the DMD settings to .ini and .nix files that already exist in 10.9, without touching their other settings.",
+        "You migrated before and changed DMD settings in 10.8 since then.",
+    ),
 }
 EMBED_JS = r"""<script id="wizard-embed-js">
 (function () {
@@ -821,12 +852,15 @@ EMBED_JS = r"""<script id="wizard-embed-js">
       root.parentNode.insertBefore(lab, root);
       root.placeholder = 'Leave empty on the cabinet';
     }
-    for (const [id, text] of Object.entries(HELP)) {
+    for (const [id, [what, when]] of Object.entries(HELP)) {
       const inp = document.getElementById(id);
       const lab = inp && inp.closest('label');
       if (lab && !lab.querySelector('.wiz-desc')) {
-        const d = document.createElement('span'); d.className = 'wiz-desc'; d.textContent = text;
-        (lab.querySelector('span') || lab).appendChild(d);
+        const host = lab.querySelector('span') || lab;
+        const d = document.createElement('span'); d.className = 'wiz-desc'; d.textContent = what; host.appendChild(d);
+        const r = document.createElement('span'); r.className = 'wiz-desc wiz-when';
+        const b = document.createElement('b'); b.textContent = 'Recommended when: '; r.appendChild(b); r.appendChild(document.createTextNode(when));
+        host.appendChild(r);
       }
     }
     document.querySelectorAll('#scan-panel .muted').forEach(el => {
