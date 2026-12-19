@@ -25,38 +25,67 @@ PAGE = r"""<!doctype html>
   .small { font-size:13px; }
   code { background:var(--code); padding:1px 5px; border-radius:4px; font-size:13px; word-break:break-all; }
   .topbar { display:flex; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:14px; align-items:flex-start; }
-  /* step bar */
-  #bar { display:flex; gap:6px; overflow-x:auto; padding-bottom:6px; margin-bottom:6px; }
-  .stepbtn { flex:1 0 128px; min-width:128px; text-align:left; padding:8px 10px; border-radius:10px; background:var(--card);
-             border:1px solid var(--border); color:var(--text); cursor:pointer; font:inherit; display:flex; flex-direction:column; gap:3px; }
+  /* sticky wizard header and step bar */
+  #wiz-top { position:sticky; top:0; z-index:6; background:var(--bg); margin:-20px -20px 12px; padding:10px 20px 6px; border-bottom:1px solid var(--border); }
+  .toprow { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px; }
+  .toprow h1 { font-size:19px; margin:0; }
+  .row.tight { margin:0; }
+  .small-btn { padding:4px 10px; font-size:13px; }
+  #bar { display:flex; gap:6px; overflow-x:auto; padding:2px 2px 6px; }
+  .stepbtn { flex:1 0 118px; min-width:118px; text-align:left; padding:7px 9px; border-radius:10px; background:var(--card);
+             border:2px solid var(--border); color:var(--text); cursor:pointer; font:inherit; display:flex; flex-direction:column; justify-content:flex-start; gap:4px; }
   .stepbtn:hover { border-color:var(--accent); }
+  .stepbtn.isdone { border-color:var(--ok); }
   .stepbtn:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-  .stepbtn[aria-current=step] { background:#1d2a3f; border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset; }
-  .stepbtn .t { font-weight:600; font-size:14px; }
+  .stepbtn[aria-current=step] { background:#1d2a3f; box-shadow:0 0 0 2px var(--accent); }
+  .stepbtn .r1 { display:flex; justify-content:space-between; align-items:center; gap:6px; }
+  .stepbtn .t { font-weight:600; font-size:14px; line-height:1.25; }
   .stepbtn .n { color:var(--muted); font-size:12px; }
-  .mark { font-size:12px; font-weight:600; }
-  .mark.done { color:var(--ok); } .mark.todo { color:var(--muted); } .mark.attention { color:var(--warn); }
-  #progress { font-size:13px; margin:2px 0 8px; }
-  #summary-strip { display:flex; flex-wrap:wrap; gap:4px 18px; font-size:13px; padding:8px 12px; background:var(--card2); border:1px solid var(--border); border-radius:8px; margin-bottom:12px; }
+  .stchip { font-size:11px; font-weight:700; padding:1px 8px; border-radius:20px; white-space:nowrap; border:1px solid; }
+  .stchip.st-done { color:#0d1117; background:var(--ok); border-color:var(--ok); }
+  .stchip.st-todo { color:#0d1117; background:var(--warn); border-color:var(--warn); }
+  #progress { margin:2px 0 4px; }
+  #banner { margin:6px 0 2px; }
+  #summary-strip { margin-top:14px; display:flex; flex-wrap:wrap; gap:4px 18px; font-size:13px; padding:8px 12px; background:var(--card2); border:1px solid var(--border); border-radius:8px; margin-bottom:12px; }
   #summary-strip b { color:var(--muted); font-weight:600; }
   #panel { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px 16px 16px; }
   .phead { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
   .phead .num { color:var(--muted); font-size:19px; }
-  .trio { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:12px; margin:12px 0; }
-  .blk { background:var(--card2); border:1px solid var(--border); border-radius:8px; padding:10px 12px; }
-  .blk ul { margin:0; padding-left:18px; } .blk li { margin:3px 0; }
-  .blk ul.chk { list-style:none; padding-left:0; }
-  .blk ul.chk li { display:flex; gap:8px; } .blk ul.chk .mk { width:16px; color:var(--muted); }
-  .blk ul.chk li.on .mk { color:var(--ok); font-weight:700; }
+  .todo { margin:10px 0 12px; }
+  .todo ul.chk { list-style:none; margin:0; padding:0; }
+  .todo ul.chk li { display:flex; gap:10px; padding:5px 0; border-bottom:1px solid var(--border); }
+  .todo ul.chk li:last-child { border-bottom:none; }
+  .todo .mk { width:18px; color:var(--warn); font-weight:700; }
+  .todo li.on .mk { color:var(--ok); }
+  .todo .it { font-weight:600; } .todo li.on .it { font-weight:400; color:var(--muted); }
+  .todo .hint { display:block; font-size:13px; color:var(--muted); }
+  .main { margin:4px 0; }
+  .below { margin-top:14px; }
+  .below:empty { display:none; }
+  details.adv { margin-top:16px; border:1px solid var(--border); border-radius:8px; background:var(--card2); }
+  details.adv > summary { cursor:pointer; padding:9px 12px; font-weight:600; color:var(--muted); }
+  details.adv[open] > summary { border-bottom:1px solid var(--border); }
+  details.adv > div { padding:4px 12px 10px; }
+  details.adv .about ul { margin:0; padding-left:18px; } details.adv .about li { margin:3px 0; font-size:13px; color:var(--muted); }
+  .opts { display:flex; flex-direction:column; gap:6px; }
+  .opt { display:block; padding:7px 10px; border:1px solid var(--border); border-radius:8px; cursor:pointer; }
+  .opt:hover { border-color:var(--accent); }
+  .opt.sel, .opt:has(input:checked) { border-color:var(--accent); background:#162033; }
+  label.big { font-size:16px; }
+  button.next-ok { background:#1a7f37; border-color:var(--ok); color:#fff; font-weight:600; padding:7px 20px; }
+  button.next-no { background:transparent; border-color:var(--err); color:var(--err); font-weight:600; padding:7px 20px; }
   .notice { padding:10px 12px; border-radius:8px; border:1px solid var(--warn); background:#2d2610; margin:10px 0; }
-  .nav { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:16px; padding-top:12px; border-top:1px solid var(--border); }
+  .nav { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:12px; padding:10px 0; border-top:1px solid var(--border); border-bottom:1px solid var(--border); }
   .nav .spacer { flex:1; }
   .decision { border:1px solid var(--border); border-radius:8px; padding:10px 12px; margin:8px 0 12px; background:var(--card2); }
   .cards2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:12px; margin:8px 0 12px; }
-  .lcard { display:block; border:1px solid var(--border); border-radius:10px; padding:12px 14px; background:var(--card2); cursor:pointer; }
+  .lcard { display:flex; flex-direction:column; gap:6px; text-align:left; font:inherit; color:var(--text); border:2px solid var(--border); border-radius:10px; padding:12px 14px; background:var(--card2); cursor:pointer; }
+  .lcard .lh { display:flex; align-items:center; gap:8px; }
+  .lcard .radio { width:16px; height:16px; border-radius:50%; border:2px solid var(--muted); flex:none; }
+  .lcard.sel .radio { border-color:var(--accent); background:radial-gradient(var(--accent) 45%, transparent 50%); }
   .lcard:hover { border-color:var(--accent); }
   .lcard.sel { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent) inset; background:#162033; }
-  .lcard h4 { margin:0 0 4px; font-size:17px; }
+  .lcard h4 { margin:0; font-size:17px; }
   .lcard ul { margin:6px 0 0; padding-left:18px; } .lcard li { margin:3px 0; }
   .rec { font-size:11px; padding:1px 8px; border-radius:20px; border:1px solid var(--ok); color:var(--ok); margin-left:6px; vertical-align:middle; }
   .lrow { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; }
@@ -94,22 +123,22 @@ PAGE = r"""<!doctype html>
   #jobbar { display:none; position:fixed; left:0; right:0; bottom:0; background:var(--card); border-top:1px solid var(--border); padding:10px 20px; z-index:5; }
   progress { width:240px; }
   .nm { max-width:340px; }
-  @media (max-width:640px) { body { padding:12px 10px 80px; } .stepbtn { flex-basis:104px; min-width:104px; } #panel { padding:10px; } }
+  @media (max-width:640px) { body { padding:12px 10px 80px; } #wiz-top { margin:-12px -10px 10px; padding:8px 10px 4px; } .stepbtn { flex-basis:104px; min-width:104px; } #panel { padding:10px; } }
 </style>
 </head>
 <body>
-<div class="topbar">
-  <div>
+<header id="wiz-top">
+  <div class="toprow">
     <h1>VPX Migration Wizard</h1>
-    <div class="muted small">Pick a step to see what to do, what to gather and what to decide. Progress is saved in <code id="statusfile"></code>.</div>
+    <div class="row tight"><button id="btn-recheck-all" class="small-btn">Re-check everything</button><a href="/legacy" class="small" title="The original three-stage page">Original page</a><button id="btn-quit" class="small-btn" title="Stop the wizard's web server">Stop server</button></div>
   </div>
-  <div class="row"><button id="btn-recheck-all">Re-check everything</button><a href="/legacy" class="small" title="The original three-stage page">Original scan &amp; migrate page</a><button id="btn-quit" title="Stop the wizard's web server">Stop server</button></div>
-</div>
-<div id="banner"></div>
-<nav id="bar" aria-label="Wizard steps"></nav>
-<div id="progress" class="muted"></div>
-<div id="summary-strip"></div>
+  <nav id="bar" aria-label="Wizard steps"></nav>
+  <div id="progress" class="muted small"></div>
+  <div id="banner"></div>
+</header>
 <section id="panel" aria-live="polite"></section>
+<div id="summary-strip"></div>
+<div class="muted small" style="margin-top:8px">Progress is saved in <code id="statusfile"></code>.</div>
 <div id="jobbar"><span id="jobmsg"></span> <progress id="jobprog" max="100" value="0"></progress> <button id="jobcancel">Cancel</button></div>
 <script>
 const CSRF = "__CSRF__";
@@ -143,19 +172,16 @@ function banner(text, kind) {
 async function guard(fn) { try { banner(''); await fn(); } catch (e) { banner(e.message, 'err'); } }
 const fmt = n => { let v = Number(n)||0; for (const u of ['B','KB','MB','GB','TB']) { if (v < 1024 || u === 'TB') return u === 'B' ? Math.round(v)+' B' : v.toFixed(1)+' '+u; v /= 1024; } return n+' B'; };
 
-/* ---------- wizard frame: step bar, summary strip, panel ---------- */
-const STATE_LABEL = {done:'Done', todo:'To do', attention:'Needs attention'};
-function stateBadge(st) { return {done:['Done','b-done'], todo:['To do','b-todo'], attention:['Needs attention','b-attention']}[st] || [st,'']; }
+/* ---------- wizard frame: step bar, panel, summary strip ---------- */
+const STATE_LABEL = {done:'Done', todo:'To do', attention:'Check'};
 const stepNo = id => S.steps.findIndex(x => x.id === id) + 1;
 const curStep = () => S.steps.find(x => x.id === CUR);
+const chipHtml = s => `<span class="stchip ${s.state === 'done' ? 'st-done' : 'st-todo'}" title="${esc(s.state === 'done' ? (s.manual ? 'Done (marked by you)' : 'Done') : s.state === 'attention' ? 'Needs attention' : 'To do')}">${STATE_LABEL[s.state] || s.state}</span>`;
 
 function drawBar() {
   const bar = document.getElementById('bar');
-  bar.innerHTML = S.steps.map((s, i) => {
-    const mk = s.state === 'done' ? (s.manual ? '\u2713 Done (by you)' : '\u2713 Done') : s.state === 'attention' ? '! Needs attention' : '\u25CB To do';
-    return `<button type="button" class="stepbtn" data-id="${s.id}" ${s.id === CUR ? 'aria-current="step"' : ''} title="${esc(s.summary)}">
-      <span class="n">Step ${i + 1}</span><span class="t">${esc(s.label)}</span><span class="mark ${s.state}">${mk}</span></button>`;
-  }).join('');
+  bar.innerHTML = S.steps.map((s, i) => `<button type="button" class="stepbtn ${s.state === 'done' ? 'isdone' : ''}" data-id="${s.id}" ${s.id === CUR ? 'aria-current="step"' : ''} title="${esc(s.summary)}">
+      <span class="r1"><span class="n">Step ${i + 1}</span>${chipHtml(s)}</span><span class="t">${esc(s.label)}</span></button>`).join('');
   const done = S.steps.filter(s => s.state === 'done').length;
   document.getElementById('progress').textContent = `${done} of ${S.steps.length} steps done`;
   bar.querySelectorAll('.stepbtn').forEach(b => {
@@ -166,14 +192,17 @@ function drawBar() {
       if (all[i]) { e.preventDefault(); all[i].focus(); }
     });
   });
+  const cur = bar.querySelector('.stepbtn[aria-current=step]');
+  if (cur && cur.scrollIntoView) cur.scrollIntoView({block:'nearest', inline:'nearest'});
 }
 function drawSummary() {
   const p = S.paths, cfg = S.settings || {}, st = id => (S.steps.find(x => x.id === id) || {});
   const item = (k, v) => `<span><b>${k}:</b> ${v ? esc(v) : '<span class="muted">not set</span>'}</span>`;
-  document.getElementById('summary-strip').innerHTML =
-    item('Runs', (S.steps.find(x => x.id === 'cabinet') || {}).where_chosen ? WHERE[S.where] : '') + item('10.8 tables', p.source_tables) + item('Install folder', p.vpx109_root) +
-    item('Destination', p.dest_tables) + item('Popper', st('popper').state === 'done' ? st('popper').summary : 'not done yet') +
-    item('Audit after migration', cfg.audit_after ? 'on' : 'off');
+  const lay = S.layout && S.layout.kind ? (S.layout.kind === 'unified' ? 'Unified' : 'Default') : '';
+  document.getElementById('summary-strip').innerHTML = '<span class="muted"><b>Your choices so far</b></span>' +
+    item('Runs', st('cabinet').where_chosen ? WHERE[S.where] : '') + item('10.8 tables', p.source_tables) + item('Layout', lay) +
+    item('Install folder', p.vpx109_root) + item('10.9 tables', p.dest_tables) +
+    item('Popper', st('popper').state === 'done' ? st('popper').summary : '') + item('Audit after migration', cfg.audit_after ? 'on' : 'off');
 }
 async function gotoStep(id) {
   CUR = id;
@@ -181,48 +210,63 @@ async function gotoStep(id) {
   drawBar(); await drawPanel();
   window.scrollTo({top:0, behavior:'smooth'});
 }
-function drawTrio() {
+function drawHead() {
   const s = curStep(); if (!s) return;
-  const [lab, cls] = stateBadge(s.state);
-  document.getElementById('phead').innerHTML = `<span class="num">${stepNo(s.id)}</span><h2>${esc(s.label)}</h2><span class="badge ${cls}">${lab}${s.manual ? ' (by you)' : ''}</span><span class="muted">${esc(s.summary)}</span>`;
-  document.getElementById('trio').innerHTML = `
-    <div class="blk"><h3>To do</h3><ul class="chk">${s.items.map(i => `<li class="${i.done ? 'on' : ''}"><span class="mk">${i.done ? '\u2713' : '\u25CB'}</span><span>${esc(i.text)}</span></li>`).join('')}</ul></div>
-    <div class="blk"><h3>Information to gather</h3><ul>${s.gather.map(t => `<li>${esc(t)}</li>`).join('')}</ul></div>
-    <div class="blk"><h3>Decisions</h3><ul>${s.decide.map(t => `<li>${esc(t)}</li>`).join('')}</ul></div>`;
+  document.getElementById('phead').innerHTML = `<span class="num">${stepNo(s.id)}</span><h2>${esc(s.label)}</h2>${chipHtml(s)}<span class="muted">${esc(s.summary)}</span>`;
+  document.getElementById('todo').innerHTML = `<ul class="chk">${s.items.map(i => `<li class="${i.done ? 'on' : ''}"><span class="mk">${i.done ? '\u2713' : '\u25CB'}</span><span><span class="it">${esc(i.text)}</span>${i.hint && !i.done ? `<span class="hint">${esc(i.hint)}</span>` : ''}</span></li>`).join('')}</ul>`;
+  const nx = document.getElementById('nav-next');
+  if (nx) {
+    const ready = s.state === 'done';
+    nx.className = ready ? 'next-ok' : 'next-no';
+    const left = (s.items.find(i => !i.done) || {}).text;
+    nx.title = ready ? 'Go to the next step' : 'Not finished yet' + (left ? ': ' + left : '');
+  }
 }
 async function drawPanel() {
   const s = curStep(), panel = document.getElementById('panel');
   clearInterval(frameTimer);
   const idx = S.steps.indexOf(s), last = idx === S.steps.length - 1;
+  const advOpen = !!(S.ui || {})['adv:' + s.id];
   panel.innerHTML = `<div class="phead" id="phead"></div>
     ${s.cabinet_only ? `<div class="notice">${S.where === 'remote' ? 'The wizard is running remotely.' : 'The wizard is running on a backup copy.'} This step changes the cabinet itself, so it is switched off here. Do it on the cabinet (run the wizard there), or mark it done below if you did it another way.</div>` : ''}
-    <div class="trio" id="trio"></div>
-    <div class="body" id="body"></div>
+    <div class="todo" id="todo"></div>
+    <div class="main" id="main"></div>
     <div class="nav">
       <button id="nav-back" ${idx === 0 ? 'disabled' : ''}>Back</button>
       <button id="nav-recheck" title="Look at this step again">Re-check</button>
       <span class="spacer"></span>
       <label class="small"><input type="checkbox" id="man" ${s.manual ? 'checked' : ''}> I did this another way: mark it done</label>
-      <input type="text" id="man-note" placeholder="Note (optional)" style="flex:0 1 220px;min-width:140px" ${s.manual ? '' : 'disabled'}>
-      ${last ? '' : `<button id="nav-next" class="primary" ${s.state === 'done' ? '' : 'disabled'} title="${s.state === 'done' ? '' : 'Finish this step, or mark it done, to go on'}">Next</button>`}
-    </div>`;
-  drawTrio();
+      <input type="text" id="man-note" placeholder="Note (optional)" style="flex:0 1 200px;min-width:120px" ${s.manual ? '' : 'disabled'}>
+      ${last ? '' : '<button id="nav-next">Next</button>'}
+    </div>
+    <div class="below" id="below"></div>
+    <details class="adv" id="adv" ${advOpen ? 'open' : ''}><summary>Advanced details</summary><div id="adv-body"></div>
+      <div class="about"><h3>About this step</h3><ul>${s.gather.concat(s.decide).map(t => `<li>${esc(t)}</li>`).join('')}</ul></div></details>`;
+  drawHead();
   const note = panel.querySelector('#man-note');
   note.value = s.manual ? s.summary.replace(/^Done \(by you\):?\s*/, '').replace(/\.$/, '') : '';
   panel.querySelector('#nav-back').addEventListener('click', () => gotoStep(S.steps[idx - 1].id));
   panel.querySelector('#nav-recheck').addEventListener('click', () => guard(render));
-  const nx = panel.querySelector('#nav-next'); if (nx) nx.addEventListener('click', () => gotoStep(S.steps[idx + 1].id));
+  const nx = panel.querySelector('#nav-next');
+  if (nx) nx.addEventListener('click', () => {
+    const cur = curStep();
+    if (cur.state === 'done') { gotoStep(S.steps[idx + 1].id); return; }
+    const left = cur.items.filter(i => !i.done).map(i => i.text);
+    banner('Not finished yet. Still to do: ' + (left.join('; ') || 'see above') + '. Or tick "I did this another way" to go on.', 'err');
+  });
   const man = panel.querySelector('#man');
   man.addEventListener('change', () => guard(async () => { await api('/api/guide/manual-done', {id:s.id, value:man.checked, note:note.value}); await render(); }));
   note.addEventListener('blur', () => { if (man.checked) guard(async () => { await api('/api/guide/manual-done', {id:s.id, value:true, note:note.value}); await render(); }); });
-  const bodyEl = panel.querySelector('#body');
+  panel.querySelector('#adv').addEventListener('toggle', e => api('/api/guide/open', {id:'adv:' + s.id, open:e.target.open}).then(() => { S.ui = S.ui || {}; S.ui['adv:' + s.id] = e.target.open; }).catch(() => {}));
+  const parts = {main: panel.querySelector('#main'), below: panel.querySelector('#below'), adv: panel.querySelector('#adv-body')};
   if (s.cabinet_only) {   // the server refuses these too; say why instead of failing after the click
-    bodyEl.addEventListener('click', e => {
+    panel.addEventListener('click', e => {
       const b = e.target.closest('button');
       if (b && CABINET_WRITES.has(b.id)) { e.preventDefault(); e.stopPropagation(); banner('This changes the cabinet, so it only works when the wizard runs on the cabinet.', 'err'); }
     }, true);
   }
-  await BODY[s.id](s, bodyEl);
+  await BODY[s.id](s, parts.main, parts);
+  if (!parts.adv.innerHTML.trim()) parts.adv.innerHTML = '';
 }
 async function render() {
   S = await api('/api/guide/state');
@@ -233,10 +277,10 @@ async function render() {
   }
   drawBar(); drawSummary(); await drawPanel();
 }
-/* refresh the bar, summary and the To do list without redrawing the controls (used while a step is a frame) */
+/* refresh the bar, summary and the To do list without redrawing the controls (used while a step shows a frame) */
 async function refreshQuietly() {
   try { S = await api('/api/guide/state'); } catch (e) { return; }
-  drawBar(); drawSummary(); drawTrio();
+  drawBar(); drawSummary(); drawHead();
 }
 function fitFrame(f) {
   const fit = () => { try { const d = f.contentDocument; const h = Math.max(d.body.scrollHeight, d.body.offsetHeight); if (h) f.style.height = Math.max(380, h + 24) + 'px'; } catch (e) {} };
@@ -245,30 +289,28 @@ function fitFrame(f) {
   frameTimer = setInterval(() => { fit(); refreshQuietly(); }, 3000);
 }
 
-/* ---------- step bodies ---------- */
+/* ---------- step bodies: (step, main, {main, below, adv}) ---------- */
 const BODY = {};
-BODY.before = async (s, el) => {
-  el.innerHTML = `<p>Back up the whole cabinet first (the VPX 10.8 folder, PinUPSystem, DirectOutput and the new install folder). Hardlinks mean a backup tool may store linked files twice; that is fine.</p>
-    <label><input type="checkbox" id="tick-backup" ${s.backup ? 'checked' : ''}> I have a full backup</label>
-    <p class="muted small">Close VPX and Popper before installing. The wizard checks this itself.</p>`;
+BODY.before = async (s, el, x) => {
+  el.innerHTML = `<div class="row"><label class="big"><input type="checkbox" id="tick-backup" ${s.backup ? 'checked' : ''}> I have a full backup of the cabinet</label></div>`;
+  x.adv.innerHTML = `<p>Back up the whole cabinet first: the VPX 10.8 folder, PinUPSystem, DirectOutput and the folder 10.9 will go into. With hardlinks a backup tool may store linked files twice; that is fine.</p>
+    <p>Close VPX and Popper before installing. The wizard checks this itself and shows it in the To do list.</p>`;
   el.querySelector('#tick-backup').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'backup', value:e.target.checked}); await render(); }));
 };
-BODY.cabinet = async (s, el) => {
+BODY.cabinet = async (s, el, x) => {
   const cfg = S.settings || {}, w = s.where_chosen ? S.where : '';
+  const opt = (v, title, sub) => `<label class="opt ${w === v ? 'sel' : ''}"><input type="radio" name="where" value="${v}" ${w === v ? 'checked' : ''}> <strong>${title}</strong><span class="muted small"> ${sub}</span></label>`;
   el.innerHTML = `<div class="decision"><h3>Where is the wizard running?</h3>
-    <label><input type="radio" name="where" value="cabinet" ${w === 'cabinet' ? 'checked' : ''}> <strong>On the cabinet</strong> (normal; every step works)</label><br>
-    <label><input type="radio" name="where" value="remote" ${w === 'remote' ? 'checked' : ''}> <strong>On this PC</strong>, with the cabinet on a mapped drive or share (scan, report and stage tables; the steps that change the cabinet are switched off)</label><br>
-    <label><input type="radio" name="where" value="backup" ${w === 'backup' ? 'checked' : ''}> <strong>On a backup copy</strong> of the cabinet (same limits as remote)</label>
-    ${w ? '' : '<div class="small warn">Choose one to finish this step. Until you do, the wizard assumes it runs on the cabinet.</div>'}
-    <div id="remote-map" style="display:${w === 'remote' || w === 'backup' ? 'block' : 'none'}">
-      <p class="small muted">Enter the drive in the <em>Scan root</em> field below (for example <code>Z:\\</code>). The two fields here tell the wizard how the cabinet names the same folders, so the Popper values it shows use the cabinet's own paths.</p>
-      <div class="row"><span style="min-width:200px">Drive as seen from this PC</span><input type="text" id="rm-local" placeholder="Z:\\" value="${esc(cfg.remote_local || '')}"></div>
-      <div class="row"><span style="min-width:200px">Same folder on the cabinet</span><input type="text" id="rm-cab" placeholder="C:\\" value="${esc(cfg.remote_cabinet || '')}"></div>
-      <p class="small warn">Hardlinks do not work across a share: use Copy. Do not change Popper's database over the network while Popper runs.</p>
-    </div></div>
-    <div class="row"><label><input type="checkbox" id="cab-nopop" ${s.items[2] && s.items[2].done && !S.paths.source_popper_db ? 'checked' : ''}> I don't use PinUP Popper</label></div>
-    <p class="muted small">Press <strong>Auto-Discover</strong> in the box below, check each folder, then continue to the next step.</p>
+      <div class="opts">${opt('cabinet', 'On the cabinet', 'every step works')}${opt('remote', 'On another PC', 'cabinet on a mapped drive or share')}${opt('backup', 'On a backup copy', 'of the cabinet')}</div>
+      <div id="remote-map" style="display:${w === 'remote' || w === 'backup' ? 'block' : 'none'}">
+        <div class="lrow"><span class="lab">Drive as seen here</span><input type="text" id="rm-local" placeholder="Z:\\" value="${esc(cfg.remote_local || '')}"></div>
+        <div class="lrow"><span class="lab">Same folder on the cabinet</span><input type="text" id="rm-cab" placeholder="C:\\" value="${esc(cfg.remote_cabinet || '')}"></div>
+      </div></div>
+    <div class="row"><label><input type="checkbox" id="cab-nopop" ${s.items[2] && s.items[2].done && !S.paths.source_popper_db ? 'checked' : ''}> I don't use PinUP Popper</label></div>`;
+  x.below.innerHTML = `<h3>Cabinet folders</h3><p class="muted small" style="margin-top:0">Press <strong>Auto-Discover</strong>, then check each folder it fills in.</p>
     <iframe class="legacy" id="legacy-frame" title="Cabinet folders" src="/legacy?embed=1&section=paths"></iframe>`;
+  x.adv.innerHTML = `<p><strong>On another PC or a backup copy</strong> the wizard can scan, report and stage tables, but the steps that change the cabinet (install, settings fixes, Popper, audit) are switched off. Enter the cabinet's drive as the <em>Scan root</em> in the folders box, and fill in the two drive fields so the Popper values use the cabinet's own paths (for example <code>Z:\\</code> here is <code>C:\\</code> on the cabinet).</p>
+    <p class="warn">Hardlinks do not work across a share: use Copy. Do not change Popper's database over the network while Popper runs.</p>`;
   const setting = (key, value) => guard(async () => { await api('/api/guide/setting', {key, value}); await render(); });
   el.querySelectorAll('input[name=where]').forEach(r => r.addEventListener('change', () => setting('where', r.value)));
   el.querySelector('#cab-nopop').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_skip', value:e.target.checked}); await render(); }));
@@ -276,132 +318,112 @@ BODY.cabinet = async (s, el) => {
     const inp = el.querySelector('#' + id);
     inp.addEventListener('change', () => guard(async () => { await api('/api/guide/setting', {key, value:inp.value}); }));
   }
-  fitFrame(el.querySelector('#legacy-frame'));
+  fitFrame(x.below.querySelector('#legacy-frame'));
 };
 const KIND_LABEL = {unified:'Unified', default:'Default'};
-let LAYOUT = {vals:null, kind:'', timer:null};
-BODY.layout = async (s, el) => {
+let LAYOUT = {vals:null, kind:'', timer:null, saveTimer:null};
+BODY.layout = async (s, el, x) => {
   const det = await api('/api/guide/layout-detect', {});
   const chosen = S.layout && S.layout.kind ? S.layout : null;
   if (!LAYOUT.vals) {
     LAYOUT.vals = {unified:{root:det.unified.root, tables:det.unified.tables}, default:{root:det.default.root, tables:det.default.tables}};
     if (chosen) LAYOUT.vals[chosen.kind] = {root:chosen.root, tables:chosen.tables};
-    LAYOUT.kind = (chosen && chosen.kind) || det.recommended;
+    LAYOUT.kind = chosen ? chosen.kind : '';
   }
-  const rec = k => k === det.recommended ? '<span class="rec">Suggested for you</span>' : '';
-  el.innerHTML = `
-    <div class="decision"><h3>What the wizard found on this PC</h3><ul style="margin:0;padding-left:18px">${det.facts.map(f => `<li>${esc(f)}</li>`).join('')}</ul>
-      <p class="small muted" style="margin:8px 0 0">${esc(det.why)}</p></div>
-    <p><strong>Which folder structure do you want for VPX 10.9?</strong> Nothing is created or moved by this step, and your 10.8 files are never touched.</p>
-    <div class="cards2">
-      <label class="lcard" data-kind="default"><input type="radio" name="lk" value="default"> <h4 style="display:inline">Default${rec('default')}</h4>
-        <div class="muted small">VPX's own layout, the one its authors recommend.</div>
-        <ul><li>The program sits in a folder of its own (any folder you choose).</li>
-          <li>Settings live in <code>%APPDATA%\\VPinballX\\10.9</code>, VPX's standard place.</li>
-          <li>Tables live in a folder you choose.</li>
-          <li>VPX starts with no extra options, so any tool can launch it.</li></ul></label>
-      <label class="lcard" data-kind="unified"><input type="radio" name="lk" value="unified"> <h4 style="display:inline">Unified${rec('unified')}</h4>
-        <div class="muted small">Everything under one top-level folder.</div>
-        <ul><li>Program, <code>Settings\\10.9</code> and <code>Tables</code> all inside one folder.</li>
-          <li>One folder to back up or copy to another PC.</li>
-          <li>Started with <code>-PrefPath</code>: the wizard writes <code>VPinballX.cmd</code> and the Popper launch line for you.</li>
-          <li>This is <em>not</em> the old "legacy" layout VPX discourages: every table still gets its own folder and settings stay per version.</li></ul></label>
+  const rec = k => k === det.recommended ? '<span class="rec">Suggested</span>' : '';
+  el.innerHTML = `<div class="cards2">
+      <button type="button" class="lcard" data-kind="default"><span class="lh"><span class="radio"></span><h4>Default</h4>${rec('default')}</span>
+        <span class="muted small">VPX's own layout. Program in its own folder, settings in <code>%APPDATA%\\VPinballX\\10.9</code>, tables in a folder you pick.</span></button>
+      <button type="button" class="lcard" data-kind="unified"><span class="lh"><span class="radio"></span><h4>Unified</h4>${rec('unified')}</span>
+        <span class="muted small">Everything under one folder: program, <code>Settings\\10.9</code> and <code>Tables</code>. One folder to back up.</span></button>
     </div>
-    <div class="decision" id="lay-fields"></div>
+    <div id="lay-fields"></div>
+    <div id="lay-status" class="small"></div>`;
+  x.adv.innerHTML = `<div class="decision"><h3>What the wizard found on this PC</h3><ul style="margin:0;padding-left:18px">${det.facts.map(f => `<li>${esc(f)}</li>`).join('')}</ul>
+      <p class="small muted" style="margin:8px 0 0">${esc(det.why)}</p></div>
     <div id="lay-preview"></div>
-    <div class="row"><button id="lay-use" class="primary" disabled>Use this layout</button><span id="lay-msg" class="muted small"></span></div>
-    <p class="muted small">You can change the folders later. If VPX is already installed, a new choice does not move it: the next install goes to the new folders and you move or delete the old ones yourself.</p>`;
+    <div class="decision"><h3>The two layouts</h3><ul style="margin:0;padding-left:18px">
+      <li><strong>Default</strong> is the layout VPX's authors recommend. VPX starts with no extra options, so any tool can launch it.</li>
+      <li><strong>Unified</strong> is started with <code>-PrefPath</code>; the wizard writes <code>VPinballX.cmd</code> and the Popper launch line for you. It is <em>not</em> the old "legacy" layout VPX discourages: every table still gets its own folder and settings stay per version.</li>
+      <li>Choosing creates and moves nothing. If VPX 10.9 is already installed, a new choice does not move it: the next install goes to the new folders.</li></ul></div>`;
   const fields = el.querySelector('#lay-fields');
   const drawFields = () => {
+    if (!LAYOUT.kind) { fields.innerHTML = '<p class="muted small">Click a box to choose. The suggested one fits what the wizard found on this PC (see Advanced details).</p>'; return; }
     const v = LAYOUT.vals[LAYOUT.kind], sug = det[LAYOUT.kind];
     const chip = (k, val) => val && val !== v[k] ? `<button type="button" class="chip" data-fill="${k}" data-v="${esc(val)}">Use ${esc(val)}</button>` : '';
     fields.innerHTML = LAYOUT.kind === 'default' ? `
-      <h3>Folders for the Default layout</h3>
       <div class="lrow"><span class="lab">Program folder</span><input type="text" id="lf-root" value="${esc(v.root)}"> ${chip('root', sug.root)}</div>
-      <div class="lrow"><span class="lab">Tables folder</span><input type="text" id="lf-tables" value="${esc(v.tables)}"> ${chip('tables', sug.tables)}</div>
-      <div class="small muted">Type any folder you like. A different drive is allowed: the table step then uses Copy instead of Hardlink.</div>` : `
-      <h3>Folder for the Unified layout</h3>
-      <div class="lrow"><span class="lab">Top-level folder</span><input type="text" id="lf-root" value="${esc(v.root)}"> ${chip('root', sug.root)}</div>
-      <div class="small muted">Tables will be in <code>&lt;folder&gt;\\Tables</code> and settings in <code>&lt;folder&gt;\\Settings\\10.9</code>. Type any folder you like; a different drive from your 10.8 tables means Copy instead of Hardlink.</div>`;
-    fields.querySelectorAll('input[type=text]').forEach(inp => inp.addEventListener('input', () => {
-      v.root = fields.querySelector('#lf-root').value; if (LAYOUT.kind === 'default') v.tables = fields.querySelector('#lf-tables').value;
-      schedule();
-    }));
-    fields.querySelectorAll('.chip').forEach(c => c.addEventListener('click', () => { v[c.dataset.fill] = c.dataset.v; drawFields(); preview(); }));
+      <div class="lrow"><span class="lab">Tables folder</span><input type="text" id="lf-tables" value="${esc(v.tables)}"> ${chip('tables', sug.tables)}</div>` : `
+      <div class="lrow"><span class="lab">Top-level folder</span><input type="text" id="lf-root" value="${esc(v.root)}"> ${chip('root', sug.root)}</div>`;
+    fields.querySelectorAll('input[type=text]').forEach(inp => {
+      inp.addEventListener('input', () => { v.root = fields.querySelector('#lf-root').value; if (LAYOUT.kind === 'default') v.tables = fields.querySelector('#lf-tables').value; schedule(false); });
+      inp.addEventListener('change', () => schedule(true));
+      inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); schedule(true); } });
+    });
+    fields.querySelectorAll('.chip').forEach(c => c.addEventListener('click', () => { v[c.dataset.fill] = c.dataset.v; drawFields(); check(true); }));
   };
-  const paintKind = () => {
-    el.querySelectorAll('.lcard').forEach(c => { c.classList.toggle('sel', c.dataset.kind === LAYOUT.kind); c.querySelector('input').checked = c.dataset.kind === LAYOUT.kind; });
-  };
-  const preview = async () => {
+  const paintKind = () => el.querySelectorAll('.lcard').forEach(c => { const on = c.dataset.kind === LAYOUT.kind; c.classList.toggle('sel', on); c.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+  const isSaved = v => S.layout && S.layout.kind === LAYOUT.kind && S.layout.root === v.root.trim() && (LAYOUT.kind === 'unified' || S.layout.tables === v.tables.trim());
+  const check = async save => {
+    if (!LAYOUT.kind) return;
     const v = LAYOUT.vals[LAYOUT.kind];
     const r = await api('/api/guide/layout-check', {kind:LAYOUT.kind, root:v.root, tables:v.tables});
-    const hl = r.hardlink === true ? '<span class="ok">Hardlinks are possible: the tables stay on the same drive as your 10.8 tables.</span>'
-      : r.hardlink === false ? '<span class="warn">Different drive: the table step will use Copy.</span>' : '<span class="muted">Hardlinks: the wizard cannot tell for these folders.</span>';
-    el.querySelector('#lay-preview').innerHTML = `<div class="decision"><h3>What this layout looks like</h3>
-      <pre>${esc(r.tree.join('\n'))}</pre>
-      ${r.launch ? `<div class="small">Popper / launch line: <code>${esc(r.launch)}</code></div>` : ''}
-      <div class="small">Settings: <code>${esc(r.settings)}</code></div>
-      <div class="small">${hl}${r.free_gb != null ? ` Free space there: ${r.free_gb} GB.` : ''}</div>
-      ${r.errors.map(e => `<div class="err">${esc(e)}</div>`).join('')}${r.warnings.map(w => `<div class="warn">${esc(w)}</div>`).join('')}</div>`;
-    el.querySelector('#lay-use').disabled = !r.ok;
-    const cur = S.layout && S.layout.kind === LAYOUT.kind && S.layout.root === v.root.trim() && (LAYOUT.kind === 'unified' || S.layout.tables === v.tables.trim());
-    el.querySelector('#lay-msg').textContent = cur ? 'This is your current layout.' : '';
+    const hl = r.hardlink === true ? '<span class="ok">\u2713 Same drive as your 10.8 tables: hardlinks possible.</span>'
+      : r.hardlink === false ? '<span class="warn">Different drive from your 10.8 tables: the table step will use Copy.</span>' : '';
+    const st = el.querySelector('#lay-status');
+    st.innerHTML = r.ok ? `${hl}${r.free_gb != null ? ` <span class="muted">${r.free_gb} GB free.</span>` : ''}` : r.errors.map(e => `<div class="err">${esc(e)}</div>`).join('');
+    const pv = x.adv.querySelector('#lay-preview');
+    if (pv) pv.innerHTML = `<div class="decision"><h3>What this layout looks like</h3><pre>${esc(r.tree.join('\n'))}</pre>
+      ${r.launch ? `<div class="small">Launch line: <code>${esc(r.launch)}</code></div>` : ''}<div class="small">Settings: <code>${esc(r.settings)}</code></div>
+      ${r.warnings.map(w => `<div class="warn small">${esc(w)}</div>`).join('')}</div>`;
+    if (save && r.ok && !isSaved(v)) {
+      await api('/api/guide/layout-set', {kind:LAYOUT.kind, root:v.root, tables:v.tables});
+      LAYOUT.vals = null;
+      banner('Layout saved: ' + KIND_LABEL[LAYOUT.kind] + '. Nothing was created or moved.', 'ok');
+      await render();
+    }
   };
-  const schedule = () => { clearTimeout(LAYOUT.timer); LAYOUT.timer = setTimeout(() => guard(preview), 350); };
-  el.querySelectorAll('.lcard').forEach(c => c.addEventListener('click', e => { if (e.target.tagName === 'INPUT') return; LAYOUT.kind = c.dataset.kind; paintKind(); drawFields(); preview(); }));
-  el.querySelectorAll('input[name=lk]').forEach(r => r.addEventListener('change', () => { LAYOUT.kind = r.value; paintKind(); drawFields(); preview(); }));
-  el.querySelector('#lay-use').addEventListener('click', () => guard(async () => {
-    const v = LAYOUT.vals[LAYOUT.kind];
-    await api('/api/guide/layout-set', {kind:LAYOUT.kind, root:v.root, tables:v.tables});
-    LAYOUT.vals = null;
-    banner('Layout saved: ' + KIND_LABEL[LAYOUT.kind] + '. Nothing was created or moved.', 'ok');
-    await render();
-  }));
-  paintKind(); drawFields(); await preview();
+  const schedule = save => { clearTimeout(LAYOUT.timer); LAYOUT.timer = setTimeout(() => guard(() => check(save)), save ? 0 : 350); };
+  el.querySelectorAll('.lcard').forEach(c => c.addEventListener('click', () => { LAYOUT.kind = c.dataset.kind; paintKind(); drawFields(); guard(() => check(true)); }));
+  paintKind(); drawFields(); await check(false);
 };
 
-BODY.install = async (s, el) => {
+BODY.install = async (s, el, x) => {
   const lay = S.layout && S.layout.root ? S.layout : null;
   const root = lay ? lay.root : (S.paths.vpx109_root || '');
   const kind = lay ? lay.kind : (S.layout_kind || 'unified');
-  el.innerHTML = `<div class="decision"><h3>Your layout</h3>
-      ${root ? `<p style="margin:0"><strong>${KIND_LABEL[kind]}</strong>: program in <code>${esc(root)}</code>${kind === 'default' ? `, settings in <code>%APPDATA%\\VPinballX\\10.9</code>, tables in <code>${esc(S.paths.dest_tables)}</code>` : `, settings in <code>Settings\\10.9</code>, tables in <code>Tables</code>`}.</p>`
-        : '<p class="warn" style="margin:0">Choose your layout first (step 3).</p>'}
-      <div class="row"><button id="in-change">${root ? 'Change layout' : 'Choose layout'}</button></div></div>
-    <h3>The VPX 10.9 release zip</h3>
-    <p class="small muted">VPX 10.9 for Windows is a ZIP, not an installer (no EXE or MSI). The wizard unpacks it into your layout, keeps your settings and tables on updates, and puts the old program in <code>_previous</code>.
-      Use the file named <code>VPinballX-10.9.…-windows-x64-Release.zip</code> (the BGFX 64-bit build). The "Legacy" zips are the old editor builds and are refused.</p>
+  el.innerHTML = `<div class="small">${root ? `<strong>${KIND_LABEL[kind]}</strong> layout: program in <code>${esc(root)}</code>${kind === 'default' ? `, tables in <code>${esc(S.paths.dest_tables)}</code>` : ''}. <a href="#" id="in-change">Change</a>` : '<span class="warn">Choose your layout first (step 3).</span> <a href="#" id="in-change">Choose</a>'}</div>
     <div class="decision" id="rel-box"><span class="muted">Looking up the newest 10.9 release on GitHub...</span></div>
-    <div class="row"><span style="min-width:120px">Release zip</span><input type="text" id="in-zip" placeholder="C:\\Users\\you\\Downloads\\VPinballX-10.9.0-...-windows-x64-Release.zip" value="${esc(S.zip_path || '')}"></div>
+    <div class="lrow"><span class="lab">Release zip</span><input type="text" id="in-zip" placeholder="C:\\Users\\you\\Downloads\\VPinballX-10.9.0-...-windows-x64-Release.zip" value="${esc(S.zip_path || '')}"></div>
     <div class="row"><button id="in-preview" ${root ? '' : 'disabled'}>Preview</button>
       <label><input type="checkbox" id="in-confirm"> I reviewed the plan</label>
-      <button id="in-go" class="primary" disabled>Install / update</button></div>
-    <div id="in-plan"></div>`;
-  el.querySelector('#in-change').addEventListener('click', () => gotoStep('layout'));
+      <button id="in-go" class="primary" disabled>Install / update</button></div>`;
+  x.below.innerHTML = '<div id="in-plan"></div>';
+  x.adv.innerHTML = `<p>VPX 10.9 for Windows is a ZIP, not an installer (no EXE or MSI). The wizard unpacks it into your layout, keeps your settings and tables on updates, and puts the replaced program files in <code>_previous</code>.</p>
+    <p>Use the file named <code>VPinballX-10.9.\u2026-windows-x64-Release.zip</code> (the BGFX 64-bit build). The "Legacy" zips are the old editor builds and are refused. The zip's SHA-256 is compared with the one GitHub lists; a mismatch stops the install.</p>`;
+  el.querySelector('#in-change').addEventListener('click', e => { e.preventDefault(); gotoStep('layout'); });
   const go = el.querySelector('#in-go'), conf = el.querySelector('#in-confirm');
   conf.addEventListener('change', () => go.disabled = !(conf.checked && installPlan && installPlan.ok));
   const payload = () => ({root, zip_path: el.querySelector('#in-zip').value.trim(), verify:true});
   el.querySelector('#in-preview').addEventListener('click', () => guard(async () => {
     installPlan = await api('/api/guide/install-plan', payload());
-    renderInstallPlan(el.querySelector('#in-plan'));
+    renderInstallPlan(x.below.querySelector('#in-plan'));
     go.disabled = !(conf.checked && installPlan.ok);
   }));
   go.addEventListener('click', () => guard(async () => {
     await api('/api/guide/install-execute', Object.assign(payload(), {confirm:true}));
     watchJob(async () => { await render(); });
   }));
-  if (installPlan) renderInstallPlan(el.querySelector('#in-plan'));
+  if (installPlan) renderInstallPlan(x.below.querySelector('#in-plan'));
   api('/api/guide/release-info', {}).then(r => {
     const box = el.querySelector('#rel-box'); if (!box) return;
     if (r.error) { box.innerHTML = `<span class="warn">${esc(r.error)}</span> <a href="https://github.com/vpinball/vpinball/releases" target="_blank" rel="noopener">Open the releases page</a>`; return; }
-    box.innerHTML = `<div>Newest on GitHub: <strong>${esc(r.name || r.tag)}</strong> ${r.prerelease ? '<span class="badge b-attention">pre-release (beta)</span>' : ''} <span class="muted">${esc(r.published)}</span></div>
-      <div class="small">File: <code>${esc(r.asset)}</code> (${fmt(r.size)})${r.sha256 ? ` &middot; SHA-256 <code>${esc(r.sha256.slice(0, 16))}&hellip;</code>` : ''}</div>
-      <div class="row"><button id="rel-dl" class="primary">Download it for me</button>
-        <a href="${esc(r.page)}" target="_blank" rel="noopener">Open the release page</a>
-        <span class="small muted">It goes to your Downloads folder and is checked against the checksum GitHub lists.</span></div>`;
+    box.innerHTML = `<div class="row tight"><span>Newest on GitHub: <strong>${esc(r.name || r.tag)}</strong> ${r.prerelease ? '<span class="badge b-attention">beta</span>' : ''} <span class="muted small">${esc(r.published)} &middot; ${fmt(r.size)}</span></span>
+        <span class="spacer"></span><button id="rel-dl" class="primary">Download it for me</button> <a href="${esc(r.page)}" target="_blank" rel="noopener" class="small">Release page</a></div>`;
     box.querySelector('#rel-dl').addEventListener('click', () => guard(async () => { await api('/api/guide/download', {}); watchJob(async () => { installPlan = null; await render(); }); }));
   }).catch(() => {});
 };
+
 let planFilter = 'all', planText = '';
 function renderInstallPlan(el) {
   const pl = installPlan;
@@ -421,13 +443,13 @@ function renderInstallPlan(el) {
   sb.addEventListener('input', () => { planText = sb.value.toLowerCase(); renderInstallPlan(el); const n = el.querySelector('#plan-search'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); });
 }
 
-BODY.settings = async (s, el) => {
-  el.innerHTML = `<p>${esc(s.summary)}</p>
-    <div class="decision"><h3>First start of VPX 10.9</h3><p class="small" style="margin:0">The first time VPX 10.9 starts it shows its own setup wizard (display mode, which screen is which, cabinet size, table folders) and can import settings from an earlier install. Start it once from ${S.layout_kind === 'default' ? 'its exe or the Desktop shortcut' : '<code>VPinballX.cmd</code> or the Desktop shortcut'}, finish that setup (or dismiss it with "Don't ask again"), close VPX, then run the Health Check here.</p></div>
-    <div class="row"><button id="st-check">Run the Health Check</button></div><div id="st-out"></div>`;
+BODY.settings = async (s, el, x) => {
+  el.innerHTML = `<div class="row"><button id="st-check" class="primary">Run the Health Check</button></div>`;
+  x.below.innerHTML = '<div id="st-out"></div>';
+  x.adv.innerHTML = `<p><strong>First start of VPX 10.9:</strong> it shows its own setup wizard (display mode, which screen is which, cabinet size, table folders) and can import settings from an earlier install. Start it once from ${S.layout_kind === 'default' ? 'its exe or the Desktop shortcut' : '<code>VPinballX.cmd</code> or the Desktop shortcut'}, finish that setup (or dismiss it with "Don't ask again"), close VPX, then run the Health Check here.</p>`;
   el.querySelector('#st-check').addEventListener('click', () => guard(async () => {
     const res = await api('/api/check-vpx109-ini', {ini_path:'', paths:{vpx109_root:S.paths.vpx109_root, vpx109_pref_path:S.paths.vpx109_pref_path}});
-    renderHealth(el.querySelector('#st-out'), res.vpx109_ini_check);
+    renderHealth(x.below.querySelector('#st-out'), res.vpx109_ini_check);
   }));
 };
 function renderHealth(el, chk) {
@@ -450,20 +472,21 @@ function renderHealth(el, chk) {
   if (save) save.addEventListener('click', () => guard(async () => { const r = await api('/api/save-ini-to-pref', {paths:{vpx109_root:S.paths.vpx109_root, vpx109_pref_path:S.paths.vpx109_pref_path}}); banner('Saved ' + r.saved_to, 'ok'); await render(); }));
 }
 
-BODY.popper = async (s, el) => {
-  el.innerHTML = `<p>${esc(s.summary)}</p>
-    <label><input type="radio" name="pm" value="manual" checked> Manual: show me the values, I enter them in Popper's setup</label><br>
-    <label><input type="radio" name="pm" value="auto"> Backup + auto-update: the wizard backs up <code>PUPDatabase.db</code> and adds / updates one emulator row</label>
-    <div class="row"><button id="pp-show">Show</button></div><div id="pp-out"></div>
-    <hr><div class="row"><label><input type="checkbox" id="pp-manual-done"> I added the emulator by hand</label>
-    <label><input type="checkbox" id="pp-skip"> I don't use Popper</label></div>
-    <div class="row"><button id="pp-hide">Hide the old 10.8 emulator in Popper</button>
+BODY.popper = async (s, el, x) => {
+  el.innerHTML = `<div class="decision"><h3>How should the 10.9 emulator be added?</h3><div class="opts">
+      <label class="opt"><input type="radio" name="pm" value="manual" checked> <strong>Manual</strong><span class="muted small"> show me the values, I type them into Popper</span></label>
+      <label class="opt"><input type="radio" name="pm" value="auto"> <strong>Automatic</strong><span class="muted small"> back up PUPDatabase.db and add one row</span></label></div>
+      <div class="row"><button id="pp-show" class="primary">Show</button></div></div>
+    <div class="row"><label><input type="checkbox" id="pp-manual-done"> I added the emulator by hand</label>
+      <label><input type="checkbox" id="pp-skip"> I don't use Popper</label></div>`;
+  x.below.innerHTML = '<div id="pp-out"></div>';
+  x.adv.innerHTML = `<div class="row"><button id="pp-hide">Hide the old 10.8 emulator in Popper</button>
       <span class="muted small">Only when you no longer launch 10.8 from Popper. Backs up the database first; sets the emulator to hidden, nothing is deleted.</span></div>
     <div class="row"><input type="text" id="pp-restore" placeholder="Backup file to restore (PUPDatabase.db.bak-...)"><button id="pp-restore-go">Restore Popper database</button></div>
     <div class="muted small">Restoring needs Popper closed; the file it replaces is kept.</div>`;
   const mode = () => el.querySelector('input[name=pm]:checked').value;
   el.querySelector('#pp-show').addEventListener('click', () => guard(async () => {
-    const out = el.querySelector('#pp-out');
+    const out = x.below.querySelector('#pp-out');
     if (mode() === 'manual') {
       const r = await api('/api/guide/popper-manual', {});
       out.innerHTML = '<p>In Popper: Setup &rarr; Emulators &rarr; add:</p><table><tbody>' + Object.entries(r.values).map(([k, v]) => `<tr><td>${esc(k)}</td><td><code>${esc(v)}</code></td></tr>`).join('') + '</tbody></table><p class="muted small">Then Games Manager &rarr; Scan for new games on the new emulator.</p>';
@@ -477,34 +500,36 @@ BODY.popper = async (s, el) => {
   }));
   el.querySelector('#pp-manual-done').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_manual', value:e.target.checked}); await render(); }));
   el.querySelector('#pp-skip').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_skip', value:e.target.checked}); await render(); }));
-  el.querySelector('#pp-hide').addEventListener('click', () => guard(async () => {
+  x.adv.querySelector('#pp-hide').addEventListener('click', () => guard(async () => {
     if (!confirm('Hide the 10.8 Visual Pinball emulator in Popper? Popper must be closed. A backup is made first.')) return;
     const r = await api('/api/guide/popper-hide-old', {confirm:true}); banner('Hidden: ' + r.hidden.join(', ') + '. Backup: ' + r.backup, 'ok');
   }));
-  el.querySelector('#pp-restore-go').addEventListener('click', () => guard(async () => {
-    const f = el.querySelector('#pp-restore').value.trim();
+  x.adv.querySelector('#pp-restore-go').addEventListener('click', () => guard(async () => {
+    const f = x.adv.querySelector('#pp-restore').value.trim();
     if (!f || !confirm('Put this backup back as PUPDatabase.db?')) return;
     const r = await api('/api/guide/popper-restore', {file:f}); banner('Restored. The file it replaced is kept as ' + r.kept, 'ok'); await render();
   }));
 };
-
-BODY.migrate = async (s, el) => {
+BODY.migrate = async (s, el, x) => {
   const remote = S.where !== 'cabinet';
-  el.innerHTML = `<p class="muted small">Scan, choose the tables, then migrate. Tables go to <code>${esc(S.paths.dest_tables || '(set the destination below)')}</code>.
-    Hardlink caution: a linked file is one file while 10.8 and 10.9 both exist. Do not edit a linked file in place with another tool (backglass editor, PuP-pack editor, a text editor on a .vbs); replace it instead.</p>
-    ${(s.notes || []).map(n => `<div class="notice">${esc(n)}</div>`).join('')}
-    ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, and a destination folder on this PC. Then copy the finished <code>Tables</code> folder onto the cabinet and do the install, settings and Popper steps there. Hardlinks need one local NTFS drive.</div>' : ''}
-    <iframe class="legacy" id="legacy-frame" title="Scan and migrate" src="/legacy?embed=1&section=migrate"></iframe>`;
-  fitFrame(el.querySelector('#legacy-frame'));
+  el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose your layout in step 3)')}</code>.</div>
+    ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the cabinet.</div>' : ''}
+    ${(s.notes || []).map(n => `<div class="notice small">${esc(n)}</div>`).join('')}`;
+  x.below.innerHTML = `<h3>Scan and migrate</h3><iframe class="legacy" id="legacy-frame" title="Scan and migrate" src="/legacy?embed=1&section=migrate"></iframe>`;
+  x.adv.innerHTML = `<p><strong>Hardlink caution:</strong> while 10.8 and 10.9 both exist, a linked file is one file. Do not edit a linked file in place with another tool (backglass editor, PuP-pack editor, a text editor on a .vbs); replace it instead.</p>
+    ${remote ? '<p>On another PC or a backup copy, hardlinks need one local NTFS drive, so use Copy and a destination folder on this PC. Then do the install, settings and Popper steps on the cabinet.</p>' : ''}`;
+  fitFrame(x.below.querySelector('#legacy-frame'));
 };
 
 /* ---------- table checklist ---------- */
-BODY.test = async (s, el) => {
+BODY.test = async (s, el, x) => {
   const res = await api('/api/guide/tables');
   TABLES = res.tables;
-  el.innerHTML = `<p>${esc(s.summary)}</p><p class="muted small"><strong>Audit</strong> runs VPX 10.9's own static check (<code>-Audit</code>) on each table without playing it, so scripts, sounds and settings problems show up before you sit at the cabinet. It cannot see ROM, backglass, PuP, DOF or display problems: those still need a real play. Close VPX and Popper first. Try one table with its <em>Audit</em> button before you run <em>Audit all tables</em>; an audit that does not finish is ended after two minutes and shown as Timed out.</p><label class="small"><input type="checkbox" id="aud-after" ${(S.settings || {}).audit_after ? 'checked' : ''}> Audit new tables automatically after a migration (needs VPX 10.9 installed and VPX / Popper closed)</label><div id="tbl-ctl"></div><div id="tbl"></div>`;
+  el.innerHTML = `<label class="small"><input type="checkbox" id="aud-after" ${(S.settings || {}).audit_after ? 'checked' : ''}> Audit new tables automatically after a migration</label>`;
+  x.below.innerHTML = '<div id="tbl-ctl"></div><div id="tbl"></div>';
+  x.adv.innerHTML = `<p><strong>Audit</strong> runs VPX 10.9's own static check (<code>-Audit</code>) on each table without playing it, so script, sound and settings problems show up before you sit at the cabinet. It cannot see ROM, backglass, PuP, DOF or display problems: those still need a real play. Close VPX and Popper first. Try one table with its <em>Audit</em> button before <em>Audit all tables</em>; an audit that does not finish is ended after two minutes and shown as Timed out. Automatic audits need VPX 10.9 installed and VPX / Popper closed.</p>`;
   el.querySelector('#aud-after').addEventListener('change', e => guard(async () => { await api('/api/guide/setting', {key:'audit_after', value:e.target.checked}); }));
-  drawChecklist(el);
+  drawChecklist(x.below);
 };
 function auditText(a) {
   if (!a) return 'Not audited';
@@ -572,11 +597,11 @@ function drawRows(root) {
     const stem = tr.dataset.stem;
     const row = () => TABLES.find(r => r.stem === stem);
     const save = async body => { const res = await api('/api/guide/table-result', Object.assign({stem}, body)); Object.assign(row(), res.row, {problems: res.row.problems || []}); };
-    tr.querySelectorAll('.pf-btn').forEach(b => b.addEventListener('click', () => guard(async () => { await save({result:b.dataset.r}); drawChecklist(root.closest('.body') || document); })));
+    tr.querySelectorAll('.pf-btn').forEach(b => b.addEventListener('click', () => guard(async () => { await save({result:b.dataset.r}); drawChecklist(document.getElementById('below')); })));
     tr.querySelectorAll('.pchk').forEach(c => c.addEventListener('change', () => guard(async () => {
       const ids = Array.from(tr.querySelectorAll('.pchk:checked')).map(x => x.dataset.id);
       const keep = (row().problems || []).filter(p => !PROBLEMS.some(q => q.id === p)); // unknown ids stay
-      await save({problems: ids.concat(keep)}); drawChecklist(root.closest('.body') || document);
+      await save({problems: ids.concat(keep)}); drawChecklist(document.getElementById('below'));
     })));
     const note = tr.querySelector('.note');
     note.addEventListener('blur', () => { if (note.value !== row().note) guard(async () => { await save({note: note.value}); }); });
@@ -585,13 +610,14 @@ function drawRows(root) {
 }
 
 /* ---------- remove check ---------- */
-BODY.remove = async (s, el) => {
-  el.innerHTML = `<p>Read-only: nothing is moved or deleted. It tells you whether deleting the 10.8 folder would lose or break anything. You delete the folder yourself.</p>
-    <div class="row"><button id="rm-run" class="primary">Run the check</button></div><div id="rm-out"></div>
-    <p class="muted small">Tip: rename the folder first (for example <em>Visual Pinball (old)</em>), play for a while, then delete it. Renaming back undoes it.</p>`;
+BODY.remove = async (s, el, x) => {
+  el.innerHTML = `<div class="row"><button id="rm-run" class="primary">Run the check</button><span class="muted small">Read-only: nothing is moved or deleted.</span></div>`;
+  x.below.innerHTML = '<div id="rm-out"></div>';
+  x.adv.innerHTML = `<p>The check tells you whether deleting the 10.8 folder would lose or break anything. You delete the folder yourself.</p>
+    <p>Tip: rename the folder first (for example <em>Visual Pinball (old)</em>), play for a while, then delete it. Renaming back undoes it.</p>`;
   el.querySelector('#rm-run').addEventListener('click', () => guard(async () => { await api('/api/guide/removal-check', {}); watchJob(async () => { removalResult = await api('/api/guide/removal-result'); await render(); }); }));
   if (!removalResult) removalResult = await api('/api/guide/removal-result').catch(() => null);
-  if (removalResult && removalResult.verdict) drawRemoval(el.querySelector('#rm-out'), removalResult);
+  if (removalResult && removalResult.verdict) drawRemoval(x.below.querySelector('#rm-out'), removalResult);
 };
 function drawRemoval(el, r) {
   const sec = (title, n, inner, open) => `<details ${open ? 'open' : ''}><summary><strong>${esc(title)}</strong> <span class="muted">(${n})</span></summary>${inner}</details>`;

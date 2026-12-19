@@ -547,55 +547,55 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
     done = step["state"] == "done"
     if sid == "cabinet":
         return [
-            {"text": "Say where the tool runs", "done": "where" in cfg},
-            {"text": "10.8 VPX and Tables folders found", "done": _exists_dir(paths.get("source_vpx", "")) and _exists_dir(paths.get("source_tables", ""))},
-            {"text": "Popper database found (or you do not use Popper)", "done": bool(paths.get("source_popper_db")) or bool(ticks.get("popper_skip", {}).get("done"))},
+            {"text": "Say where the tool runs", "hint": "Choose below. On the cabinet is the normal case; on another PC or a backup copy the steps that change the cabinet are switched off.", "done": "where" in cfg},
+            {"text": "10.8 VPX and Tables folders found", "hint": "Press Auto-Discover below and check the folders it fills in.", "done": _exists_dir(paths.get("source_vpx", "")) and _exists_dir(paths.get("source_tables", ""))},
+            {"text": "Popper database found (or you do not use Popper)", "hint": "Auto-Discover finds it. No Popper on this cabinet? Tick the box below.", "done": bool(paths.get("source_popper_db")) or bool(ticks.get("popper_skip", {}).get("done"))},
         ]
     if sid == "layout":
         return [
-            {"text": "Choose Default or Unified", "done": bool(step.get("chosen"))},
-            {"text": "The folders pass the checks", "done": bool(step.get("chosen")) and not step.get("problems")},
+            {"text": "Choose Default or Unified", "hint": "Click one of the two boxes below. Nothing is created or moved.", "done": bool(step.get("chosen"))},
+            {"text": "The folders pass the checks", "hint": "Keep the suggested folders or type your own. Another drive than your 10.8 tables means Copy instead of Hardlink.", "done": bool(step.get("chosen")) and not step.get("problems")},
         ]
     if sid == "before":
         return [
-            {"text": "VPX and Popper are closed", "done": not inst.running_blockers()},
-            {"text": "Full backup made", "done": bool(ticks.get("backup", {}).get("done"))},
+            {"text": "VPX and Popper are closed", "hint": "Close them; the wizard checks this itself.", "done": not inst.running_blockers()},
+            {"text": "Full backup made", "hint": "Back up the VPX 10.8 folder, PinUPSystem and DirectOutput, then tick the box below.", "done": bool(ticks.get("backup", {}).get("done"))},
         ]
     if sid == "install":
         return [
-            {"text": "Layout chosen (step 3)", "done": bool(layout.root)},
-            {"text": "Release zip chosen", "done": bool(ticks.get("install_zip", {}).get("path")) or exe},
-            {"text": "VPX 10.9 installed", "done": exe},
+            {"text": "Layout chosen (step 3)", "hint": "Change it in step 3.", "done": bool(layout.root)},
+            {"text": "Release zip chosen", "hint": "Let the wizard download it, or enter the file you downloaded.", "done": bool(ticks.get("install_zip", {}).get("path")) or exe},
+            {"text": "VPX 10.9 installed", "hint": "Preview, tick \"I reviewed the plan\", then Install.", "done": exe},
         ]
     if sid == "settings":
         sdir = layout.settings_dir
         ini = sdir / lay.INI_NAME if (sdir is not None and layout.configured) else None
         return [
-            {"text": "Settings file exists", "done": bool(ini and ini.is_file())},
-            {"text": "Health Check has nothing left to fix", "done": done},
+            {"text": "Settings file exists", "hint": "The install creates it. Start VPX 10.9 once and finish (or dismiss) its own setup wizard.", "done": bool(ini and ini.is_file())},
+            {"text": "Health Check has nothing left to fix", "hint": "Run the Health Check and apply the fixes it ticks for you.", "done": done},
         ]
     if sid == "popper":
         db = paths.get("source_popper_db", "")
         return [
-            {"text": "Popper database found, or Popper not used", "done": bool(db) or bool(ticks.get("popper_skip", {}).get("done"))},
-            {"text": "Emulator added, or Popper not used", "done": done},
+            {"text": "Popper database found, or Popper not used", "hint": "Found in step 1.", "done": bool(db) or bool(ticks.get("popper_skip", {}).get("done"))},
+            {"text": "Emulator added, or Popper not used", "hint": "Manual: you type the values into Popper. Automatic: the wizard writes one row after a backup.", "done": done},
         ]
     if sid == "migrate":
         return [
-            {"text": "10.8 tables found", "done": step.get("total", 0) > 0},
-            {"text": "Destination folder chosen", "done": bool(paths.get("dest_tables"))},
-            {"text": "All tables migrated", "done": done},
+            {"text": "10.8 tables found", "hint": "From step 1.", "done": step.get("total", 0) > 0},
+            {"text": "Destination folder chosen", "hint": "From your layout (step 3).", "done": bool(paths.get("dest_tables"))},
+            {"text": "All tables migrated", "hint": "Scan, pick the tables, choose Copy or Hardlink, then migrate. A few first is fine.", "done": done},
         ]
     if sid == "test":
         return [
-            {"text": "Tables migrated", "done": bool(step.get("tested_any")) or done},
-            {"text": "Every table marked Pass or Fail", "done": done},
+            {"text": "Tables migrated", "hint": "Step 7.", "done": bool(step.get("tested_any")) or done},
+            {"text": "Every table marked Pass or Fail", "hint": "Play each table in 10.9, then mark Pass or Fail below.", "done": done},
         ]
     if sid == "remove":
         verdict = str(ticks.get("remove_check", {}).get("verdict", ""))
         return [
-            {"text": "Check run", "done": bool(verdict)},
-            {"text": "Check says yes", "done": verdict.startswith("yes")},
+            {"text": "Check run", "hint": "Run the read-only check below.", "done": bool(verdict)},
+            {"text": "Check says yes", "hint": "Fix what it lists, then run it again.", "done": verdict.startswith("yes")},
         ]
     return []
 

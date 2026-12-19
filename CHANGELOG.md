@@ -1,5 +1,12 @@
 # Changelog
 
+## v1.0.7-ltek.6
+
+- Wizard page reorganised: the title and step bar stay at the top while you scroll. Each step button shows a colour chip on its first row (green Done, yellow To do) and gets a green border when the step is done.
+- Each step panel now reads top to bottom: the To do list, where every item says what to decide or do for it; the controls for that decision; then Back / Next. Larger results (folder boxes, plans, checklists) follow below, and background text, previews and "what the wizard found" are in a collapsed **Advanced details** section (its open/closed state is remembered per step). The separate "Information to gather" and "Decisions" boxes are gone.
+- **Next** is green only when the step is finished; otherwise it has red text and a red border, and clicking it says what is still to do.
+- Choose your layout: clicking Default or Unified saves the choice (the "Use this layout" button is gone). Folder changes are checked as you type and saved when you leave the field or press Enter, only if they pass the checks. The status line under the folders shows any problem, hardlink possibility and free space; the folder tree and launch line moved to Advanced details.
+
 ## v1.0.7-ltek.5
 
 - Fix: a step showed **Done** while an item in its To do list was still open. A step is now Done only when its whole To do list is (or you marked it done by hand); otherwise the summary says what is left.
