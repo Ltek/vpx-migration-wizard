@@ -27,7 +27,7 @@ NAME="vpxwiz-$VERSION"
 
 mkdir -p "build/$NAME"
 cp "${FILES[@]}" "build/$NAME/"
-(cd build && python3 -c "import shutil,sys;shutil.make_archive('../release/$NAME','zip','.','$NAME')")
+(cd build && python3 -c "import shutil,sys;shutil.make_archive('../release/$NAME-scripts','zip','.','$NAME')")
 echo "built release/$NAME-scripts.zip"
 
 if [ "${1:-}" = "--portable" ]; then
