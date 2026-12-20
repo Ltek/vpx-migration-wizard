@@ -99,6 +99,7 @@ PAGE = r"""<!doctype html>
   table.fixes tr.dim td { opacity:.6; }
   table.fixes td.ck { width:36px; text-align:center; }
   table.fixes .kv { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; white-space:nowrap; }
+  .infoline { margin-top:10px; line-height:1.5; }
   .cols2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; } @media (max-width:900px) { .cols2 { grid-template-columns:1fr; } }
   .cols2 h4.sub { margin-top:0; padding-top:0; border-top:0; }
   details.advopts > summary { cursor:pointer; list-style:revert; }
@@ -469,7 +470,10 @@ async function drawMigrate(s, el, x) {
   el.insertAdjacentHTML('beforeend', `
     <details class="decision advopts" ${(S.ui || {})['advopts'] ? 'open' : ''}><summary><h3 style="display:inline">Advanced Options</h3> <span class="small muted">${scanned ? 'locked to the last scan; click Scan again to change them' : 'everything is migrated unless you set an exception'}</span></summary>
       <div id="mig-opts">${optionRows(opts, scanned)}</div></details>
-    <div class="decision"><h3>Copy, hardlink or move</h3><div class="modes">${MODES.map(([k, l, d]) => `<button type="button" class="mode ${mode === k ? 'sel' : ''}" data-mode="${k}"><strong>${l}</strong><span class="hint">${esc(d)}</span></button>`).join('')}</div>
+    <div class="decision"><h3>Migration type</h3><div class="modes">${MODES.map(([k, l, d]) => `<button type="button" class="mode ${mode === k ? 'sel' : ''}" data-mode="${k}"><strong>${l}</strong><span class="hint">${esc(d)}</span></button>`).join('')}</div>
+      <div class="small muted infoline"><strong>With Hardlink, 10.8 and 10.9 share some files.</strong> Nothing is moved or broken: the table (<code>.vpx</code>), script (<code>.vbs</code>), backglass (<code>.directb2s</code>), ROMs, PuP pack videos, music and Popper media are one file with a name in each version.
+      Changing one of those files (for example editing a script for 10.9) changes it for 10.8 too, and the change may not work in 10.8. Saving a table from VPX 10.9, or replacing a file with a new download, gives 10.9 its own copy, so 10.8 keeps the old one.
+      Table settings, high scores and other files VPX changes (<code>.ini</code>, <code>.nix</code>, nvram, cfg, <code>.info</code>) are always separate copies.</div>
       ${sum.hardlink_issue && mode === 'hardlink' ? `<div class="err small">${esc(sum.hardlink_issue)}</div>` : ''}</div>
     <div class="row"><button id="mig-scan" class="primary">${scanned ? 'Scan again' : 'Scan the tables'}</button>
       ${scanned ? '<button id="mig-reset">Clear the scan</button>' : ''}
@@ -486,7 +490,7 @@ async function drawMigrate(s, el, x) {
   bindOpts();
   el.querySelectorAll('.mode').forEach(b => b.addEventListener('click', () => guard(async () => {
     opts.mode = b.dataset.mode;
-    if (scanned) await api('/api/set-mode', {mode: b.dataset.mode});
+    await api('/api/set-mode', {mode: b.dataset.mode});  // kept on the server, before and after a scan
     await render();
   })));
   el.querySelector('#mig-scan').addEventListener('click', () => guard(async () => {
@@ -868,9 +872,7 @@ BODY.popper = async (s, el, x) => {
 BODY.migrate = async (s, el, x) => {
   const remote = S.where !== 'cabinet';
   el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose your layout in step 3)')}</code>.</div>
-    <div class="notice small"><strong>With Hardlink, 10.8 and 10.9 share some files.</strong> Nothing is moved or broken: the table (<code>.vpx</code>), script (<code>.vbs</code>), backglass (<code>.directb2s</code>), ROMs, PuP pack videos, music and Popper media are one file with a name in each version.
-      Changing one of those files (for example editing a script for 10.9) changes it for 10.8 too, and the change may not work in 10.8. Saving a table from VPX 10.9, or replacing a file with a new download, gives 10.9 its own copy, so 10.8 keeps the old one.
-      Table settings, high scores and other files VPX changes (<code>.ini</code>, <code>.nix</code>, nvram, cfg, <code>.info</code>) are always separate copies.</div>
+
     ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the cabinet.</div>' : ''}
     ${(s.notes || []).length ? `<div class="decision"><h3>Found in your 10.8 Tables folder</h3>
       <table class="issues"><thead><tr><th>What was found</th><th>What it could cause</th><th>What to do</th></tr></thead><tbody>
@@ -1153,7 +1155,7 @@ EMBED_JS = r"""<script id="wizard-embed-js">
     const h = (id, text) => { const el = document.querySelector(id + ' .panel-header h2'); if (el) el.textContent = text; };
     h('#paths-panel', 'Cabinet folders');
     h('#scan-panel', 'Scan the tables');
-    h('#migration-opts-panel', 'Copy, hardlink or move');
+    h('#migration-opts-panel', 'Migration type');
     document.querySelectorAll('h2').forEach(el => { el.textContent = strip(el.textContent); });
     const root = document.getElementById('scan-root');
     if (root && !document.getElementById('wiz-root-label')) {
