@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.20.25
+
+- Migrate tables: the To do list has **Scan the tables** before **All tables migrated**. The "Copy, hardlink or move" box is now **Migration type**, and the hardlink note is plain information text instead of a highlighted warning.
+
 ## v2026.12.20.23
 
 - The scan report downloads in the browser, like the checklist CSV: **Download HTML and CSV reports** saves `vpx-migration-report-<date>.html` and `.csv` to your Downloads folder. The HTML report has the same table as step 7 (summary cards, search, filters, Table, Size, ROM, PuP pack, Action with USER ACTION NEEDED / FIXED BY APP, Table info, Missing); the CSV has the same columns.

@@ -787,7 +787,8 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
         return [
             {"text": "10.8 tables found", "hint": "From step 1.", "done": step.get("total", 0) > 0},
             {"text": "Destination folder chosen", "hint": "From your layout (step 3).", "done": bool(paths.get("dest_tables"))},
-            {"text": "All tables migrated", "hint": "Scan, pick the tables, choose Copy or Hardlink, then migrate. A few first is fine.", "done": done},
+            {"text": "Scan the tables", "hint": "Set the migration type, then click Scan. Scanning only reads; nothing is copied yet.", "done": bool(step.get("scanned")) or done},
+            {"text": "All tables migrated", "hint": "Pick the tables in the scan results, then migrate. A few first is fine.", "done": done},
         ]
     if sid == "test":
         return [
@@ -934,6 +935,8 @@ def compute_steps(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str,
             step["state"] = "done"
             step["manual"] = True
             step["summary"] = "Done (by you)" + (f": {note}" if note else ".")
+        if sid == "migrate":
+            step["scanned"] = bool(getattr(state, "last_plans", None))
         if sid == "test":
             step["tested_any"] = raw["migrate"].get("migrated", 0) > 0
         step["items"] = _items(sid, step, state.paths, data)

@@ -99,6 +99,7 @@ PAGE = r"""<!doctype html>
   table.fixes tr.dim td { opacity:.6; }
   table.fixes td.ck { width:36px; text-align:center; }
   table.fixes .kv { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; white-space:nowrap; }
+  .infoline { margin:8px 0 10px; line-height:1.5; }
   .notice.changed { border-color:var(--err) !important; background:#3b1519 !important; }
   .notice { padding:10px 12px; border-radius:8px; border:1px solid var(--warn); background:#2d2610; margin:10px 0; }
   .nav { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:12px; padding:10px 0; border-top:1px solid var(--border); border-bottom:1px solid var(--border); }
@@ -620,7 +621,7 @@ BODY.popper = async (s, el, x) => {
 BODY.migrate = async (s, el, x) => {
   const remote = S.where !== 'cabinet';
   el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose your layout in step 3)')}</code>.</div>
-    <div class="notice small"><strong>With Hardlink, 10.8 and 10.9 share some files.</strong> Nothing is moved or broken: the table (<code>.vpx</code>), script (<code>.vbs</code>), backglass (<code>.directb2s</code>), ROMs, PuP pack videos, music and Popper media are one file with a name in each version.
+    <div class="small muted infoline"><strong>With Hardlink, 10.8 and 10.9 share some files.</strong> Nothing is moved or broken: the table (<code>.vpx</code>), script (<code>.vbs</code>), backglass (<code>.directb2s</code>), ROMs, PuP pack videos, music and Popper media are one file with a name in each version.
       Changing one of those files (for example editing a script for 10.9) changes it for 10.8 too, and the change may not work in 10.8. Saving a table from VPX 10.9, or replacing a file with a new download, gives 10.9 its own copy, so 10.8 keeps the old one.
       Table settings, high scores and other files VPX changes (<code>.ini</code>, <code>.nix</code>, nvram, cfg, <code>.info</code>) are always separate copies.</div>
     ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the cabinet.</div>' : ''}
@@ -905,7 +906,7 @@ EMBED_JS = r"""<script id="wizard-embed-js">
     const h = (id, text) => { const el = document.querySelector(id + ' .panel-header h2'); if (el) el.textContent = text; };
     h('#paths-panel', 'Cabinet folders');
     h('#scan-panel', 'Scan the tables');
-    h('#migration-opts-panel', 'Copy, hardlink or move');
+    h('#migration-opts-panel', 'Migration type');
     document.querySelectorAll('h2').forEach(el => { el.textContent = strip(el.textContent); });
     const root = document.getElementById('scan-root');
     if (root && !document.getElementById('wiz-root-label')) {
