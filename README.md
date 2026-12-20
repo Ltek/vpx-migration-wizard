@@ -127,7 +127,7 @@ Most of it is hands-off:
 | 5 | **Popper emulator** | Shows the values to enter, or adds the 10.9 emulator itself after backing up the database. |
 | 6 | **VPX Health Check** | Reads your screens from Windows and Popper, then checks `VPinballX.ini` for that setup and fixes it (with a backup). Also checks every path in Popper's 10.9 emulator. |
 | 7 | **Migrate tables** | Scans every 10.8 table, shows what each needs, and migrates them (Hardlink, Copy or Move). |
-| 8 | **Test in 10.9** | The checklist for each table, the after-migration checklist, and the audit. |
+| 8 | **Table Audit & Testing** | The checklist for each table, the after-migration checklist, the audit, and the audit report grouped by cause. |
 | 9 | **Ready to remove 10.8?** | The read-only check of what still depends on 10.8. |
 
 Each step shows **Done** (green), **To do** (yellow) or **Changed** (red: it was done, and something changed since,

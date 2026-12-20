@@ -3353,6 +3353,8 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     self._send_bytes(payload, "text/csv; charset=utf-8", filename="table-checklist.csv")
                 elif kind == "download":  # (bytes, content type, file name): the browser saves it
                     self._send_bytes(payload[0], payload[1], filename=payload[2])
+                elif kind == "page":  # (bytes, content type): shown in the browser tab
+                    self._send_bytes(payload[0], payload[1])
                 else:
                     self._send_json(payload, code)
                 return

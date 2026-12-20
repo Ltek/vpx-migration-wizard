@@ -1,5 +1,12 @@
 # Changelog
 
+## v2026.12.20.38
+
+- Step 8 is now called **Table Audit & Testing**.
+- Step 8's buttons have colours: **Audit all tables** is blue, **View Audit** green, and the downloads (audit report, audit logs ZIP, CSV) have a blue outline.
+- **View Audit** opens the audit report as a page of its own in a new tab, with a **Download report** button at the top. **Download audit report** saves the same page as an HTML file. The report in step 8 that opens after **Audit all tables** has both buttons too.
+- The report page uses the wizard's dark look, and prints on white.
+
 ## v2026.12.20.37
 
 - The **Popper emulator** step now comes before the **VPX Health Check** (steps 5 and 6 swapped), so the Health Check also reviews the emulator the Popper step just wrote.

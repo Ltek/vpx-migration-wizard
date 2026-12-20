@@ -46,7 +46,7 @@ STEPS: list[tuple[str, str]] = [
     ("popper", "Popper emulator"),
     ("settings", "VPX Health Check"),  # after Popper, so it also reviews the emulator the Popper step wrote
     ("migrate", "Migrate tables"),
-    ("test", "Test in 10.9"),
+    ("test", "Table Audit & Testing"),
     ("remove", "Ready to remove 10.8?"),
 ]
 
@@ -1249,11 +1249,13 @@ def handle_get(state: Any, path: str, query: dict[str, list[str]]) -> tuple[int,
             body_ = rep.build_html(full.get("tables") or [], full.get("scan_summary") or {}, version=ver.VERSION).encode("utf-8")
             return 200, (body_, "text/html; charset=utf-8", f"vpx-migration-report-{stamp}.html"), "download"
         return 200, (rep.build_csv(full.get("tables") or []), "text/csv; charset=utf-8", f"vpx-migration-report-{stamp}.csv"), "download"
-    if path in {"/api/guide/audit-report", "/api/guide/audit-report.html"}:
+    if path in {"/api/guide/audit-report", "/api/guide/audit-report.html", "/api/guide/audit-report-view"}:
         import vpx109_audit_report as arep
         import vpx109_version as ver
 
         rep = arep.build_report(load_status(state).get("tables") or {}, version=ver.VERSION)
+        if path.endswith("-view"):
+            return 200, (arep.view_page(rep).encode("utf-8"), "text/html; charset=utf-8"), "page"
         if path.endswith(".html"):
             if not rep["counts"]["audited"]:
                 return 404, {"error": "No audits yet: audit some tables first."}, "json"
@@ -1880,6 +1882,8 @@ def self_test(core: Any) -> None:
         assert Path(audits["Beta"]["log"]).is_file()
         code_r, rep_r, kind_r = handle_get(st, "/api/guide/audit-report", {})
         assert code_r == 200 and kind_r == "json" and rep_r["counts"]["audited"] == 2 and "<h2>" in rep_r["html"], rep_r["counts"]
+        code_r, pg_r, kind_r = handle_get(st, "/api/guide/audit-report-view", {})
+        assert code_r == 200 and kind_r == "page" and b'href="/api/guide/audit-report.html"' in pg_r[0] and b"<h2>" in pg_r[0]
         code_r, dl_r, kind_r = handle_get(st, "/api/guide/audit-report.html", {})
         assert code_r == 200 and kind_r == "download" and dl_r[2].endswith(".html") and b"audit report" in dl_r[0]
         assert "Audit" in export_csv(st).decode("utf-8-sig").splitlines()[0]

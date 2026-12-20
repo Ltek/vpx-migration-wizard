@@ -165,7 +165,10 @@ PAGE = r"""<!doctype html>
   button { background:var(--btn); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:7px 13px; cursor:pointer; font:inherit; }
   button:hover { border-color:var(--accent); }
   button.primary { background:#1f6feb; border-color:#1f6feb; }
-  button.dl-new { background:transparent; border-color:var(--ok); color:var(--ok); font-weight:600; }
+  button.dl-new, button.btn-green { background:transparent; border-color:var(--ok); color:var(--ok); font-weight:600; }
+  button.btn-green:hover { background:#1a7f37; color:#fff; }
+  button.btn-outline { background:transparent; border-color:var(--accent); color:var(--accent); }
+  button.btn-outline:hover { background:#1f3a5f; }
   button.dl-same { background:transparent; color:var(--muted, #8b949e); border-color:var(--border); }
   button:disabled { opacity:.45; cursor:default; }
   .pill { border-radius:20px; padding:3px 10px; font-size:13px; }
@@ -1017,7 +1020,11 @@ function drawChecklist(root) {
   root.querySelector('#tbl-ctl').innerHTML = `
     <div class="row"><input type="text" id="tbl-search" placeholder="Search table name or note" value="${esc(filter.text)}" style="flex:0 1 280px">
       <select id="tbl-sort"><option value="name">Sort by name</option><option value="played">Sort by last played</option><option value="result">Sort by result</option></select>
-      <button id="aud-all">Audit all tables</button><button id="aud-rep" title="Every table's findings grouped by cause: what to check first, what may stutter, what is safe to ignore">Audit report</button><button id="aud-cancel" style="display:none">Cancel</button><a href="/api/guide/export.csv" download="table-checklist.csv"><button type="button">Export CSV</button></a><a href="/api/guide/audit-logs.zip" download title="Every audit log plus a summary in one ZIP, ready to upload to an AI for analysis"><button type="button">Download audit logs (ZIP)</button></a></div>
+      <button id="aud-all" class="primary">Audit all tables</button><button id="aud-cancel" style="display:none">Cancel</button>
+      <a href="/api/guide/audit-report-view" target="_blank" rel="noopener" title="Every table's findings grouped by cause (what to check first, what may stutter, what is safe to ignore), in a new tab with a Download button"><button type="button" class="btn-green">View Audit</button></a>
+      <a href="/api/guide/audit-report.html" download title="The audit report as an HTML file"><button type="button" class="btn-outline">Download audit report</button></a>
+      <a href="/api/guide/audit-logs.zip" download title="Every audit log plus a summary in one ZIP, ready to upload to an AI for analysis"><button type="button" class="btn-outline">Download audit logs (ZIP)</button></a>
+      <a href="/api/guide/export.csv" download="table-checklist.csv"><button type="button" class="btn-outline">Export CSV</button></a></div>
     <div class="pills">${F.map(([k, l, n]) => `<button class="pill ${filter.result === k ? 'active' : ''}" data-f="${k}">${l} (${n})</button>`).join('')}</div>
     <div class="pills">${PROBLEMS.map(p => `<button class="pill ${filter.problem === p.id ? 'active' : ''}" data-p="${p.id}">${esc(p.label)} (${TABLES.filter(r => r.problems.includes(p.id)).length})</button>`).join('')}</div>
     <div class="small muted">${failSummary}</div>`;
@@ -1029,11 +1036,6 @@ function drawChecklist(root) {
   root.querySelectorAll('.pill[data-p]').forEach(b => b.addEventListener('click', () => { filter.problem = filter.problem === b.dataset.p ? '' : b.dataset.p; drawChecklist(root); }));
   root.querySelectorAll('a.pf').forEach(a => a.addEventListener('click', e => { e.preventDefault(); filter.problem = a.dataset.p; drawChecklist(root); }));
   root.querySelector('#aud-all').addEventListener('click', () => guard(async () => { await api('/api/guide/audit-run', {stems:null}); watchJob(async () => { SHOW_REPORT = true; await render(); }); }));
-  root.querySelector('#aud-rep').addEventListener('click', () => guard(async () => {
-    const box = root.querySelector('#aud-report');
-    if (box.innerHTML) { box.innerHTML = ''; return; }
-    await showAuditReport(box);
-  }));
   root.querySelector('#aud-cancel').addEventListener('click', () => api('/api/guide/job-cancel', {}));
   drawRows(root);
 }
@@ -1041,7 +1043,7 @@ let SHOW_REPORT = false;  // open the report once after "Audit all tables" finis
 async function showAuditReport(box) {
   const r = await api('/api/guide/audit-report');
   if (!r.counts.audited) { box.innerHTML = '<div class="decision"><p class="muted" style="margin:0">No audits yet: audit some tables first.</p></div>'; return; }
-  box.innerHTML = `<div class="decision audrep"><div class="row" style="justify-content:flex-end;margin:0"><a href="/api/guide/audit-report.html" download><button type="button">Download report</button></a><button type="button" id="aud-rep-close">Close</button></div>${r.html}</div>`;
+  box.innerHTML = `<div class="decision audrep"><div class="row" style="justify-content:flex-end;margin:0"><a href="/api/guide/audit-report-view" target="_blank" rel="noopener"><button type="button" class="btn-green">Open in a new tab</button></a><a href="/api/guide/audit-report.html" download><button type="button" class="btn-outline">Download report</button></a><button type="button" id="aud-rep-close">Close</button></div>${r.html}</div>`;
   box.querySelector('#aud-rep-close').addEventListener('click', () => { box.innerHTML = ''; });
   box.scrollIntoView({block:'start', behavior:'smooth'});
 }

@@ -243,10 +243,35 @@ def build_report(tables: dict[str, Any], *, version: str = "") -> dict[str, Any]
     para("The audit loads each table without playing it. It does not test ROMs, backglasses, PuP packs, DOF or screen positions: "
          "play the tables to check those.")
 
-    page = ("<!doctype html><html><head><meta charset=\"utf-8\"><title>VPX 10.9 audit report</title><style>"
-            "body{font:14px/1.5 system-ui,sans-serif;max-width:960px;margin:24px auto;padding:0 16px}"
-            "h2{margin-top:0}li{margin:2px 0}</style></head><body>" + "".join(h) + "</body></html>")
-    return {"markdown": "\n".join(md).rstrip() + "\n", "html": "".join(h), "page": page, "counts": counts}
+    body = "".join(h)
+    return {"markdown": "\n".join(md).rstrip() + "\n", "html": body, "page": _page(body), "counts": counts}
+
+
+STYLE = (
+    ":root{color-scheme:dark}body{background:#0f131a;color:#f0f4f8;font:15px/1.55 'Segoe UI',system-ui,sans-serif;"
+    "max-width:1000px;margin:0 auto;padding:0 20px 40px}h2{font-size:1.6em;margin:24px 0 6px}"
+    "h3{font-size:1.2em;margin:28px 0 6px;padding-bottom:4px;border-bottom:1px solid #344158}"
+    "h4{font-size:1.02em;margin:18px 0 4px;color:#f0c14b}p{margin:6px 0}ul{margin:4px 0;padding-left:22px}li{margin:3px 0}"
+    "strong{color:#fff}.bar{position:sticky;top:0;background:#171d27;border-bottom:1px solid #344158;margin:0 -20px;"
+    "padding:10px 20px;display:flex;gap:10px;align-items:center}.bar .t{font-weight:600;flex:1}"
+    ".bar a{color:#56d364;border:1px solid #56d364;border-radius:6px;padding:6px 14px;text-decoration:none;font-weight:600}"
+    ".bar a:hover{background:#1a7f37;color:#fff}@media print{.bar{display:none}body{background:#fff;color:#000}strong{color:#000}h4{color:#7a5b00}}"
+)
+
+
+def _page(body: str, bar: str = "") -> str:
+    return ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            f"<title>VPX 10.9 audit report</title><style>{STYLE}</style></head><body>{bar}{body}</body></html>")
+
+
+def view_page(report: dict[str, Any]) -> str:
+    """The report as a page of its own (View Audit), with a Download button at the top."""
+
+    bar = ('<div class="bar"><span class="t">VPX 10.9 audit report</span>'
+           '<a href="/api/guide/audit-report.html" download>Download report</a></div>')
+    if not report["counts"]["audited"]:
+        return _page("<h2>No audits yet</h2><p>Audit some tables in the wizard first (Audit all tables, or Audit on a table).</p>")
+    return _page(report["html"], bar)
 
 
 # --------------------------------------------------------------------------- self test
@@ -298,6 +323,10 @@ def self_test() -> None:
         assert "1 line in 1 table. VPX 10.9 can't place a stereo sound" in md
         assert "Timeout (1)" in md and "Not audited (1)" in md and "VPX 10.9.0 Beta Rev. 7328" in md
         assert "<h4>Tables that loaded empty (1)</h4>" in r["html"] and "<script" not in r["html"]
+        v = view_page(r)
+        assert 'href="/api/guide/audit-report.html" download' in v and "<script" not in v and r["html"] in v
+        assert "Download report" not in r["page"], "the saved file has no button that only works inside the wizard"
+        assert "No audits yet" in view_page(build_report({}))
         # names are escaped in HTML
         (base / "x.log").write_text(log(["Error: Duplicate declaration of '<b>' in script at line 1"]), encoding="utf-8")
         r2 = build_report({"<T>": {"audit": {"status": "ok", "log": str(base / "x.log"), "problem": 1}}})
