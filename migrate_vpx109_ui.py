@@ -315,13 +315,13 @@ def _default_options() -> dict[str, Any]:
     return {
         "mode": "copy",
         "recursive": False,
-        "include_tests": False,
+        "include_tests": True,  # wizard: migrate every table, also those Popper hides for now
         "copy_media": True,
         "skip_menu_media": False,
         "empty_vpreg": False,
         "split_parents": True,
         "parked_b2s": "auto",
-        "migrate_dmd_positions": False,
+        "migrate_dmd_positions": True,  # wizard: carry 10.8 DMD positions over by default
         "force_dmd_ini": False,
         "generate_nix": False,
         "dmd_origin": "",

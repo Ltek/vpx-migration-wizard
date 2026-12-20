@@ -842,7 +842,11 @@ EMBED_CSS = r"""<style id="wizard-embed">
   .toggle input { margin-top:4px; }
   .toggle > span { font-weight:600; }
   .toggle .wiz-desc { display:block; font-weight:400; font-size:13.5px; color:var(--muted); margin-top:2px; }
-  .toggle .wiz-when { color:var(--text); } .toggle .wiz-when b { color:var(--ok); font-weight:600; }
+  .wiz-group { margin:0 0 12px; display:flex; flex-direction:column; gap:6px; }
+  .wiz-gtitle { font-size:15px; font-weight:700; text-transform:uppercase; letter-spacing:.04em; color:var(--text); }
+  .wiz-gsub { font-size:13.5px; color:var(--muted); margin-bottom:2px; }
+  .wiz-opt.disabled { opacity:.55; }
+  .wiz-hidden { display:none !important; }
 </style>"""
 EMBED_SECTIONS = {
     # the install, settings and Tables folders are chosen in the wizard's layout step, so they are hidden here
@@ -851,47 +855,33 @@ EMBED_SECTIONS = {
     "migrate": "#paths-panel, #checklist-box { display:none !important; }",  # the checklist is in step 8
 }
 # What each scan option does, shown under its name (the original page only has the short names)
-OPTION_HELP = {
-    "opt-copy_media": (
-        "Puts each table's Popper pictures and videos (wheel, backglass, playfield ...) in the table's own medias folder, for VPX 10.9's built-in frontend. With Copy that is a second copy (uses disk space); with Hardlink it is the same file under a second name (no extra space). Popper keeps using POPMedia; with Move the files leave POPMedia, so Popper loses them.",
-        "You want VPX 10.9's own frontend to show table pictures. Not needed if you only use Popper.",
-    ),
-    "opt-verify_all_copies": (
-        "Slower. Files that change during play (nvram, cfg, ini, VPReg) are always checked; this also checks every other copied file.",
-        "You copy to another drive, a USB disk or over the network. Not needed with Hardlink on one drive.",
-    ),
-    "opt-skip_menu_media": (
-        "Leaves out the media for Popper's Menu screen.",
-        "You copy media and want to save space: only Popper's menu uses those files.",
-    ),
-    "opt-recursive": (
-        "Also finds .vpx files in subfolders of the Tables folder.",
-        "Your 10.8 tables already sit in their own folders. Leave it off if the subfolders only hold DMD or asset files (the table above says which).",
-    ),
-    "opt-include_tests": (
-        "Also migrates tables on the IgnoreFileScan list of your Popper emulator (normally skipped).",
-        "You really play tables that Popper is told to ignore. Usually off.",
-    ),
-    "opt-split_parents": (
-        "Copies the parent ROM zip that a clone ROM needs to run (for example tz_92 for tz_94ch).",
-        "Always: leave it on. Only turn it off if all your ROMs are merged sets.",
-    ),
-    "opt-empty_vpreg": (
-        "Gives each table a new, empty save file instead of its part of the shared VPReg.stg: high scores and saved table settings start over.",
-        "A table's saved data is broken, or you want fresh high scores. Usually off.",
-    ),
-    "opt-migrate_dmd_positions": (
-        "Moves the DMD positions and on/off switches from DmdDevice.ini into each table's [ScoreView] settings, so the DMD appears where it did in 10.8.",
-        "You moved or resized the DMD for some tables in 10.8.",
-    ),
-    "opt-generate_nix": (
-        "Builds Nixie FullDMD layouts from Popper's in-game (KeepDisplays) media. Videos need ffmpeg.",
-        "You use Popper's in-game DMD backgrounds and want them behind the DMD in VPX 10.9.",
-    ),
-    "opt-force_dmd_ini": (
-        "Also adds the DMD settings to .ini and .nix files that already exist in 10.9, without touching their other settings.",
-        "You migrated before and changed DMD settings in 10.8 since then.",
-    ),
+# The scan options as the wizard shows them: exceptions (unticked = migrate everything the 10.9 way) and
+# extras (off unless wanted).  (original checkbox id, inverted?, label, what it does)
+OPTION_GROUPS = {
+    "exceptions": [
+        ("opt-copy_media", True, "Skip Popper media",
+         "Normally each table's Popper pictures and videos are also put in the table's own medias folder, for VPX 10.9's built-in frontend (Popper itself keeps using PinUPSystem\\POPMedia). With Hardlink this takes no space; with Copy it is a second copy. Tick to leave them out."),
+        ("opt-skip_menu_media", False, "Skip Popper Menu media",
+         "Leaves out the pictures for Popper's own menu screen (only Popper's menu uses them)."),
+        ("opt-include_tests", True, "Skip tables Popper hides",
+         "Popper's emulator setting IgnoreFileScan lists tables Popper does not show (often only for now: being worked on, testing). They are migrated too unless you tick this."),
+        ("opt-split_parents", True, "Skip parent ROM zips",
+         "A clone ROM needs its parent ROM zip to run (for example tz_92 for tz_94ch); both are copied. Tick only if all your ROMs are merged sets."),
+        ("opt-migrate_dmd_positions", True, "Skip DMD positions from 10.8",
+         "DMD positions and on/off settings for single tables in DmdDevice.ini are copied into the table's 10.9 settings, so the DMD shows where it did in 10.8. Tick to set them again in VPX 10.9 instead."),
+        ("opt-empty_vpreg", False, "Start high scores and table saves fresh",
+         "Gives each table a new, empty save file instead of its part of 10.8's shared VPReg.stg."),
+    ],
+    "extras": [
+        ("opt-recursive", False, "Also scan subfolders",
+         "Also finds .vpx files in subfolders of the Tables folder. Tick if your 10.8 tables already sit in their own folders; subfolders usually only hold DMD or asset files (the table at the top lists them)."),
+        ("opt-verify_all_copies", False, "Check every copied file (slower)",
+         "Compares every copied file by SHA-256. Files that change during play are always checked. Worth it when copying to another drive, a USB disk or over the network."),
+        ("opt-generate_nix", False, "Make Nixie DMD layouts (.nix)",
+         "Builds FullDMD background layouts from Popper's in-game DMD media. Videos need ffmpeg."),
+        ("opt-force_dmd_ini", False, "Update DMD settings in tables already in 10.9",
+         "When you migrate again: also adds the DMD settings to .ini and .nix files that already exist in 10.9, without touching their other settings."),
+    ],
 }
 EMBED_JS = r"""<script id="wizard-embed-js">
 (function () {
@@ -900,7 +890,7 @@ EMBED_JS = r"""<script id="wizard-embed-js">
     const strip = t => t.replace(/^\s*\d+\.\s*/, '');
     const h = (id, text) => { const el = document.querySelector(id + ' .panel-header h2'); if (el) el.textContent = text; };
     h('#paths-panel', 'Cabinet folders');
-    h('#scan-panel', 'Scan options');
+    h('#scan-panel', 'Migration options');
     h('#migration-opts-panel', 'Copy, hardlink or move');
     document.querySelectorAll('h2').forEach(el => { el.textContent = strip(el.textContent); });
     const root = document.getElementById('scan-root');
@@ -911,16 +901,43 @@ EMBED_JS = r"""<script id="wizard-embed-js">
       root.parentNode.insertBefore(lab, root);
       root.placeholder = 'Leave empty on the cabinet';
     }
-    for (const [id, [what, when]] of Object.entries(HELP)) {
-      const inp = document.getElementById(id);
-      const lab = inp && inp.closest('label');
-      if (lab && !lab.querySelector('.wiz-desc')) {
-        const host = lab.querySelector('span') || lab;
-        const d = document.createElement('span'); d.className = 'wiz-desc'; d.textContent = what; host.appendChild(d);
-        const r = document.createElement('span'); r.className = 'wiz-desc wiz-when';
-        const b = document.createElement('b'); b.textContent = 'Recommended when: '; r.appendChild(b); r.appendChild(document.createTextNode(when));
-        host.appendChild(r);
+    const grid = document.querySelector('#scan-panel .toggle-grid');
+    if (grid && !document.getElementById('wiz-opts')) {
+      const box = document.createElement('div'); box.id = 'wiz-opts';
+      const pairs = [];
+      for (const [group, title, sub] of [['exceptions', 'Migration Option Exceptions', 'Leave these unticked to migrate everything the VPX 10.9 way. Tick one only to keep something out.'],
+                                         ['extras', 'Extras', 'Off unless you want them.']]) {
+        const h = document.createElement('div'); h.className = 'wiz-group';
+        const t = document.createElement('div'); t.className = 'wiz-gtitle'; t.textContent = title; h.appendChild(t);
+        const st = document.createElement('div'); st.className = 'wiz-gsub'; st.textContent = sub; h.appendChild(st);
+        for (const [id, inverted, label, what] of HELP[group]) {
+          const orig = document.getElementById(id); if (!orig) continue;
+          const row = document.createElement('label'); row.className = 'toggle wiz-opt';
+          const cb = document.createElement('input'); cb.type = 'checkbox'; cb.dataset.for = id;
+          const sp = document.createElement('span'); sp.textContent = label;
+          const d = document.createElement('span'); d.className = 'wiz-desc'; d.textContent = what; sp.appendChild(d);
+          row.appendChild(cb); row.appendChild(sp); h.appendChild(row);
+          cb.addEventListener('change', () => {
+            orig.checked = inverted ? !cb.checked : cb.checked;
+            orig.dispatchEvent(new Event('change', {bubbles: true}));
+          });
+          pairs.push([cb, orig, inverted, row]);
+        }
+        box.appendChild(h);
       }
+      grid.parentNode.insertBefore(box, grid);
+      grid.classList.add('wiz-hidden');  // the page's own boxes stay, hidden, and do the work
+      const force = document.getElementById('opt-force_dmd_ini');
+      const forceRow = force && force.closest('label');
+      if (forceRow) forceRow.style.display = 'none';  // shown in Extras instead
+      const sync = () => {  // the page sets the real boxes itself (config, lock): mirror them
+        for (const [cb, orig, inverted, row] of pairs) {
+          if (document.activeElement !== cb) cb.checked = inverted ? !orig.checked : orig.checked;
+          cb.disabled = orig.disabled;
+          row.classList.toggle('disabled', orig.disabled);
+        }
+      };
+      sync(); setInterval(sync, 400);
     }
     document.querySelectorAll('#scan-panel .muted').forEach(el => {
       if (/no files are modified until Step 3/.test(el.textContent)) el.textContent = 'Scanning only reads; nothing is copied until you migrate.';
@@ -939,7 +956,7 @@ def embed_page(page: str, section: str = "") -> str:
     extra = EMBED_SECTIONS.get(section, "")
     css = EMBED_CSS + (f"<style id=\"wizard-embed-section\">{extra}</style>" if extra else "")
     out = page.replace("</head>", css + "</head>", 1) if "</head>" in page else css + page
-    js = EMBED_JS.replace("__HELP__", _json.dumps(OPTION_HELP))
+    js = EMBED_JS.replace("__HELP__", _json.dumps(OPTION_GROUPS))
     return out.replace("</body>", js + "</body>", 1) if "</body>" in out else out + js
 
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.20.20
+
+- Migrate tables: the scan options are now **Migration options**, in two groups. **Migration Option Exceptions**: unticked means everything is migrated the VPX 10.9 way; tick one only to keep something out (Skip Popper media, Skip Popper Menu media, Skip tables Popper hides, Skip parent ROM zips, Skip DMD positions from 10.8, Start high scores and table saves fresh). **Extras**: off unless you want them (Also scan subfolders, Check every copied file, Make Nixie DMD layouts, Update DMD settings in tables already in 10.9). Each says what it does in plain words.
+- New defaults in the wizard: tables Popper hides (IgnoreFileScan) are migrated too, and DMD positions from 10.8's DmdDevice.ini are carried over. The command line keeps its old defaults.
+
 ## v2026.12.19.19
 
 - Migrate tables, scan results: the "Action Needed" column is now **Action**, and each line is marked **USER ACTION NEEDED** (red: you have to do or check something) or **FIXED BY APP** (green: the wizard handles it during the migration). "Info Notes" is now **Table info** (for your information only). Every note has a short, plain text; hover for the full note.
