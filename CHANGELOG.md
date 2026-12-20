@@ -1,5 +1,12 @@
 # Changelog
 
+## v2026.12.20.39
+
+- Ready to remove 10.8? VPX's list of recently opened tables (`[RecentDir] TableFileName0`, `1`, …) is no longer a reason to wait: nothing loads it, so it is listed under **Breaks nothing, but points into 10.8**, with a **Fix them now** button.
+- VPX Health Check: **Fix the folders** now also fixes that list. Each entry points at the migrated table (`Tables\<name>\<name>.vpx`), and entries whose table is not in 10.9 are dropped. The "Folders in VPinballX.ini" item lists the old entries until then.
+- Ready to remove 10.8? The 10.8 Popper emulator has a **Hide the 10.8 emulator in Popper** button right there (a backup first; nothing is deleted).
+- Ready to remove 10.8? VPinMAME registered inside the 10.8 folder now comes with the steps and your own folders: copy the VPinMAME folder next to the 10.8 folder (for example `C:\vPinball\VPinMAME`), run `Setup64.exe` there and click Install, then run the check again.
+
 ## v2026.12.20.38
 
 - Step 8 is now called **Table Audit & Testing**.

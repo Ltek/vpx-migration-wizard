@@ -40,6 +40,7 @@ class Finding:
     where: str
     detail: str
     fix: str = ""
+    action: str = ""  # a button the page offers: "ini-fix-folders", "popper-hide-old"
 
 
 @dataclass
@@ -68,6 +69,7 @@ class FinishResult:
     only_groups: list[tuple[str, int, int, list[str]]] = field(default_factory=list)  # folder, files, bytes, examples
     unmigrated_tables: list[str] = field(default_factory=list)
     pointers: list[Finding] = field(default_factory=list)
+    minor: list[Finding] = field(default_factory=list)  # point into 10.8 but break nothing (VPX's recent tables list)
     must_keep: list[Finding] = field(default_factory=list)
     safe_to_delete: list[str] = field(default_factory=list)  # specific subfolders (Baller layout)
     notes: list[str] = field(default_factory=list)
@@ -280,7 +282,17 @@ def scan_ini_pointers(ini: Path, folders: list[Path]) -> list[Finding]:
             continue
         key, val = line.split("=", 1)
         hits = _text_mentions(val, folders)
-        if hits:
+        if hits and section.casefold() == "recentdir" and re.match(r"^TableFileName\d+$", key.strip(), re.I):
+            out.append(
+                Finding(
+                    f"{ini} [{section}] {key.strip()}",
+                    f"{val.strip()} (inside {hits[0]})",
+                    "Only VPX's list of recently opened tables (File menu); nothing loads it. Fix the folders in the "
+                    "VPX Health Check points it at the migrated table, or drops it.",
+                    "ini-fix-folders",
+                )
+            )
+        elif hits:
             out.append(
                 Finding(
                     f"{ini} [{section}] {key.strip()}",
@@ -338,7 +350,9 @@ def popper_pointers(db: Path, folders: list[Path], tables_dir: str) -> list[Find
                         Finding(
                             f"Popper emulator '{ename}' ({col})",
                             f"{val} (inside {hits[0]})",
-                            "Disable or hide this emulator in Popper's setup before deleting 10.8.",
+                            "Hide this emulator in Popper before deleting 10.8 (the button below does it after a backup), "
+                            "or disable it in Popper's setup.",
+                            "popper-hide-old" if ename.strip() != pop_emu_name() else "",
                         )
                     )
                     break
@@ -477,21 +491,45 @@ def check(
         )
     if inputs.root:
         res.pointers.extend(link_pointers(Path(inputs.root), folders, inputs.dof_root, cancel))
+    # VPX's recent tables list breaks nothing: a note, not a reason to wait
+    res.minor = [f for f in res.pointers if f.action == "ini-fix-folders"]
+    res.pointers = [f for f in res.pointers if f.action != "ini-fix-folders"]
     vpm = (vpinmame_lookup or registered_vpinmame)()
     if vpm:
         for src in sources:
             if inside(vpm, src):
-                res.pointers.append(
-                    Finding(
-                        "VPinMAME registration",
-                        f"VPinMAME is registered at {vpm}, inside the 10.8 folder {src}. VPX 10.9's PinMAME plugin falls back to "
-                        "it (ROMs, NVRAM, settings) for any table that has no pinmame folder of its own.",
-                        "Make sure every table you play has its own pinmame folder in 10.9, or re-register VPinMAME from a folder "
-                        "outside 10.8 before deleting it.",
-                    )
-                )
+                res.pointers.append(vpinmame_finding(vpm, src, inputs.root))
                 break
     return res
+
+
+def pop_emu_name() -> str:
+    import vpx109_popper as pop
+
+    return pop.EMU_NAME
+
+
+def vpinmame_finding(vpm: str, src: str | Path, root: str = "") -> Finding:
+    """VPinMAME registered inside the 10.8 folder, with the steps to register it from outside it."""
+
+    import ntpath
+
+    old = str(vpm).rstrip("\\/")
+    parent = ntpath.dirname(str(src).rstrip("\\/"))
+    new = ntpath.join(parent or ntpath.dirname(old), "VPinMAME")  # next to the 10.8 folder, like DirectOutput
+    steps = (
+        f"1. Close VPX and Popper. "
+        f"2. Copy the folder {old} to {new} (the whole folder: ROMs, NVRAM, cfg and the DLLs). "
+        f"3. In {new}, run Setup64.exe and click Install (on a 32-bit VPX also run Setup.exe). Windows then uses that copy. "
+        f"4. Run this check again: this line should be gone. "
+        "Tables migrated with their own pinmame folder keep using it; the registered one is only used by tables without one."
+    )
+    return Finding(
+        "VPinMAME registration",
+        f"Windows has VPinMAME registered from {old}, inside the 10.8 folder {src}. VPX 10.9's PinMAME plugin falls back to "
+        "it (ROMs, NVRAM, settings) for any table that has no pinmame folder of its own, so deleting 10.8 would break those tables.",
+        steps,
+    )
 
 
 def inputs_from_paths(core: Any, root: str, pref_path: str, paths: dict[str, str]) -> FinishInputs:
@@ -551,6 +589,9 @@ def format_cli(res: FinishResult) -> str:
             out.append(f"      {f.where}: {f.detail}")
             if f.fix:
                 out.append(f"          -> {f.fix}")
+    if res.minor:
+        out.append(f"  Breaks nothing, but points into 10.8 ({len(res.minor)}): VPX's recently opened tables. "
+                   "Fix the folders in the VPX Health Check, or 'Fix them now' in step 9.")
     if res.must_keep:
         out.append("  DO NOT DELETE WITH 10.8:")
         for f in res.must_keep:
@@ -577,6 +618,7 @@ def to_dict(res: FinishResult) -> dict[str, Any]:
         ],
         "unmigrated_tables": res.unmigrated_tables,
         "pointers": [f.__dict__ for f in res.pointers],
+        "minor": [f.__dict__ for f in res.minor],
         "must_keep": [f.__dict__ for f in res.must_keep],
         "safe_to_delete": res.safe_to_delete,
         "notes": res.notes,
@@ -610,6 +652,9 @@ def format_html(res: FinishResult) -> str:
         for f in res.pointers:
             parts.append(f"<li><code>{e(f.where)}</code>: {e(f.detail)}<br><em>{e(f.fix)}</em></li>")
         parts.append("</ul>")
+    if res.minor:
+        parts.append("<h2>Breaks nothing, but points into 10.8</h2><ul>"
+                     + "".join(f"<li><code>{e(f.where)}</code>: {e(f.detail)}<br><em>{e(f.fix)}</em></li>" for f in res.minor) + "</ul>")
     if res.must_keep:
         parts.append("<h2 class='bad'>Do not delete with 10.8</h2><ul>")
         for f in res.must_keep:
@@ -777,7 +822,10 @@ def self_test() -> None:
             root=str(bal), pref_path=str(bal / "Settings" / "10.9"), tables_dir=str(bal / "Tables"),
             source_dirs=[bal / "VisualPinball"], source_tables=str(bal / "VisualPinball" / "Tables"),
         ), vpinmame_lookup=lambda: str(bal / "VisualPinball" / "VPinMAME"))
-        assert any(f.where == "VPinMAME registration" for f in vin.pointers), vin.pointers
+        vf = next(f for f in vin.pointers if f.where == "VPinMAME registration")
+        assert "Setup64.exe" in vf.fix and "VPinMAME" in vf.fix, vf.fix
+        cab = vpinmame_finding(r"C:\vPinball\VisualPinball\VPinMAME", r"C:\vPinball\visualpinball", r"C:\vPinball\VPinballX")
+        assert r"to C:\vPinball\VPinMAME " in cab.fix and r"C:\vPinball\VisualPinball\VPinMAME" in cab.detail, cab.fix
         vout = check(rb_inputs, vpinmame_lookup=lambda: str(base / "elsewhere" / "VPinMAME"))
         assert not any(f.where == "VPinMAME registration" for f in vout.pointers)
         assert not any(f.where == "VPinMAME registration" for f in check(rb_inputs, vpinmame_lookup=lambda: "").pointers)
@@ -791,6 +839,23 @@ def self_test() -> None:
             source_dirs=[bal / "VisualPinball"], source_tables=str(bal / "VisualPinball" / "Tables"),
         ), vpinmame_lookup=lambda: "")
         assert any("VPinballX.ini" in f.where or "TableFolders" in f.detail for f in dres.pointers), dres.pointers
+        # VPX's recently opened tables point into 10.8 too: a note with a fix button, not a blocker
+        appini.write_text(f"[RecentDir]\nTableFileName0 = {bal / 'VisualPinball' / 'Tables' / 'X.vpx'}\n", encoding="utf-8")
+        rres = check(FinishInputs(
+            root=str(bal / "P"), pref_path="", settings_ini=str(appini), tables_dir=str(bal / "Tables"),
+            source_dirs=[bal / "VisualPinball"], source_tables=str(bal / "VisualPinball" / "Tables"),
+        ), vpinmame_lookup=lambda: "")
+        assert [f.action for f in rres.minor] == ["ini-fix-folders"] and not rres.pointers, (rres.minor, rres.pointers)
+        assert rres.verdict == "yes" and to_dict(rres)["minor"][0]["action"] == "ini-fix-folders"
+        pdb = base / "pp.db"
+        con = sqlite3.connect(pdb)
+        con.execute("CREATE TABLE Emulators (EMUID INTEGER PRIMARY KEY, EmuName TEXT, EmuLaunchDir TEXT, DirGames TEXT, DirRoms TEXT)")
+        con.execute("INSERT INTO Emulators VALUES (1, 'Visual Pinball X', ?, '', '')", (str(bal / "VisualPinball"),))
+        con.execute("INSERT INTO Emulators VALUES (2, 'Visual Pinball X 10.9', ?, '', ?)", (str(bal / "P"), str(bal / "VisualPinball" / "VPinMAME" / "roms")))
+        con.commit()
+        con.close()
+        pp = popper_pointers(pdb, [bal / "VisualPinball"], str(bal / "Tables"))
+        assert [(f.where.split("'")[1], f.action) for f in pp] == [("Visual Pinball X", "popper-hide-old"), ("Visual Pinball X 10.9", "")], pp
     print("vpx109_finish self-test passed")
 
 

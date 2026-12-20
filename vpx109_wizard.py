@@ -590,7 +590,84 @@ def ini_folder_problems(ini: Path | None, tables: str) -> list[str]:
     # the 10.9 Tables folder itself may not exist yet (step 7 creates it): that is fine
     if ld and not Path(ld).is_dir() and not lay.same_path(ld, tables):
         out.append(f"[RecentDir] LoadDir points at {ld}, which does not exist.")
+    before, after, changed = recent_tables_plan(cp, tables)
+    if changed:
+        old = [v for v in before if not any(lay.same_path(v, a) for a in after)]
+        out.append(f"[RecentDir] {len(old)} recently opened table{'' if len(old) == 1 else 's'} (VPX's File menu) "
+                   f"point{'s' if len(old) == 1 else ''} outside your 10.9 Tables folder, for example {old[0]}. "
+                   "Fix the folders points them at the migrated tables and drops the rest.")
     return out
+
+
+RECENT_RE = re.compile(r"^TableFileName(\d+)$", re.IGNORECASE)
+
+
+def _win_stem(path: str) -> str:
+    import ntpath
+
+    return ntpath.splitext(ntpath.basename(str(path).strip().strip('"')))[0]
+
+
+def recent_tables_plan(cp: Any, tables: str) -> tuple[list[str], list[str], bool]:
+    """VPX's recently opened tables (``[RecentDir] TableFileName0..``): ``(now, after, changed)``.
+
+    An entry in the 10.9 Tables folder that exists stays.  Any other entry becomes the migrated table
+    (``Tables\\<name>\\<name>.vpx``) when that exists, and is dropped otherwise: VPX's File menu then
+    only lists 10.9 tables, and nothing points into 10.8."""
+
+    now: list[tuple[int, str]] = []
+    for s in (cp.sections() if cp is not None else []):
+        if s.casefold() == "recentdir":
+            for k, v in cp.items(s):
+                if (m := RECENT_RE.match(k)) and str(v).strip():
+                    now.append((int(m.group(1)), str(v).strip()))
+    now.sort()
+    before = [v for _n, v in now]
+    after: list[str] = []
+    for v in before:
+        if fin.inside(v, tables) and Path(v).is_file():
+            keep = v
+        else:
+            stem = _win_stem(v)
+            cand = Path(tables) / stem / f"{stem}.vpx"
+            keep = str(cand) if stem and cand.is_file() else ""
+        if keep and not any(lay.same_path(keep, a) for a in after):
+            after.append(keep)
+    return before, after, after != before
+
+
+def write_recent_tables(text: str, after: list[str]) -> str:
+    """``text`` with its ``[RecentDir] TableFileName`` lines replaced by ``after`` (numbered from 0)."""
+
+    eol = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines(keepends=True)
+    out: list[str] = []
+    section, placed, saw_recent = "", False, False
+    new = [f"TableFileName{i} = {v}{eol}" for i, v in enumerate(after)]
+    for ln in lines:
+        st = ln.strip()
+        if st.startswith("[") and st.endswith("]"):
+            if section.casefold() == "recentdir" and not placed:
+                out.extend(new)
+                placed = True
+            section = st[1:-1]
+            saw_recent = saw_recent or section.casefold() == "recentdir"
+            out.append(ln)
+            continue
+        if section.casefold() == "recentdir" and "=" in st and RECENT_RE.match(st.split("=", 1)[0].strip()):
+            if not placed:
+                out.extend(new)
+                placed = True
+            continue
+        out.append(ln)
+    if not placed:
+        if not saw_recent and after:
+            if out and not out[-1].endswith(("\n", "\r")):
+                out.append(eol)
+            out.append(f"[RecentDir]{eol}")
+        if saw_recent or after:
+            out.extend(new)
+    return "".join(out)
 
 
 def ini_folder_problems_text(text: str, where: Path, tables: str) -> list[str]:
@@ -613,6 +690,9 @@ def fix_ini_folders(core: Any, ini: Path, tables: str) -> dict[str, Any]:
     keep = [x for x in parts if Path(x).is_dir() and not lay.same_path(x, tables)]
     new = core.merge_ini_section(text, "Frontend", {"TableFolders": ";".join([tables] + keep)})
     new = core.merge_ini_section(new, "RecentDir", {"LoadDir": tables})
+    _b, recent, changed = recent_tables_plan(cp, tables)
+    if changed:
+        new = write_recent_tables(new, recent)
     if new == text:
         return {"changed": False, "message": "Nothing to change."}
     bak = ini.with_name(f"{ini.name}.bak-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
@@ -2161,6 +2241,22 @@ def self_test(core: Any) -> None:
             txt = ini5.read_bytes()
             assert f"TableFolders = {new_root / 'Tables'}".encode() in txt and f"LoadDir = {new_root / 'Tables'}".encode() in txt and b"\r\n" in txt
             assert not handle_post(st5, "/api/guide/ini-fix-folders", {})["changed"]
+            # VPX's recently opened tables: moved to the migrated table, or dropped
+            (new_root / "Tables" / "KISS").mkdir(parents=True, exist_ok=True)
+            (new_root / "Tables" / "KISS" / "KISS.vpx").write_bytes(b"V")
+            txt5 = ini5.read_bytes().decode()
+            txt5 = txt5.replace("[RecentDir]\r\n", "[RecentDir]\r\nTableFileName0 = C:\\VP108\\Tables\\KISS.vpx\r\n"
+                                "TableFileName1 = C:\\VP108\\Tables\\Gone.vpx\r\nTableFileName2 = C:\\VP108\\Tables\\KISS.vpx\r\n", 1)
+            ini5.write_bytes(txt5.encode())
+            pr5 = ini_folder_problems(ini5, str(new_root / "Tables"))
+            assert len(pr5) == 1 and "3 recently opened tables" in pr5[0], pr5
+            fx5 = handle_post(st5, "/api/guide/ini-fix-folders", {})
+            assert fx5["changed"] and fx5["problems"] == [], fx5
+            txt5 = ini5.read_bytes().decode()
+            assert f"TableFileName0 = {new_root / 'Tables' / 'KISS' / 'KISS.vpx'}\r\n" in txt5 and "TableFileName1" not in txt5 and "VP108" not in txt5, txt5
+            assert not handle_post(st5, "/api/guide/ini-fix-folders", {})["changed"]
+            assert write_recent_tables("[A]\nx = 1\n", ["C:\\T\\a.vpx"]) == "[A]\nx = 1\n[RecentDir]\nTableFileName0 = C:\\T\\a.vpx\n"
+            assert write_recent_tables("[RecentDir]\nTableFileName0 = a\n[B]\n", []) == "[RecentDir]\n[B]\n"
             # Popper row with the old folders
             db5 = mv / "PUPDatabase.db"
             con = sqlite3.connect(db5)

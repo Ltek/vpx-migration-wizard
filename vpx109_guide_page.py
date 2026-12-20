@@ -183,6 +183,7 @@ PAGE = r"""<!doctype html>
   .probs label { font-size:13px; white-space:nowrap; }
   .tag { font-size:12px; padding:1px 7px; border-radius:20px; background:var(--code); border:1px solid var(--border); margin-right:4px; display:inline-block; }
   #migwarn .notice, #popwarn .notice { margin:6px 0; cursor:pointer; }
+  .finding { margin:8px 0; } .finding .row.tight { margin:6px 0 0; }
   .audrep h2 { font-size:1.3em; margin:4px 0 8px; } .audrep h3 { font-size:1.1em; margin:16px 0 6px; } .audrep h4 { margin:12px 0 4px; }
   .audrep ul { margin:4px 0; padding-left:20px; } .audrep li { margin:2px 0; }
   #banner { display:none; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
@@ -1087,17 +1088,35 @@ BODY.remove = async (s, el, x) => {
 };
 function drawRemoval(el, r) {
   const sec = (title, n, inner, open) => `<details ${open ? 'open' : ''}><summary><strong>${esc(title)}</strong> <span class="muted">(${n})</span></summary>${inner}</details>`;
-  const finds = list => list.map(f => `<div class="small"><code>${esc(f.where)}</code>: ${esc(f.detail)}${f.fix ? `<div class="muted">${esc(f.fix)}</div>` : ''}</div>`).join('');
+  const ACT = {'popper-hide-old': 'Hide the 10.8 emulator in Popper', 'ini-fix-folders': 'Fix them now'};
+  const fixText = t => esc(t).replace(/ (\d)\. /g, '<br>$1. ').replace(/^1\. /, '1. ');
+  const finds = (list, why = true) => list.map(f => `<div class="small finding"><code>${esc(f.where)}</code>: ${esc(f.detail)}${f.fix && why ? `<div class="muted">${fixText(f.fix)}</div>` : ''}${f.action && ACT[f.action] && f.action !== 'ini-fix-folders' ? `<div class="row tight"><button type="button" class="btn-green rm-act" data-a="${esc(f.action)}">${ACT[f.action]}</button></div>` : ''}</div>`).join('');
+  const minor = r.minor || [];
+  const minorHtml = minor.length ? `<p class="small" style="margin-top:4px">VPX's list of recently opened tables (its File menu) still names tables in 10.8. Nothing loads it, so deleting 10.8 breaks nothing; fixing it points each entry at the migrated table and drops the rest.</p>
+    <div class="row tight"><button type="button" class="btn-green rm-act" data-a="ini-fix-folders">Fix them now</button><span class="small muted">The same as Fix the folders in the VPX Health Check. A backup of VPinballX.ini is made first. Close VPX first.</span></div>${finds(minor, false)}` : '';
   el.innerHTML = `<h3 class="${r.safe ? 'ok' : 'warn'}">Safe to delete 10.8? ${esc(r.verdict)}</h3>
     <div class="small">Checked: ${r.scope.map(x => `<code>${esc(x)}</code>`).join(' ')}</div>
     <ul><li>Linked (deleting loses nothing): ${r.linked.files} files, ${fmt(r.linked.bytes)}</li><li>Copied: ${r.copied.files} files, ${fmt(r.copied.bytes)}</li><li>Only in 10.8: ${r.only.files} files, ${fmt(r.only.bytes)}</li><li>Space freed: about ${fmt(r.freed_bytes)}</li></ul>
     ${r.safe_to_delete.length ? `<p>Safe to delete (only these): ${r.safe_to_delete.map(x => `<code>${esc(x)}</code>`).join(' ')}</p>` : ''}
     ${sec('Fix before deleting', r.pointers.length, finds(r.pointers) || '<p class="muted">Nothing points into 10.8.</p>', r.pointers.length > 0)}
+    ${minor.length ? sec('Breaks nothing, but points into 10.8', minor.length, minorHtml, false) : ''}
     ${sec('Do not delete with 10.8', r.must_keep.length, finds(r.must_keep) || '<p class="muted">None.</p>', r.must_keep.length > 0)}
     ${sec('Tables not migrated', r.unmigrated_tables.length, '<div class="small">' + r.unmigrated_tables.map(esc).join('<br>') + '</div>', r.unmigrated_tables.length > 0)}
     ${sec('Only in 10.8 (deleted with the folder)', r.only_groups.length, `<input type="text" id="rm-filter" placeholder="Filter by folder" style="max-width:300px"><div id="rm-groups">${groupsHtml(r.only_groups, '')}</div>`, r.verdict === 'not yet' ? false : true)}`;
   const f = el.querySelector('#rm-filter');
   if (f) f.addEventListener('input', () => el.querySelector('#rm-groups').innerHTML = groupsHtml(r.only_groups, f.value.toLowerCase()));
+  el.querySelectorAll('.rm-act').forEach(b => b.addEventListener('click', () => guard(async () => {
+    let res;
+    if (b.dataset.a === 'popper-hide-old') {
+      if (!confirm('Hide the 10.8 Visual Pinball emulator in Popper? Popper must be closed. A backup is made first; nothing is deleted.')) return;
+      res = await api('/api/guide/popper-hide-old', {confirm: true});
+      banner('Hidden in Popper: ' + res.hidden.join(', ') + '. Backup: ' + res.backup + '. Run the check again to update this list.', 'ok');
+    } else {
+      res = await api('/api/guide/ini-fix-folders', {});
+      banner((res.message || 'Done.') + ' Run the check again to update this list.', 'ok');
+    }
+    b.disabled = true;
+  })));
 }
 function groupsHtml(groups, q) {
   return groups.filter(g => !q || g.folder.toLowerCase().includes(q)).map(g => `<div class="small"><code>${esc(g.folder)}</code>: ${g.files} files, ${fmt(g.bytes)} <span class="muted">e.g. ${esc(g.examples.slice(0, 3).join(', '))}</span></div>`).join('') || '<div class="muted small">Nothing matches.</div>';
