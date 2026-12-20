@@ -869,15 +869,29 @@ BODY.popper = async (s, el, x) => {
     const r = await api('/api/guide/popper-restore', {file:f}); banner('Restored. The file it replaced is kept as ' + r.kept, 'ok'); await render();
   }));
 };
+function remainingBox(s) {
+  const rem = s.remaining || [], lo = s.left_out || [];
+  if (!rem.length && !lo.length) return '';
+  return `<div class="decision"><h3>Not migrated yet (${rem.length})</h3>
+    ${rem.length ? `<table class="issues"><thead><tr><th>Table</th><th>Why</th><th></th></tr></thead><tbody>${rem.map(r => `<tr><td><strong>${esc(r.stem)}</strong></td><td>${esc(r.why)}</td>
+      <td><button type="button" class="small-btn leaveout" data-s="${esc(r.stem)}" title="Do not migrate this table; the step can then be Done">Leave out</button></td></tr>`).join('')}</tbody></table>` : '<p class="small ok">Every table you want is in 10.9.</p>'}
+    ${lo.length ? `<p class="small muted">Left out by you: ${lo.map(x => `${esc(x)} <a href="#" class="putback" data-s="${esc(x)}">put back</a>`).join(', ')}</p>` : ''}</div>`;
+}
+function bindRemaining(root) {
+  root.querySelectorAll('.leaveout').forEach(b => b.addEventListener('click', () => guard(async () => { await api('/api/guide/leave-out', {stem: b.dataset.s, value: true}); await render(); })));
+  root.querySelectorAll('.putback').forEach(a => a.addEventListener('click', e => { e.preventDefault(); guard(async () => { await api('/api/guide/leave-out', {stem: a.dataset.s, value: false}); await render(); }); }));
+}
 BODY.migrate = async (s, el, x) => {
   const remote = S.where !== 'cabinet';
   el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose your layout in step 3)')}</code>.</div>
     ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the cabinet.</div>' : ''}
+    ${remainingBox(s)}
     ${(s.notes || []).length ? `<div class="decision"><h3>Found in your 10.8 Tables folder</h3>
       <table class="issues"><thead><tr><th>What was found</th><th>What it could cause</th><th>What to do</th></tr></thead><tbody>
       ${s.notes.map(n => `<tr><td><strong>${esc(n.issue)}</strong>${n.items && n.items.length ? `<details><summary class="small">Show ${n.items.length}${n.more ? '+' : ''}</summary><ul class="files">${n.items.map(i => `<li><code>${esc(i)}</code></li>`).join('')}${n.more ? `<li class="muted">and ${n.more} more</li>` : ''}</ul></details>` : ''}</td>
         <td>${esc(n.risk)}</td><td>${esc(n.fix)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
   x.below.innerHTML = '';
+  bindRemaining(el);
   x.title = 'TABLE INFO DETAILS';
   x.adv.innerHTML = `<p>After a scan, each table row shows:</p><ul>
       <li><span class="stchip st-changed">USER ACTION NEEDED</span> something you have to do or check yourself (download a file, check a setting in VPX 10.9, replace a table).</li>

@@ -619,6 +619,24 @@ def popper_has_emulator(db: str) -> bool:
         con.close()
 
 
+def _why_not_migrated(state: Any, stem: str) -> dict[str, str]:
+    """A 10.8 table that is not in 10.9 yet, and why (from the last scan)."""
+
+    plans = getattr(state, "last_plans", None) or []
+    plan = next((p for p in plans if str(p.stem).casefold() == stem.casefold()), None)
+    if not plans:
+        why = "Scan the tables, then migrate it."
+    elif plan is None:
+        why = "Not part of the last scan (for example a table Popper hides, with that exception ticked). Scan again or leave it out."
+    elif getattr(plan, "error", ""):
+        why = f"The scan failed for this table: {plan.error}"
+    elif any(getattr(t, "status", "") == "error" for t in plan.transfers):
+        why = "Copying failed for some of its files: migrate it again."
+    else:
+        why = "Not selected in the last migration: tick it in the scan results and migrate."
+    return {"stem": stem, "why": why}
+
+
 def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str, Any]]:
     paths = state.paths
     ticks = data["steps"]
@@ -699,13 +717,19 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
 
     dest = paths.get("dest_tables", "")
     migrated = {p.name.casefold() for p in table_dirs(Path(dest))} if dest else set()
-    remaining = [s for s in stems if s.casefold() not in migrated]
+    left_out = {str(x).casefold() for x in (data.get("left_out") or [])}
+    remaining = [s for s in stems if s.casefold() not in migrated and s.casefold() not in left_out]
+    skipped = [s for s in stems if s.casefold() not in migrated and s.casefold() in left_out]
+    extra = {"total": len(stems), "migrated": len(migrated), "remaining": [_why_not_migrated(state, s) for s in remaining[:200]],
+             "left_out": skipped}
+    lo_note = f" ({len(skipped)} left out by you)" if skipped else ""
     if not stems:
-        out.append(_step("migrate", "todo", "No 10.8 tables to migrate yet.", total=0, migrated=len(migrated)))
+        out.append(_step("migrate", "todo", "No 10.8 tables to migrate yet.", **extra))
     elif not remaining:
-        out.append(_step("migrate", "done", f"All {len(stems)} table(s) are in {dest}.", total=len(stems), migrated=len(migrated)))
+        out.append(_step("migrate", "done", f"All {len(stems) - len(skipped)} table(s) are in {dest}{lo_note}.", **extra))
     else:
-        out.append(_step("migrate", "todo", f"{len(remaining)} of {len(stems)} table(s) not migrated yet.", total=len(stems), migrated=len(migrated)))
+        names = ", ".join(remaining[:3]) + (f" and {len(remaining) - 3} more" if len(remaining) > 3 else "")
+        out.append(_step("migrate", "todo", f"{len(remaining)} of {len(stems)} table(s) not migrated yet: {names}{lo_note}.", **extra))
 
     rows = table_rows(state, data)
     if not rows:
@@ -788,7 +812,7 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
             {"text": "10.8 tables found", "hint": "From step 1.", "done": step.get("total", 0) > 0},
             {"text": "Destination folder chosen", "hint": "From your layout (step 3).", "done": bool(paths.get("dest_tables"))},
             {"text": "Scan the tables", "hint": "Set the migration type, then click Scan. Scanning only reads; nothing is copied yet.", "done": bool(step.get("scanned")) or done},
-            {"text": "All tables migrated", "hint": "Pick the tables in the scan results, then migrate. A few first is fine.", "done": done},
+            {"text": "All tables migrated (or left out)", "hint": "Pick the tables in the scan results, then migrate. A table you do not want in 10.9 can be left out below.", "done": done},
         ]
     if sid == "test":
         return [
@@ -1239,6 +1263,17 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         res = fix_ini_folders(core, ini, layout.tables)
         res["problems"] = ini_folder_problems(ini, layout.tables)
         return res
+    if path == "/api/guide/leave-out":
+        stem = str(body.get("stem") or "").strip()
+        if not stem:
+            raise ValueError("Which table?")
+        data = load_status(state)
+        lo = [x for x in (data.get("left_out") or []) if str(x).casefold() != stem.casefold()]
+        if body.get("value", True):
+            lo.append(stem)
+        data["left_out"] = lo
+        save_status(core, state, data)
+        return state_payload(core, state)
     if path == "/api/guide/set-paths":
         # the wizard's own folder fields (step 1): only the 10.8 source folders, saved in the config too
         keys = {k for k, _l, _k in core.PATH_CONFIG_KEYS}
@@ -1622,7 +1657,11 @@ def self_test(core: Any) -> None:
         handle_post(st, "/api/guide/tick", {"key": "popper_skip", "value": True})
         steps = {s["id"]: s for s in compute_steps(core, st, load_status(st))}
         assert steps["cabinet"]["state"] == "done" and steps["migrate"]["state"] == "todo"
-        assert "1 of 3" in steps["migrate"]["summary"]
+        assert "1 of 3" in steps["migrate"]["summary"] and "Gamma" in steps["migrate"]["summary"]
+        assert steps["migrate"]["remaining"][0]["stem"] == "Gamma" and "Scan" in steps["migrate"]["remaining"][0]["why"]
+        lo = {x["id"]: x for x in handle_post(st, "/api/guide/leave-out", {"stem": "Gamma"})["steps"]}["migrate"]
+        assert lo["state"] == "done" and "left out" in lo["summary"] and lo["left_out"] == ["Gamma"], lo
+        handle_post(st, "/api/guide/leave-out", {"stem": "Gamma", "value": False})
         assert steps["test"]["state"] == "attention", steps["test"]
         assert steps["install"]["state"] == "todo" and steps["before"]["state"] == "todo"
         (base / "vPinball" / "Tables" / "Gamma").mkdir()
