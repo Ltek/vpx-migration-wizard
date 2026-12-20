@@ -58,8 +58,10 @@ PAGE = r"""<!doctype html>
   #summary-strip { margin-top:4px; display:flex; flex-wrap:wrap; gap:4px 18px; font-size:13px; padding:8px 12px; background:var(--card2); border:1px solid var(--border); border-radius:8px; margin-bottom:12px; }
   #summary-strip b { color:var(--muted); font-weight:600; }
   #panel { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px 16px 16px; }
-  .phead { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; padding-bottom:10px; border-bottom:1px solid var(--border); }
-  .ptitle { display:flex; align-items:center; gap:10px; flex-wrap:wrap; flex:1 1 360px; }
+  .phead { display:flex; align-items:flex-start; justify-content:space-between; gap:12px 24px; flex-wrap:wrap; padding-bottom:10px; border-bottom:1px solid var(--border); }
+  .ptitle { display:flex; align-items:center; gap:10px; flex-wrap:wrap; flex:0 1 300px; min-width:220px; }
+  .phead .todo { flex:1 1 380px; margin:0; min-width:280px; }
+  .phead .todo h3 { margin-top:2px; }
   .pact { display:flex; flex-direction:column; align-items:flex-end; gap:6px; }
   .pact .r { display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
   .pact input[type=text] { flex:0 1 190px; min-width:120px; padding:4px 8px; }
@@ -176,6 +178,7 @@ PAGE = r"""<!doctype html>
   .probs { display:flex; flex-wrap:wrap; gap:4px 12px; margin:6px 0; }
   .probs label { font-size:13px; white-space:nowrap; }
   .tag { font-size:12px; padding:1px 7px; border-radius:20px; background:var(--code); border:1px solid var(--border); margin-right:4px; display:inline-block; }
+  #migwarn .notice { margin:6px 0; cursor:pointer; }
   #banner { display:none; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
   #banner.err { display:block; background:#3b1519; border:1px solid var(--err); }
   #banner.warn { display:block; background:#2d2610; border:1px solid var(--warn); }
@@ -194,6 +197,7 @@ PAGE = r"""<!doctype html>
   </div>
   <nav id="bar" aria-label="Wizard steps"></nav>
   <div id="summary-strip"></div>
+  <div id="migwarn"></div>
   <div id="banner"></div>
 </header>
 <section id="panel" aria-live="polite"></section>
@@ -252,10 +256,19 @@ function drawBar() {
   const cur = bar.querySelector('.stepbtn[aria-current=step]');
   if (cur && cur.scrollIntoView) cur.scrollIntoView({block:'nearest', inline:'nearest'});
 }
+function drawMigWarn() {
+  const m = S.steps.find(x => x.id === 'migrate') || {}, rem = m.remaining || [], box = document.getElementById('migwarn');
+  if (!box) return;
+  if (!rem.length || !m.migrated) { box.innerHTML = ''; return; }
+  const names = rem.slice(0, 3).map(r => r.stem).join(', ') + (rem.length > 3 ? ` and ${rem.length - 3} more` : '');
+  box.innerHTML = `<div class="notice" title="Open step 7"><strong>${m.migrated} of ${m.total} tables migrated. ${rem.length} not migrated yet:</strong> ${esc(names)}. <span class="muted">Step 7 lists why; migrate or leave out each one.</span></div>`;
+  box.firstChild.addEventListener('click', () => gotoStep('migrate'));
+}
 function drawSummary() {
   const p = S.paths, cfg = S.settings || {}, st = id => (S.steps.find(x => x.id === id) || {});
   const item = (k, v) => `<span><b>${k}:</b> ${v ? esc(v) : '<span class="muted">not set</span>'}</span>`;
   const lay = S.layout && S.layout.kind ? (S.layout.kind === 'unified' ? 'Unified' : 'Default') : (S.paths.vpx109_root ? (S.layout_kind === 'default' ? 'Default' : 'Unified') : '');
+  drawMigWarn();
   document.getElementById('summary-strip').innerHTML = '<span class="muted"><b>Your choices so far</b></span>' +
     item('Runs', st('cabinet').where_chosen ? WHERE[S.where] : '') + item('10.8 tables', p.source_tables) + item('Layout', lay) +
     item('Install folder', p.vpx109_root) + item('10.9 tables', p.dest_tables) +
@@ -285,6 +298,7 @@ async function drawPanel() {
   const idx = S.steps.indexOf(s), last = idx === S.steps.length - 1;
   const advOpen = !!(S.ui || {})['adv:' + s.id];
   panel.innerHTML = `<div class="phead"><div class="ptitle" id="ptitle"></div>
+      <div class="todo" id="todo"></div>
       <div class="pact">
         ${last ? '' : '<div class="r"><button id="nav-next">Next</button></div>'}
         <div class="r"><label class="small"><input type="checkbox" id="man" ${s.manual ? 'checked' : ''}> I did this another way: mark it done</label>
@@ -292,7 +306,6 @@ async function drawPanel() {
       </div></div>
     ${s.state === 'changed' ? `<div class="notice changed"><strong>This step was done, but something changed since.</strong> Before: ${esc((s.changed_from || 'done').replace(/\.$/, ''))}. Now: ${esc(s.summary)}</div>` : ''}
     ${s.cabinet_only ? `<div class="notice">${S.where === 'remote' ? 'The wizard is running remotely.' : 'The wizard is running on a backup copy.'} This step changes the cabinet itself, so it is switched off here. Do it on the cabinet (run the wizard there), or mark it done below if you did it another way.</div>` : ''}
-    <div class="todo" id="todo"></div>
     <div class="main" id="main"></div>
     <div class="below" id="below"></div>
     <details class="adv" id="adv" ${advOpen ? 'open' : ''}><summary>Advanced details</summary><div id="adv-body"></div></details>`;

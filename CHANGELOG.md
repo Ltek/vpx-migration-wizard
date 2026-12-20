@@ -1,5 +1,15 @@
 # Changelog
 
+## v2026.12.20.28 (branch native-steps, for testing)
+
+- Same as 2026.12.20.27 on main, with the native steps 1 and 7.
+
+## v2026.12.20.27
+
+- Migrate tables: the step now says which 10.8 tables are not in 10.9 yet and why (not selected, not part of the last scan, scan or copy failed), in a **Not migrated yet** table. A table you do not want in 10.9 can be **left out**; the step is then Done (and can be put back). The step summary names the missing tables.
+- When some tables are migrated and some are not, a yellow notice at the top of every page says how many (for example "175 of 176 tables migrated. 1 not migrated yet: …"); click it to open step 7.
+- Every step: the **To do** list now sits in the header, between the title and Next, so the page starts higher.
+
 ## v2026.12.20.26 (branch native-steps, for testing)
 
 - Same as 2026.12.20.25 on main, plus the native step 7: **Migration type** (Hardlink / Copy / Move) can now be chosen before a scan too (the choice was lost before), and the hardlink note sits under it as plain information.
