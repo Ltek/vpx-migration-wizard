@@ -856,6 +856,11 @@ EMBED_CSS = r"""<style id="wizard-embed">
   .wiz-gsub { font-size:13.5px; color:var(--muted); margin-bottom:2px; }
   .wiz-opt.disabled { opacity:.55; }
   .wiz-hidden { display:none !important; }
+  details.wiz-adv { border:1px solid var(--border); border-radius:8px; padding:6px 12px; margin:0 0 12px; }
+  details.wiz-adv > summary { cursor:pointer; font-size:15px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--accent); padding:4px 0; }
+  .wiz-cols { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:8px; }
+  @media (max-width:900px) { .wiz-cols { grid-template-columns:1fr; } }
+  .wiz-cols .wiz-gtitle { padding-top:0 !important; border-top:0 !important; }
 </style>"""
 EMBED_SECTIONS = {
     # the install, settings and Tables folders are chosen in the wizard's layout step, so they are hidden here
@@ -899,7 +904,7 @@ EMBED_JS = r"""<script id="wizard-embed-js">
     const strip = t => t.replace(/^\s*\d+\.\s*/, '');
     const h = (id, text) => { const el = document.querySelector(id + ' .panel-header h2'); if (el) el.textContent = text; };
     h('#paths-panel', 'Cabinet folders');
-    h('#scan-panel', 'Migration options');
+    h('#scan-panel', 'Scan the tables');
     h('#migration-opts-panel', 'Copy, hardlink or move');
     document.querySelectorAll('h2').forEach(el => { el.textContent = strip(el.textContent); });
     const root = document.getElementById('scan-root');
@@ -914,7 +919,7 @@ EMBED_JS = r"""<script id="wizard-embed-js">
     if (grid && !document.getElementById('wiz-opts')) {
       const box = document.createElement('div'); box.id = 'wiz-opts';
       const pairs = [];
-      for (const [group, title, sub] of [['exceptions', 'Migration Option Exceptions', 'Leave these unticked to migrate everything the VPX 10.9 way. Tick one only to keep something out.'],
+      for (const [group, title, sub] of [['exceptions', 'Exceptions', 'Leave these unticked to migrate everything the VPX 10.9 way. Tick one only to keep something out.'],
                                          ['extras', 'Extras', 'Off unless you want them.']]) {
         const h = document.createElement('div'); h.className = 'wiz-group';
         const t = document.createElement('div'); t.className = 'wiz-gtitle'; t.textContent = title; h.appendChild(t);
@@ -934,7 +939,10 @@ EMBED_JS = r"""<script id="wizard-embed-js">
         }
         box.appendChild(h);
       }
-      grid.parentNode.insertBefore(box, grid);
+      const adv = document.createElement('details'); adv.className = 'wiz-adv';
+      const sm = document.createElement('summary'); sm.textContent = 'Advanced Options'; adv.appendChild(sm);
+      box.className = 'wiz-cols'; adv.appendChild(box);
+      grid.parentNode.insertBefore(adv, grid);
       grid.classList.add('wiz-hidden');  // the page's own boxes stay, hidden, and do the work
       const force = document.getElementById('opt-force_dmd_ini');
       const forceRow = force && force.closest('label');
@@ -947,6 +955,17 @@ EMBED_JS = r"""<script id="wizard-embed-js">
         }
       };
       sync(); setInterval(sync, 400);
+    }
+    const exp = document.getElementById('btn-export');
+    if (exp && !exp.dataset.wiz) {  // download the reports (same table as the wizard) instead of writing files somewhere
+      exp.dataset.wiz = '1';
+      exp.textContent = 'Download HTML and CSV reports';
+      exp.addEventListener('click', e => {
+        e.preventDefault(); e.stopImmediatePropagation();
+        for (const u of ['/api/guide/report.html', '/api/guide/report.csv']) {
+          const a = document.createElement('a'); a.href = u; a.download = ''; document.body.appendChild(a); a.click(); a.remove();
+        }
+      }, true);
     }
     document.querySelectorAll('#scan-panel .muted').forEach(el => {
       if (/no files are modified until Step 3/.test(el.textContent)) el.textContent = 'Scanning only reads; nothing is copied until you migrate.';

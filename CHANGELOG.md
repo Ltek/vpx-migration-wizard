@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.20.23
+
+- The scan report downloads in the browser, like the checklist CSV: **Download HTML and CSV reports** saves `vpx-migration-report-<date>.html` and `.csv` to your Downloads folder. The HTML report has the same table as step 7 (summary cards, search, filters, Table, Size, ROM, PuP pack, Action with USER ACTION NEEDED / FIXED BY APP, Table info, Missing); the CSV has the same columns.
+- Step 7: the options are under a collapsible **Advanced Options** (closed until you open it), in two columns: **Exceptions** and **Extras**.
+
 ## v2026.12.20.22
 
 - Move never takes Popper's files away: Popper media (PinUPSystem\POPMedia) and PuP packs (PinUPSystem\PUPVideos) are copied, not moved, so Popper keeps working and VPX 10.9's own frontend also has the media. With Hardlink they are linked as before (no extra space). The Move card and the "Skip Popper media" text say so.
