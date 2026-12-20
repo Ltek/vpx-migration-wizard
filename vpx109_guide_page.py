@@ -954,7 +954,7 @@ function drawChecklist(root) {
   root.querySelector('#tbl-ctl').innerHTML = `
     <div class="row"><input type="text" id="tbl-search" placeholder="Search table name or note" value="${esc(filter.text)}" style="flex:0 1 280px">
       <select id="tbl-sort"><option value="name">Sort by name</option><option value="played">Sort by last played</option><option value="result">Sort by result</option></select>
-      <button id="aud-all">Audit all tables</button><button id="aud-cancel" style="display:none">Cancel</button><a href="/api/guide/export.csv" download="table-checklist.csv"><button type="button">Export CSV</button></a></div>
+      <button id="aud-all">Audit all tables</button><button id="aud-cancel" style="display:none">Cancel</button><a href="/api/guide/export.csv" download="table-checklist.csv"><button type="button">Export CSV</button></a><a href="/api/guide/audit-logs.zip" download title="Every audit log plus a summary in one ZIP, ready to upload to an AI for analysis"><button type="button">Download audit logs (ZIP)</button></a></div>
     <div class="pills">${F.map(([k, l, n]) => `<button class="pill ${filter.result === k ? 'active' : ''}" data-f="${k}">${l} (${n})</button>`).join('')}</div>
     <div class="pills">${PROBLEMS.map(p => `<button class="pill ${filter.problem === p.id ? 'active' : ''}" data-p="${p.id}">${esc(p.label)} (${TABLES.filter(r => r.problems.includes(p.id)).length})</button>`).join('')}</div>
     <div class="small muted">${failSummary}</div>`;

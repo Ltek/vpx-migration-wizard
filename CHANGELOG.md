@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.20.30
+
+- Test in 10.9: **Download audit logs (ZIP)** puts every table's audit log, a `summary.csv` (status, errors, warnings, your result, findings per table) and a `README.txt` explaining the files into one ZIP, ready to upload to an AI for analysis.
+
 ## v2026.12.20.29
 
 - Removed the original three-stage page (`/legacy`) and the code that showed it inside the wizard. Every step is the wizard's own page.

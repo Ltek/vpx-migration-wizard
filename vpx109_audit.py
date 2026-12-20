@@ -25,8 +25,11 @@ Standard library only (Python 3.9+).
 
 from __future__ import annotations
 
+import csv
+import io
 import os
 import re
+import zipfile
 import subprocess
 import time
 from datetime import datetime
@@ -189,6 +192,66 @@ def run_one(
     return record
 
 
+# --------------------------------------------------------------------------- export
+
+ZIP_README = """VPX 10.9 table audit logs, exported by VPX Migration Wizard {version} on {when}.
+
+What is in here
+- summary.csv: one row per migrated table: audit status, error and warning counts, seconds, the VPX
+  10.9 release that ran it, the result you gave it in step 8 (if any) and the audit findings.
+- logs/<Table>.log: the full vpinball.log VPX 10.9 wrote while auditing that table
+  (VPinballX_BGFX64.exe -Audit). The findings are the "Error:" / "Warning:" lines after "Table audit:".
+
+How the audit works
+- VPX 10.9 loads each table without playing it and runs its static check (script, sounds, images,
+  settings). It does not test ROMs, backglass, PuP packs, DOF or screen positions.
+- Status "ok" = audited (errors/warnings may still be listed), "failed" = VPX did not get as far as
+  auditing, "timeout" = it did not finish in time and was stopped.
+
+Suggested question for an AI
+"These are VPX 10.9 -Audit logs from a cabinet migrated from VPX 10.8. Group the problems by cause,
+say which tables are likely to fail or misbehave in play, and how to fix each kind of problem."
+"""
+
+
+def build_logs_zip(layout: lay.Vpx109Layout, tables: dict[str, Any], *, version: str = "") -> tuple[bytes, int]:
+    """All audit logs + a summary in one ZIP. ``tables`` is the status file's ``tables``. Returns
+    ``(zip bytes, number of logs)``."""
+
+    out = io.BytesIO()
+    logs = 0
+    sheet = io.StringIO()
+    w = csv.writer(sheet)
+    w.writerow(["table", "audit status", "errors", "warnings", "seconds", "vpx version", "audited at", "your result", "log file", "findings"])
+    seen: set[str] = set()
+    audit_dir = lay.work_dir(layout, "Audit") if layout.root else None
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        for stem in sorted(tables, key=str.casefold):
+            entry = tables.get(stem) or {}
+            a = entry.get("audit") or {}
+            name = ""
+            log = Path(str(a.get("log") or "")) if a.get("log") else None
+            if log is not None and log.is_file():
+                name = "logs/" + log.name
+                if name not in seen:
+                    z.write(log, name)
+                    seen.add(name)
+                    logs += 1
+            w.writerow([stem, a.get("status", "not audited"), a.get("errors", ""), a.get("warnings", ""), a.get("seconds", ""),
+                        a.get("vpx_version", ""), a.get("at", ""), entry.get("result", ""), name, " | ".join(a.get("findings") or [])])
+        # logs on disk that the status file does not know (an older or reset progress file)
+        if audit_dir is not None and audit_dir.is_dir():
+            for log in sorted(audit_dir.glob("*.log")):
+                name = "logs/" + log.name
+                if name not in seen:
+                    z.write(log, name)
+                    seen.add(name)
+                    logs += 1
+        z.writestr("summary.csv", sheet.getvalue())
+        z.writestr("README.txt", ZIP_README.format(version=version, when=datetime.now().isoformat(timespec="minutes")))
+    return out.getvalue(), logs
+
+
 # --------------------------------------------------------------------------- web handler
 
 
@@ -336,6 +399,17 @@ def self_test(core: Any) -> None:
         # a missing exe is a failed record, not a crash
         gone = run_one(layout, audit_pref, table("Twilight2"), "Twilight2", exe=str(root / "nope.exe"))
         assert gone["status"] == "failed"
+
+        # export: every log + summary.csv + README.txt in one ZIP
+        (root / "Audit" / "Old Table.log").write_text("Table audit:\nNo issue identified.\n", encoding="utf-8")
+        blob, n = build_logs_zip(layout, {"Twilight": {"audit": rec, "result": "works"}, "Never": {}}, version="t")
+        with zipfile.ZipFile(io.BytesIO(blob)) as z:
+            names = set(z.namelist())
+            assert {"summary.csv", "README.txt", "logs/Twilight.log", "logs/Old Table.log"} <= names, names
+            summ = z.read("summary.csv").decode("utf-8")
+            assert "Twilight,ok,1,2" in summ and "works" in summ and "Never,not audited" in summ, summ
+            assert "duplicate declaration" in z.read("logs/Twilight.log").decode("utf-8")
+        assert n >= 2
 
         # unchanged tables are skipped; a changed one or a new VPX release is audited again
         vpx = root / "Tables" / "Twilight" / "Twilight.vpx"

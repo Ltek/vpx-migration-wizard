@@ -1174,6 +1174,15 @@ def handle_get(state: Any, path: str, query: dict[str, list[str]]) -> tuple[int,
             body_ = rep.build_html(full.get("tables") or [], full.get("scan_summary") or {}, version=ver.VERSION).encode("utf-8")
             return 200, (body_, "text/html; charset=utf-8", f"vpx-migration-report-{stamp}.html"), "download"
         return 200, (rep.build_csv(full.get("tables") or []), "text/csv; charset=utf-8", f"vpx-migration-report-{stamp}.csv"), "download"
+    if path == "/api/guide/audit-logs.zip":
+        import vpx109_audit as aud
+        import vpx109_version as ver
+
+        blob, n = aud.build_logs_zip(lay.layout_from_paths(state.paths), load_status(state).get("tables") or {}, version=ver.VERSION)
+        if not n:
+            return 404, {"error": "No audit logs yet: audit some tables first."}, "json"
+        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        return 200, (blob, "application/zip", f"vpx109-audit-logs-{stamp}.zip"), "download"
     if path == "/api/guide/export.csv":
         return 200, export_csv(state), "csv"
     if path in {"/api/guide/heartbeat", "/api/guide/bye"}:
@@ -1751,6 +1760,8 @@ def self_test(core: Any) -> None:
         assert wait_job()["result"]["skipped"] >= 2
         handle_post(st, "/api/guide/audit-run", {"stems": ["Alpha"], "force": True})
         assert wait_job()["result"]["audited"] == 1
+        code, dl, kind = handle_get(st, "/api/guide/audit-logs.zip", {})
+        assert code == 200 and kind == "download" and dl[2].endswith(".zip") and dl[0][:2] == b"PK", (code, kind)
         # opt-in audit after a migration: off by default, on when switched on
         assert audit_after_migration(st, ["Alpha"]) == ""
         handle_post(st, "/api/guide/setting", {"key": "audit_after", "value": True})
