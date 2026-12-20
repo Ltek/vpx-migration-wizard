@@ -177,7 +177,7 @@ PAGE = r"""<!doctype html>
   .probs { display:flex; flex-wrap:wrap; gap:4px 12px; margin:6px 0; }
   .probs label { font-size:13px; white-space:nowrap; }
   .tag { font-size:12px; padding:1px 7px; border-radius:20px; background:var(--code); border:1px solid var(--border); margin-right:4px; display:inline-block; }
-  #migwarn .notice { margin:6px 0; cursor:pointer; }
+  #migwarn .notice, #popwarn .notice { margin:6px 0; cursor:pointer; }
   #banner { display:none; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
   #banner.err { display:block; background:#3b1519; border:1px solid var(--err); }
   #banner.warn { display:block; background:#2d2610; border:1px solid var(--warn); }
@@ -196,7 +196,7 @@ PAGE = r"""<!doctype html>
   </div>
   <nav id="bar" aria-label="Wizard steps"></nav>
   <div id="summary-strip"></div>
-  <div id="migwarn"></div>
+  <div id="migwarn"></div><div id="popwarn"></div>
   <div id="banner"></div>
 </header>
 <section id="panel" aria-live="polite"></section>
@@ -262,11 +262,19 @@ function drawMigWarn() {
   box.innerHTML = `<div class="notice" title="Open step 7"><strong>${m.migrated} of ${m.total} tables migrated. ${rem.length} not migrated yet:</strong> ${esc(names)}. <span class="muted">Step 7 lists why; migrate or leave out each one.</span></div>`;
   box.firstChild.addEventListener('click', () => gotoStep('migrate'));
 }
+function drawPopWarn() {
+  const p = S.steps.find(x => x.id === 'popper') || {}, st = p.stale || [], box = document.getElementById('popwarn');
+  if (!box) return;
+  if (!st.length) { box.innerHTML = ''; return; }
+  box.innerHTML = `<div class="notice" title="Open the VPX Health Check"><strong>The 10.9 emulator in Popper has ${st.length} path${st.length === 1 ? '' : 's'} to fix:</strong> ${esc(st.slice(0, 3).join('; '))}${st.length > 3 ? ` and ${st.length - 3} more` : ''}. <span class="muted">The VPX Health Check lists them and fixes the ones the wizard wrote.</span></div>`;
+  box.firstChild.addEventListener('click', () => gotoStep('settings'));
+}
 function drawSummary() {
   const p = S.paths, cfg = S.settings || {}, st = id => (S.steps.find(x => x.id === id) || {});
   const item = (k, v) => `<span><b>${k}:</b> ${v ? esc(v) : '<span class="muted">not set</span>'}</span>`;
   const lay = S.layout && S.layout.kind ? (S.layout.kind === 'unified' ? 'Unified' : 'Default') : (S.paths.vpx109_root ? (S.layout_kind === 'default' ? 'Default' : 'Unified') : '');
   drawMigWarn();
+  drawPopWarn();
   document.getElementById('summary-strip').innerHTML = '<span class="muted"><b>Your choices so far</b></span>' +
     item('Runs', st('cabinet').where_chosen ? WHERE[S.where] : '') + item('10.8 tables', p.source_tables) + item('Layout', lay) +
     item('Install folder', p.vpx109_root) + item('10.9 tables', p.dest_tables) +
@@ -788,14 +796,15 @@ function drawPopperCheck(el, r) {
   const P = r.problems || [], shares = r.shares;
   const opens = v => v === true ? '<span class="ok">\u2713 opens</span>' : v === false ? '<span class="warn">does not open from this PC</span>' : '<span class="muted">not checked</span>';
   const cell = v => v ? `<div class="kv">${esc(v)}</div>` : '<span class="muted">(empty)</span>';
-  const fixable = P.some(p => p.fixable);
-  el.innerHTML = `<div class="decision"${P.length ? ' style="border-color:var(--warn)"' : ''}><h3>Visual Pinball X 10.9 emulator in Popper</h3>
-    ${P.length ? `<p class="small" style="margin-top:0">These fields do not point at the 10.9 install. Builds before 2026.12.20.33 copied some of them from the 10.8 emulator unchanged.</p>
-      <table class="fixes"><thead><tr><th>Field</th><th>Now</th><th>Should be</th></tr></thead><tbody>
-      ${P.map(p => `<tr><td><strong>${esc(p.label)}</strong></td><td>${cell(p.now)}</td>
-        <td>${p.fixable ? cell(p.should_be) + ('should_be_opens' in p ? `<div class="small">${opens(p.should_be_opens)}</div>` : '') : `<span class="small warn">${esc(p.why || 'change it in Popper')}</span>`}</td></tr>`).join('')}</tbody></table>
-      ${fixable ? `<div class="row"><button id="pc-fix" class="primary">Fix the 10.9 emulator</button><span class="small muted">Backs up PUPDatabase.db first, then writes the "Should be" values. Close Popper first. The 10.8 emulator is not touched.</span></div>` : ''}`
-      : '<p class="ok" style="margin-top:0">\u2713 Every field points at the 10.9 install.</p>'}
+  const fixable = P.some(p => p.fixable), emus = [...new Set(P.map(p => p.emulator || 'Visual Pinball X 10.9'))];
+  const why = p => p.why ? `<div class="small warn">${esc(p.why)}</div>` : '';
+  el.innerHTML = `<div class="decision"${P.length ? ' style="border-color:var(--warn)"' : ''}><h3>10.9 emulator in Popper</h3>
+    ${P.length ? `<p class="small" style="margin-top:0">These fields do not point at the 10.9 install, or are not written as a Windows path should be. Builds before 2026.12.20.33 copied some of them from the 10.8 emulator unchanged.</p>
+      <table class="fixes"><thead><tr>${emus.length > 1 ? '<th>Emulator</th>' : ''}<th>Field</th><th>Now</th><th>Should be</th></tr></thead><tbody>
+      ${P.map(p => `<tr>${emus.length > 1 ? `<td>${esc(p.emulator || '')}</td>` : ''}<td><strong>${esc(p.label)}</strong></td><td>${cell(p.now)}</td>
+        <td>${p.fixable ? cell(p.should_be) + ('should_be_opens' in p ? `<div class="small">${opens(p.should_be_opens)}</div>` : '') + (p.why ? `<div class="small muted">${esc(p.why)}</div>` : '') : why(p)}</td></tr>`).join('')}</tbody></table>
+      ${fixable ? `<div class="row"><button id="pc-fix" class="primary">Fix the 10.9 emulator</button><span class="small muted">Backs up PUPDatabase.db first, then writes the "Should be" values into Visual Pinball X 10.9. Close Popper first. The 10.8 emulator is not touched; fix the others in Popper's setup.</span></div>` : ''}`
+      : `<p class="ok" style="margin-top:0">\u2713 Every path points at the 10.9 install and is written correctly${S.where === 'cabinet' ? ', and the local folders are there' : ''}.</p>`}
     ${shares && shares.length ? `<table class="fixes"><thead><tr><th>Network share (Popper's Network tab)</th><th>Path now</th><th>From this PC</th></tr></thead><tbody>
       ${shares.map(x => `<tr><td>${esc(x.label)}</td><td class="kv">${esc(x.path)}</td><td>${opens(x.opens)}</td></tr>`).join('')}</tbody></table>`
       : shares ? '' : '<p class="small muted">Run the VPX Health Check to also test that the network shares open from this PC.</p>'}</div>`;

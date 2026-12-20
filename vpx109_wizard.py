@@ -530,15 +530,19 @@ def popper_row(db: str) -> dict[str, str] | None:
         con.close()
 
 
-def popper_check(paths: dict[str, str], ticks: dict[str, Any], share_check: Any = None) -> dict[str, Any] | None:
-    """The Health Check of the wizard's 10.9 emulator in Popper, or ``None`` (no Popper, or not readable)."""
+def popper_check(paths: dict[str, str], ticks: dict[str, Any], share_check: Any = None, *, local: bool = False) -> dict[str, Any] | None:
+    """The Health Check of the 10.9 emulator(s) in Popper, or ``None`` (no Popper, or not readable).
+
+    ``local``: the wizard runs on the cabinet, so local folders (``C:\\...``) are looked for on disk too.
+    """
 
     db = paths.get("source_popper_db", "")
     if ticks.get("popper_skip", {}).get("done") or not db or not Path(db).is_file():
         return None
     try:
         return pop.check_emulator(Path(db), lay.layout_from_paths(paths),
-                                  inst.emulator_media_dir(paths.get("source_popper_media", "")), share_check=share_check)
+                                  inst.emulator_media_dir(paths.get("source_popper_media", "")), share_check=share_check,
+                                  exists=(lambda p: Path(p).exists()) if local and os.name == "nt" else None)
     except Exception:  # noqa: BLE001 - a broken database must not break the guide
         return None
 
@@ -703,7 +707,7 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
 
             pending = sum(1 for fx in chk.fixes if fx.needs_fix and wanted(fx))
             pending += len(ini_folder_problems(ini, layout.tables))
-            pending += len((popper_check(paths, ticks) or {}).get("problems") or [])
+            pending += len((popper_check(paths, ticks, local=where_runs(data) == "cabinet") or {}).get("problems") or [])
         except Exception:  # noqa: BLE001 - a broken file must not break the guide
             pending = 0
         out.append(
@@ -716,12 +720,15 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
     db = paths.get("source_popper_db", "")
     if ticks.get("popper_skip", {}).get("done"):
         out.append(_step("popper", "done", "Skipped: not using Popper."))
-    elif (prow := popper_row(db)) is not None:
-        stale = [f"{p['label']} {p['now'] or '(empty)'}" for p in (popper_check(paths, ticks) or {}).get("problems") or []]
+    elif (pc := popper_check(paths, ticks, local=where_runs(data) == "cabinet")) and pc.get("found"):
+        stale = [("" if p.get("emulator", pop.EMU_NAME) == pop.EMU_NAME else f"{p['emulator']}: ") + f"{p['label']} {p['now'] or '(empty)'}"
+                 for p in pc.get("problems") or []]
         if stale:
-            out.append(_step("popper", "attention", f"'{pop.EMU_NAME}' in Popper does not point at the 10.9 install everywhere ({'; '.join(stale)}). Run Automatic again to update it, or see the Health Check.", stale=stale))
-        else:
+            out.append(_step("popper", "attention", f"The 10.9 emulator in Popper has {len(stale)} path{'' if len(stale) == 1 else 's'} to fix ({'; '.join(stale)}). The VPX Health Check lists them; Automatic here fixes the ones it wrote.", stale=stale))
+        elif popper_row(db) is not None:
             out.append(_step("popper", "done", f"'{pop.EMU_NAME}' is in Popper's database."))
+        else:
+            out.append(_step("popper", "done", "A 10.9 emulator you added is in Popper's database."))
     elif ticks.get("popper_manual", {}).get("done"):
         out.append(_step("popper", "done", "You added the emulator by hand."))
     else:
@@ -812,7 +819,7 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
             {"text": "Folders in VPinballX.ini point at your 10.9 Tables folder", "hint": "They still point at an old folder: click Fix the folders just below (a backup is made first).", "done": bool(ini and ini.is_file()) and not ini_folder_problems(ini, layout.tables), "problems": ini_folder_problems(ini, layout.tables)},
             {"text": "Settings file has no repeated or unused settings", "hint": "Clean it up below: a dated backup is made first, and nothing changes in how VPX behaves.", "done": bool(ini and ini.is_file()) and not _ini_findings(ini)},
             *([{"text": "The 10.9 emulator in Popper points at the 10.9 install", "hint": "Fields that still name the 10.8 install are listed below (written by builds before 2026.12.20.33).", "done": not pc["problems"]}]
-              if (pc := popper_check(paths, ticks)) and pc.get("found") else []),
+              if (pc := popper_check(paths, ticks, local=where_runs(data) == "cabinet")) and pc.get("found") else []),
             {"text": "Health Check has nothing left to fix", "hint": "Run the Health Check and apply the fixes it ticks for you.", "done": done},
         ]
     if sid == "popper":
@@ -1446,7 +1453,9 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"started": True}
 
     if path == "/api/guide/popper-check":
-        res = popper_check(state.paths, load_status(state)["steps"], share_check=pop.share_reachable if body.get("shares") else None)
+        sd = load_status(state)
+        res = popper_check(state.paths, sd["steps"], share_check=pop.share_reachable if body.get("shares") else None,
+                           local=where_runs(sd) == "cabinet")
         return res or {"found": False, "problems": [], "none": True}
 
     if path in {"/api/guide/popper-plan", "/api/guide/popper-apply", "/api/guide/popper-manual"}:
@@ -2033,7 +2042,7 @@ def self_test(core: Any) -> None:
             con.close()
             st5.paths["source_popper_db"] = str(db5)
             pp = {x["id"]: x for x in state_payload(core, st5)["steps"]}["popper"]
-            assert pp["state"] == "attention" and pp["stale"] and "10.9 install" in pp["summary"], pp
+            assert pp["state"] == "attention" and pp["stale"] and "paths to fix" in pp["summary"], pp
             assert any(x.startswith("Launch EXE Folder") for x in pp["stale"]) and any(x.startswith("Games Folder") for x in pp["stale"]), pp["stale"]
             pc5 = handle_post(st5, "/api/guide/popper-check", {})
             assert pc5["found"] and {p["column"] for p in pc5["problems"]} == {"EmuLaunchDir", "DirGames"} and "shares" not in pc5

@@ -404,7 +404,8 @@ def field_label(col: str, value: str = "") -> str:
     if low in FIELD_LABELS:
         return FIELD_LABELS[low]
     if "share" in low or "unc" in low or re.match(r"^(\\\\|//)[^\\/]", str(value).strip()):
-        return f"{col} (Network tab)"
+        partner = _share_partner(col)
+        return f"{FIELD_LABELS[partner]} UNC (Network tab)" if partner else f"{col} (Network tab)"
     if "script" in low:
         return f"{col} (Launch Setup tab)"
     return col
@@ -484,15 +485,15 @@ def _is_unc(value: str) -> bool:
     return re.match(r"^(\\\\|//)[^\\/]", str(value or "").strip()) is not None
 
 
-def check_emulator(
+def _check_ours(
     db: Path,
     layout: lay.Vpx109Layout,
     popper_media_visual_pinball: str = "",
     *,
     popper_ini: bool = False,
     share_check: Callable[[str], bool | None] | None = None,
-) -> dict[str, Any]:
-    """Health check of the wizard's 10.9 emulator in Popper (reads the database only).
+) -> tuple[dict[str, Any], PopperPlan]:
+    """The wizard's own 10.9 emulator compared with what the Popper step would write.
 
     ``found`` is False when there is no such emulator yet.  ``problems``: fields that do not point at
     the 10.9 install, each ``{column, label, now, should_be, fixable}``: ``fixable`` ones are corrected
@@ -528,9 +529,9 @@ def check_emulator(
                 if col and should is not None and not (lay.same_path(now, should) if now and should else now == should):
                     res["problems"].append({"column": col, "label": field_label(col, now), "now": now, "should_be": should,
                                             "fixable": False, "why": f"should be {should or '(empty)'}: change it in Popper's setup"})
-        return res
+        return res, plan
     if plan.mode != "update" or plan.before is None:
-        return res
+        return res, plan
     changed = {c for c, b, a in plan.changes if b != a}
     for col, before, after in plan.changes:
         if before != after and col.casefold() != "description":
@@ -557,6 +558,192 @@ def check_emulator(
         for p in res["problems"]:
             if _is_unc(p["should_be"]):
                 p["should_be_opens"] = share_check(p["should_be"])
+    return res, plan
+
+
+_DRIVE_RE = re.compile(r"^[A-Za-z]:\\")
+
+
+def path_issues(value: str) -> list[str]:
+    """What is wrong with how a Windows folder path is written (no disk or network access)."""
+
+    raw = str(value or "")
+    if not raw.strip():
+        return []
+    out: list[str] = []
+    if raw != raw.strip():
+        out.append("has spaces at the start or end")
+    s = raw.strip()
+    if s[:1] in "\"'" or s[-1:] in "\"'":
+        out.append("is in quotes: Popper wants the bare path")
+        s = s.strip("\"'")
+    if "/" in s:
+        out.append("uses / where Windows uses \\")
+    t = s.replace("/", "\\")
+    if t.startswith("\\\\"):
+        parts = t[2:].split("\\")
+        if len(parts) < 2 or not parts[0] or not parts[1]:
+            out.append("is a network path without a share name (it should be \\\\pc\\share\\folder)")
+        body = t[2:]
+    elif _DRIVE_RE.match(t):
+        body = t[3:]
+    elif re.match(r"^[A-Za-z]:", t):
+        out.append("has no \\ after the drive letter")
+        body = t[2:]
+    else:
+        out.append("is not a full path (it should start with a drive like C:\\ or a share like \\\\pc\\share)")
+        body = t
+    if "\\\\" in body:
+        out.append("has \\\\ in the middle")
+    if t.endswith("\\") and not re.match(r"^[A-Za-z]:\\$", t):
+        out.append("ends with \\")
+    if re.search(r'[<>|?*":]', body):
+        out.append("has a character Windows does not allow in a folder name")
+    segs = [x for x in body.split("\\") if x]
+    for a, b in zip(segs, segs[1:]):
+        if a.casefold() == b.casefold():
+            out.append(f"repeats the folder {a} ({a}\\{b})")
+            break
+    return out
+
+
+def _is_path_col(col: str, value: str) -> bool:
+    low = col.casefold()
+    return low in FIELD_LABELS or low.startswith("dir") or _is_unc(value)
+
+
+def _inside(child: str, parent: str) -> bool:
+    c, p = [s.casefold() for s in _segments(child)], [s.casefold() for s in _segments(parent)]
+    return bool(p) and len(c) >= len(p) and c[: len(p)] == p
+
+
+def _share_partner(col: str) -> str:
+    low = col.casefold()
+    return "dirgames" if "game" in low else "dirroms" if "rom" in low else "dirmedia" if "media" in low else ""
+
+
+def lint_row(
+    row: dict[str, Any], layout: lay.Vpx109Layout, exists: Callable[[str], bool] | None = None
+) -> dict[str, list[str]]:
+    """Per column, what is wrong with an emulator's paths as written; ``exists`` also checks local folders."""
+
+    low = {c.casefold(): c for c in row}
+    val = lambda key: _s(row.get(low[key])) if key in low else ""  # noqa: E731
+    out: dict[str, list[str]] = {}
+
+    def add(col: str, why: str) -> None:
+        out.setdefault(col, []).append(why)
+
+    for col, v in row.items():
+        v = _s(v)
+        if not v.strip() or col.casefold() in {"emuname", "emudisplay", "description"}:
+            continue
+        if "script" in col.casefold():
+            for line in v.splitlines():
+                m = EXE_RE.search(line)
+                if not m:
+                    continue
+                exe = m.group(0).strip().strip('"')
+                if layout.exe and not lay.same_path(exe, layout.exe):
+                    add(col, f"starts {exe}, not the 10.9 program {layout.exe}")
+                elif exists is not None and _DRIVE_RE.match(exe) and not exists(exe):
+                    add(col, f"starts {exe}, which is not on this PC")
+                if layout.pref_path and "-prefpath" not in line.casefold():
+                    add(col, f"has no -PrefPath \"{layout.pref_path}\": VPX 10.9 would not find its settings")
+            continue
+        if not _is_path_col(col, v):
+            continue
+        for why in path_issues(v):
+            add(col, why)
+        if exists is not None and _DRIVE_RE.match(v.strip()) and not path_issues(v) and not exists(v.strip()):
+            add(col, "is not on this PC")
+        if _is_unc(v) and (partner := _share_partner(col)):
+            local = val(partner)
+            if not local.strip():
+                add(col, f"is set, but the {FIELD_LABELS[partner]} is empty")
+            elif not path_issues(local) and _shared_tail(v, local) < min(2, len(_segments(local)) - 1):
+                add(col, f"does not end in the same folders as the {FIELD_LABELS[partner]} ({local})")
+    games, launch = val("dirgames"), val("emulaunchdir")
+    if layout.kind == "unified" and games.strip() and launch.strip() and not _inside(games, launch) and "dirgames" in low:
+        add(low["dirgames"], "is not inside the Launch EXE Folder (the unified layout keeps Tables in the install folder)")
+    return out
+
+
+def _points_at(row: dict[str, Any], layout: lay.Vpx109Layout) -> bool:
+    """A hand-made emulator for 10.9: its games or launch folder, or a script, points into the 10.9 install."""
+
+    low = {c.casefold(): c for c in row}
+    games, launch = _s(row.get(low.get("dirgames", ""))), _s(row.get(low.get("emulaunchdir", "")))
+    if layout.tables and games.strip() and _inside(games, layout.tables):
+        return True
+    if layout.root and launch.strip() and lay.same_path(launch, layout.root):
+        return True
+    return bool(layout.exe) and any("script" in c.casefold() and _mentions(_s(v), layout.exe) for c, v in row.items())
+
+
+def check_emulator(
+    db: Path,
+    layout: lay.Vpx109Layout,
+    popper_media_visual_pinball: str = "",
+    *,
+    popper_ini: bool = False,
+    share_check: Callable[[str], bool | None] | None = None,
+    exists: Callable[[str], bool] | None = None,
+) -> dict[str, Any]:
+    """Health check of every 10.9 emulator in Popper (reads the database only).
+
+    The wizard's own ``Visual Pinball X 10.9`` is compared with what the Popper step writes; any other
+    emulator that points into the 10.9 install (added by hand under another name) is checked too.  Every
+    path is checked for how it is written (``path_issues``, shares against their local folder, the launch
+    script's program), and with ``exists`` (only on the cabinet) whether local folders are there.
+    ``problems``: ``{emulator, column, label, now, should_be, fixable, why}``.
+    """
+
+    res, plan = _check_ours(db, layout, popper_media_visual_pinball, popper_ini=popper_ini, share_check=share_check)
+    for p in res["problems"]:
+        p["emulator"] = EMU_NAME
+    try:
+        con = _open_ro(db)
+        try:
+            cur = con.execute("SELECT * FROM Emulators")
+            names = [d[0] for d in cur.description]
+            rows = [dict(zip(names, r)) for r in cur.fetchall()]
+        finally:
+            con.close()
+    except (sqlite3.Error, OSError):
+        return res
+    template_key = plan.template.get(plan.pk) if plan.template else None
+    for row in rows:
+        name = _s(row.get("EmuName")).strip()
+        ours = name == EMU_NAME
+        if not ours and (row.get(plan.pk) == template_key and template_key is not None or not _points_at(row, layout)):
+            continue
+        res["found"] = True
+        for col, whys in lint_row(row, layout, exists).items():
+            hit = next((p for p in res["problems"] if p["emulator"] == name and p["column"] == col), None)
+            text = "; ".join(whys)
+            if hit is not None:
+                hit["why"] = f"{hit['why']}; {text}" if hit.get("why") else text
+            else:
+                res["problems"].append({"emulator": name, "column": col, "label": field_label(col, _s(row.get(col))),
+                                        "now": _s(row.get(col)), "should_be": "", "fixable": False,
+                                        "why": text + ": change it in Popper's setup"})
+        if not ours:  # a hand-made 10.9 emulator: its main folders against the install, and 10.8 leftovers
+            low = {c.casefold(): c for c in row}
+            for key, should in (("emulaunchdir", layout.root), ("dirgames", layout.tables)):
+                col = low.get(key)
+                now = _s(row.get(col)) if col else ""
+                if col and should and now.strip() and not path_issues(now) and not lay.same_path(now, should) \
+                        and not (key == "dirgames" and _inside(now, should)):
+                    res["problems"].append({"emulator": name, "column": col, "label": field_label(col, now), "now": now,
+                                            "should_be": should, "fixable": False,
+                                            "why": f"should be {should}: change it in Popper's setup"})
+            for f in _old_folders(plan) if plan.template else []:
+                for col, v in row.items():
+                    if _mentions(_s(v), f) and not any(p["emulator"] == name and p["column"] == col for p in res["problems"]):
+                        res["problems"].append({"emulator": name, "column": col, "label": field_label(col, _s(v)),
+                                                "now": _s(v), "should_be": "", "fixable": False,
+                                                "why": f"still names the 10.8 folder {f}: change it in Popper's setup"})
     return res
 
 
@@ -1007,7 +1194,7 @@ def self_test() -> None:
         assert hc["found"] and set(by) == {"DirMedia", "DirGamesShare", "DirRomsShare", "Other"}, sorted(by)
         assert by["DirMedia"]["label"] == "Media Dir" and by["DirMedia"]["should_be"] == cab_media and by["DirMedia"]["fixable"]
         assert by["DirGamesShare"]["should_be"] == "\\\\arcade-pin\\vPinball\\VPinballX\\Tables"
-        assert by["DirGamesShare"]["label"] == "DirGamesShare (Network tab)"
+        assert by["DirGamesShare"]["label"] == "Games Folder UNC (Network tab)"
         assert not by["Other"]["fixable"] and "visualpinball" in by["Other"]["why"]
         opens = {"\\\\arcade-pin\\vPinball\\VPinballX\\Tables"}
         hs = check_emulator(net, cab, cab_media, share_check=lambda p: p in opens)
@@ -1020,9 +1207,50 @@ def self_test() -> None:
         fresh = base / "fresh.db"
         _make_db(fresh, "new")
         assert check_emulator(fresh, layout, media) == {"found": False, "problems": [], "can_auto": True, "reason": ""}
+        # how paths are written: the doubled media folder and the 10.8 Games share get a reason
+        by = {p["column"]: p for p in check_emulator(net, cab, cab_media)["problems"]}
+        assert "repeats the folder Visual Pinball X" in by["DirMedia"].get("why", ""), by["DirMedia"]
+        assert "same folders as the Games Folder" in by["DirGamesShare"]["why"] and by["DirGamesShare"]["fixable"]
+        assert "Roms Folder is empty" in by["DirRomsShare"]["why"]
+        assert "DirMediaShare" not in by, "the share is right; its Media Dir is the one written wrong"
+        # local folders: only checked when asked (on the cabinet)
+        there = {"C:\\vPinball\\VPinballX"}
+        by = {p["column"]: p for p in check_emulator(net, cab, cab_media, exists=lambda p: p in there)["problems"]}
+        assert by["DirGames"]["why"].startswith("is not on this PC") and "EmuLaunchDir" not in by
+        assert "not on this PC" not in by["DirMedia"]["why"], "a path written wrong is not looked for on disk too"
+        # an emulator added by hand under another name, pointing at the 10.9 tables
+        con = sqlite3.connect(str(net))
+        con.execute("INSERT INTO Emulators (EmuName, EmuLaunchDir, DirGames, DirRoms, DirMedia, DirGamesShare, DirRomsShare, DirMediaShare, Other, Description) "
+                    "VALUES ('VPX 10.9 mine', 'C:\\vPinball\\VPinballX\\', 'C:\\vPinball\\VPinballX\\Tables', '', ' C:/vPinball/pinupsystem/POPMedia/Visual Pinball X', "
+                    "'', '', '', 'C:\\vPinball\\visualpinball\\x', '')")
+        con.commit()
+        con.close()
+        mine = [p for p in check_emulator(net, cab, cab_media)["problems"] if p["emulator"] == "VPX 10.9 mine"]
+        mb = {p["column"]: p for p in mine}
+        assert set(mb) == {"EmuLaunchDir", "DirMedia", "Other"}, sorted(mb)
+        assert "ends with \\" in mb["EmuLaunchDir"]["why"] and not mb["EmuLaunchDir"]["fixable"]
+        assert "spaces" in mb["DirMedia"]["why"] and "uses /" in mb["DirMedia"]["why"]
+        assert "10.8 folder" in mb["Other"]["why"]
+        # the 10.8 emulator itself is never checked
+        assert not [p for p in check_emulator(net, cab, cab_media)["problems"] if p["emulator"] == "Visual Pinball X"]
         # an install nested in the 10.8 folder: the 10.8 root is not flagged for every 10.9 path
         nested = lay.layout_from_values("C:\\vPinball\\visualpinball\\VPX109", "")
-        assert all(p["column"] != "EmuLaunchDir" or p["fixable"] for p in check_emulator(net, nested, cab_media)["problems"])
+        assert all(p["column"] != "EmuLaunchDir" or p["fixable"] for p in check_emulator(net, nested, cab_media)["problems"] if p["emulator"] == EMU_NAME)
+    # path_issues on its own
+    assert path_issues("C:\\vPinball\\VPinballX\\Tables") == [] and path_issues("\\\\arcade-pin\\vPinball\\VPinballX") == [] and path_issues("") == []
+    assert path_issues("C:\\") == []
+    assert any("full path" in x for x in path_issues("vPinball\\Tables"))
+    assert any("after the drive" in x for x in path_issues("C:vPinball"))
+    assert any("share name" in x for x in path_issues("\\\\arcade-pin"))
+    assert any("quotes" in x for x in path_issues('"C:\\vPinball"'))
+    assert any("in the middle" in x for x in path_issues("C:\\vPinball\\\\Tables"))
+    assert any("not allow" in x for x in path_issues("C:\\vPin|ball"))
+    # the launch script's program
+    lr = lint_row({"LaunchScript": '"C:\\VP108\\VPinballX64.exe" -play "[GAMEFULLNAME]"'}, cab)
+    assert "not the 10.9 program" in lr["LaunchScript"][0] and any("-PrefPath" in x for x in lr["LaunchScript"])
+    good = f'"{cab.exe}" -PrefPath "{cab.pref_path}" -play "[GAMEFULLNAME]"' if cab.pref_path else f'"{cab.exe}" -play "[GAMEFULLNAME]"'
+    assert lint_row({"LaunchScript": good}, cab) == {}
+    assert "not on this PC" in lint_row({"LaunchScript": good}, cab, exists=lambda p: False)["LaunchScript"][0]
     # the share rule on its own
     assert rewrite_unc("\\\\pc\\Tables", "C:\\VP108\\Tables", "C:\\vPinball\\Tables") is None  # share is the old folder itself
     assert rewrite_unc("\\\\pc\\C$\\VP108\\Tables", "C:\\VP108\\Tables", "D:\\VP109\\Tables") is None  # other drive

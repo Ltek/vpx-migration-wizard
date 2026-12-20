@@ -1,5 +1,13 @@
 # Changelog
 
+## v2026.12.20.35
+
+- VPX Health Check: every path in the 10.9 emulator is also checked for how it is written: a folder repeated (`...\Visual Pinball X\Visual Pinball X`), not a full path, no `\` after the drive letter, a network path without a share name, quotes, spaces at the start or end, `/` instead of `\`, `\\` in the middle, a trailing `\`, characters Windows does not allow. A network share must end in the same folders as its local folder, and is flagged when its local folder is empty. The Games Folder must be inside the Launch EXE Folder in the unified layout. The launch script must start the 10.9 program, with `-PrefPath` when the layout needs it. Each problem says why.
+- On the cabinet, the Health Check also looks for each local folder and the launch script's program on disk (not when the wizard runs remotely: `C:\` there is another PC's drive).
+- An emulator added by hand under another name is checked too, when its Games Folder, Launch EXE Folder or launch script points into the 10.9 install. The Fix button only writes `Visual Pinball X 10.9`; the others are fixed in Popper's setup.
+- A yellow notice at the top of every page says when the 10.9 emulator has paths to fix; click it to open the Health Check.
+- The Network tab's fields are named as Popper names them (Games Folder UNC, Roms Folder UNC, Media Dir UNC).
+
 ## v2026.12.20.34
 
 - VPX Health Check: checks the **Visual Pinball X 10.9** emulator in Popper. Every field that does not point at the 10.9 install is listed with what it is now and what it should be (Launch EXE Folder, Games, Roms and Media folders, launch and close scripts, the Network tab's shares), and so is any other field that still names a 10.8 folder. **Fix the 10.9 emulator** backs up `PUPDatabase.db` and writes the corrected values; the 10.8 emulator is not touched. Running the Health Check also tests that each network share opens from the PC the wizard runs on (5 seconds at most per share). The Popper step uses the same check.
