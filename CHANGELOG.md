@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.20.31
+
+- Audit: findings are now sorted into **to check** (may break or misbehave: script errors, sounds that can't be played, a table that loaded empty or failed its checksum), **may stutter** (very fast timers, `Execute` in the script, 4 GiB or more of GPU memory) and **notes** that are safe to ignore on a cabinet (stereo table sounds, storage formats, desktop and VR only). The step 8 filters are now "Audit: to check" and "Audit: may stutter", and each table's findings list the ones to check first. Tables audited before are sorted again from their logs. On a 176-table cabinet this went from 150 tables "with errors" to 48 to check.
+- Audit: the VPX build that ran each audit (for example `10.9.0 Beta Rev. 7328`) is read from the log, so it shows even when the wizard did not install VPX 10.9 itself. The audit-log ZIP's `summary.csv` and the checklist CSV have the new columns.
+
 ## v2026.12.20.30
 
 - Test in 10.9: **Download audit logs (ZIP)** puts every table's audit log, a `summary.csv` (status, errors, warnings, your result, findings per table) and a `README.txt` explaining the files into one ZIP, ready to upload to an AI for analysis.

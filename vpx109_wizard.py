@@ -423,7 +423,7 @@ def table_rows(state: Any, data: dict[str, Any]) -> list[dict[str, Any]]:
                 "problems": list(saved.get("problems", [])),
                 "note": saved.get("note", ""),
                 "differs": differs_from_old(d, src),
-                "audit": saved.get("audit"),
+                "audit": _audit_record(saved.get("audit")),
             }
         )
     return rows
@@ -465,7 +465,7 @@ def export_csv(state: Any) -> bytes:
     w = csv.writer(out)
     w.writerow(
         ["Table", "Result", "Played in 10.9", "Last run", "Run count", "Problems", "Note",
-         "10.8 and 10.9 differ", "Audit errors", "Audit warnings", "Audit log"]
+         "10.8 and 10.9 differ", "Audit: to check", "Audit: may stutter", "Audit errors (VPX's count)", "Audit warnings (VPX's count)", "Audit log"]
     )
     for r in table_rows(state, data):
         a = r.get("audit") or {}
@@ -479,6 +479,8 @@ def export_csv(state: Any) -> bytes:
                 "; ".join(labels.get(p, p) for p in r["problems"]),
                 r["note"],
                 "; ".join(r["differs"]),
+                a.get("problem", ""),
+                a.get("stutter", ""),
                 a.get("errors", ""),
                 a.get("warnings", ""),
                 a.get("log", ""),
@@ -1531,6 +1533,13 @@ def audit_after_migration(state: Any, stems: list[str]) -> str:
         return f"Auditing {len(stems)} table(s) in the background (Migration guide, step 7)."
     except (ValueError, OSError) as exc:
         return f"Audit after migration skipped: {exc}"
+
+
+def _audit_record(rec: Any) -> Any:
+    """An audit record with its findings sorted by kind (older records are sorted again from their log)."""
+
+    mod = _audit_module()
+    return mod.reclassify(rec) if mod is not None and isinstance(rec, dict) else rec
 
 
 def _audit_module() -> Any:

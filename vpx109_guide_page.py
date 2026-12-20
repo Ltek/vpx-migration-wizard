@@ -907,7 +907,7 @@ BODY.test = async (s, el, x) => {
   el.innerHTML = `<label class="small"><input type="checkbox" id="aud-after" ${(S.settings || {}).audit_after ? 'checked' : ''}> Audit new tables automatically after a migration</label>`;
   x.below.innerHTML = '<div id="post-chk"></div><div id="tbl-ctl"></div><div id="tbl"></div>';
   drawPostChecklist(x.below.querySelector('#post-chk'), await api('/api/guide/post-checklist', {}));
-  x.adv.innerHTML = `<p><strong>Audit</strong> runs VPX 10.9's own check (<code>-Audit</code>) on a table without playing it: script, sound and settings problems show up early. ROM, backglass, PuP, DOF and display problems still need a real play. Close VPX and Popper first, and try one table before <em>Audit all tables</em>. An audit that runs longer than two minutes is stopped and shown as Timed out.</p>`;
+  x.adv.innerHTML = `<p><strong>Audit</strong> runs VPX 10.9's own check (<code>-Audit</code>) on a table without playing it: script, sound and settings problems show up early. ROM, backglass, PuP, DOF and display problems still need a real play. Close VPX and Popper first, and try one table before <em>Audit all tables</em>. An audit that runs longer than two minutes is stopped and shown as Timed out.</p><p>The wizard sorts what VPX reports: <strong>to check</strong> (may break or misbehave: script errors, sounds that can't be played, a table that loaded empty), <strong>may stutter</strong> (very fast timers, <code>Execute</code> in the script, 4 GiB or more of GPU memory) and <strong>notes</strong> that are safe to ignore on a cabinet (stereo table sounds, storage formats, desktop and VR only). VPX's own error and warning counts include those notes.</p>`;
   el.querySelector('#aud-after').addEventListener('change', e => guard(async () => { await api('/api/guide/setting', {key:'audit_after', value:e.target.checked}); }));
   drawChecklist(x.below);
 };
@@ -924,10 +924,20 @@ function auditText(a) {
   if (!a) return 'Not audited';
   if (a.status === 'timeout') return 'Timed out';
   if (a.status === 'failed') return 'Failed';
-  if (!a.errors && !a.warnings) return 'Clean';
-  return `${a.errors} error${a.errors === 1 ? '' : 's'} \u00b7 ${a.warnings} warning${a.warnings === 1 ? '' : 's'}`;
+  if (a.problem === undefined) return !a.errors && !a.warnings ? 'Clean' : `${a.errors} error(s) \u00b7 ${a.warnings} warning(s)`;
+  const parts = [];
+  if (a.problem) parts.push(`${a.problem} to check`);
+  if (a.stutter) parts.push(`${a.stutter} may stutter`);
+  if (!parts.length) return a.info ? `Clean (${a.info} note${a.info === 1 ? '' : 's'})` : 'Clean';
+  return parts.join(' \u00b7 ');
 }
-function auditKey(a) { return !a ? 'notaudited' : a.status === 'timeout' ? 'timeout' : a.status === 'failed' ? 'failed' : (a.errors ? 'auderr' : (a.warnings ? 'audwarn' : 'clean')); }
+function auditKey(a) {
+  if (!a) return 'notaudited';
+  if (a.status === 'timeout') return 'timeout';
+  if (a.status === 'failed') return 'failed';
+  const bad = a.problem === undefined ? a.errors : a.problem, slow = a.problem === undefined ? a.warnings : a.stutter;
+  return bad ? 'auderr' : (slow ? 'audwarn' : 'clean');
+}
 function matches(r) {
   if (filter.result !== 'all') {
     const f = filter.result;
@@ -947,7 +957,7 @@ function drawChecklist(root) {
   const count = fn => TABLES.filter(fn).length;
   const F = [['all','All',TABLES.length], ['untested','Not tested',count(r => !r.result)], ['playednm','Played, not marked',count(r => r.played && !r.result)],
     ['pass','Pass',count(r => r.result === 'pass')], ['fail','Fail',count(r => r.result === 'fail')], ['notes','Has notes',count(r => r.note)], ['differs','Differs from 10.8',count(r => r.differs.length)],
-    ['auderr','Audit errors',count(r => auditKey(r.audit) === 'auderr')], ['audwarn','Audit warnings',count(r => auditKey(r.audit) === 'audwarn')],
+    ['auderr','Audit: to check',count(r => auditKey(r.audit) === 'auderr')], ['audwarn','Audit: may stutter',count(r => auditKey(r.audit) === 'audwarn')],
     ['clean','Clean',count(r => auditKey(r.audit) === 'clean')], ['notaudited','Not audited',count(r => auditKey(r.audit) === 'notaudited')], ['timeout','Timed out',count(r => auditKey(r.audit) === 'timeout')]];
   const probCounts = PROBLEMS.map(p => [p, TABLES.filter(r => r.problems.includes(p.id)).length]).filter(x => x[1] > 0);
   const failSummary = probCounts.length ? `Fail: ${count(r => r.result === 'fail')} \u00b7 ` + probCounts.map(([p, n]) => `<a href="#" class="pf" data-p="${p.id}">${esc(p.label)} ${n}</a>`).join(' \u00b7 ') : '';
