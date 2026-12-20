@@ -234,6 +234,10 @@ PUP_PLACEHOLDERS = {"pup-pack_name", "yourgame", "puppackname", "puppack_name"}
 NIX_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 NIX_VIDEO_EXT = {".mp4", ".mkv", ".avi", ".mov", ".webm"}
 MUTABLE_KINDS = {"nvram", "cfg", "vpreg", "ini", "info", "alias", "user", "nix", "nix_bg"}
+# Never moved out of 10.8 by --move (copied instead): Popper still reads its media from
+# PinUPSystem\POPMedia and its PuP packs from PinUPSystem\PUPVideos, so moving them would break
+# Popper (Ltek wizard; upstream only kept VPReg)
+KEEP_IN_10_8_KINDS = {"vpreg", "media", "pup"}
 
 SCRIPT_START = re.compile(
     r"(?i)(?:option\s+explicit|executeglobal\s+gettextfile|(?<![\w])cgamename\s*=|sub\s+table\d*_init)"
@@ -7007,7 +7011,7 @@ def apply_share_policy(
             transfer.shared = shared
             if hardlink and transfer.kind not in MUTABLE_KINDS:
                 transfer.action = "LINK"
-            elif effective_move and not shared and transfer.kind != "vpreg":
+            elif effective_move and not shared and transfer.kind not in KEEP_IN_10_8_KINDS:
                 transfer.action = "MOVE"
             else:
                 transfer.action = "COPY"
@@ -9900,6 +9904,18 @@ def run_self_test() -> int:
         apply_share_policy([only], move=True)
         kept = {item.kind: item.action for item in only.transfers}
         assert kept["vpx"] == "MOVE" and kept["vpreg"] == "COPY", kept
+        # Popper media and PuP packs are never moved (Popper still reads them): copied, or linked with --hardlink
+        pm = root / "pm.png"
+        pm.write_bytes(b"p")
+        pupd = root / "pupdir"
+        pupd.mkdir()
+        mplan = TablePlan(stem="M", vpx=root / "M.vpx", dest_dir=root / "out" / "M")
+        _add(mplan, "COPY", pm, mplan.dest_dir / "medias" / "(Wheel) M.png", "media")
+        _add(mplan, "COPY", pupd, mplan.dest_dir / "pupvideos" / "pupdir", "pup")
+        apply_share_policy([mplan], move=True)
+        assert {t.kind: t.action for t in mplan.transfers} == {"media": "COPY", "pup": "COPY"}
+        apply_share_policy([mplan], move=False, hardlink=True)
+        assert {t.kind: t.action for t in mplan.transfers} == {"media": "LINK", "pup": "LINK"}
 
         # Hardlink mode links immutable assets and copies mutable state; scan error downgrades --move.
         apply_share_policy([only], move=False, hardlink=True)

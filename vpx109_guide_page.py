@@ -869,7 +869,7 @@ EMBED_SECTIONS = {
 OPTION_GROUPS = {
     "exceptions": [
         ("opt-copy_media", True, "Skip Popper media",
-         "Normally each table's Popper pictures and videos are also put in the table's own medias folder, for VPX 10.9's built-in frontend (Popper itself keeps using PinUPSystem\\POPMedia). With Hardlink this takes no space; with Copy it is a second copy. Tick to leave them out."),
+         "Each table's Popper pictures and videos are also put in the table's own medias folder, so both Popper and VPX 10.9's own frontend have them. Popper's files in PinUPSystem\\POPMedia always stay where they are (also with Move). With Hardlink this takes no space; with Copy it is a second copy. Tick to leave them out."),
         ("opt-skip_menu_media", False, "Skip Popper Menu media",
          "Leaves out the pictures for Popper's own menu screen (only Popper's menu uses them)."),
         ("opt-include_tests", True, "Skip tables Popper hides",

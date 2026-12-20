@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.20.22
+
+- Move never takes Popper's files away: Popper media (PinUPSystem\POPMedia) and PuP packs (PinUPSystem\PUPVideos) are copied, not moved, so Popper keeps working and VPX 10.9's own frontend also has the media. With Hardlink they are linked as before (no extra space). The Move card and the "Skip Popper media" text say so.
+
 ## v2026.12.20.21
 
 - Headings follow the Ltek design guide: step titles larger and bold with the step number in the accent colour; the step summary on its own line under the title; section headings (To do, Where is the wizard running?, Cabinet folders, Migration options, Advanced details ...) in the accent colour, UPPERCASE and letter-spaced; group subtitles (Migration Option Exceptions, Extras) in the accent colour, mixed case, with a thin divider; each section box has an accent bar on the left.
