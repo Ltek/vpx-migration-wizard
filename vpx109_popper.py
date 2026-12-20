@@ -143,32 +143,133 @@ def _copy_over(backup: Path, db: Path) -> None:
 # --------------------------------------------------------------------------- script rewriting
 
 
+# Options VPX 10.8 took that VPX 10.9 refuses ("Invalid Parameter", then it exits): fullscreen and the
+# screen now come from VPinballX.ini (FullScreen, Display).
+REMOVED_OPTIONS = ("EnableTrueFullScreen", "DisableTrueFullScreen", "Primary")
+_REMOVED_RE = re.compile(r"[ \t]+[-/](?:" + "|".join(REMOVED_OPTIONS) + r")\b", re.IGNORECASE)
+_SET_EXE_RE = re.compile(r'\bSET[ \t]+("?)(\w+)=("?)([^"\r\n()]*?VPinballX\w*\.exe)"?\1?', re.IGNORECASE)
+_BROKEN_SET_RE = re.compile(r'^([ \t]*@?[ \t]*)SET[ \t]+"[^"=\r\n]*VPinballX\w*\.exe"[^=\r\n]*$', re.IGNORECASE)
+_FS_SET_RE = re.compile(r"\bSET[ \t]+\"?(\w+)=[ \t]*(?:Enable|Disable)TrueFullScreen\b", re.IGNORECASE)
+_PREF_RE = re.compile(r'[ \t]+[-/]PrefPath[ \t]+(?:"[^"]*"|\S+)', re.IGNORECASE)
+_INI_RE = re.compile(r'[ \t]+[-/]Ini[ \t]+(?:"[^"]*"|\S+)', re.IGNORECASE)
+_PROG_VAR_RE = re.compile(r'(^[ \t]*@?[ \t]*|\bSTART\b(?:[ \t]+/\w+)*[ \t]+(?:"[^"]*"[ \t]+)?)"?(?:\[DIREMU\]\\)?%(\w+)%"?', re.IGNORECASE)
+
+
+def _script_parts(text: str) -> dict[str, Any]:
+    """What a launch/close script does with VPX: the variables holding the program, the run lines."""
+
+    lines = text.splitlines(keepends=True)
+    exe_vars = {m.group(2).casefold() for ln in lines for m in _SET_EXE_RE.finditer(ln)}
+    fs_vars = {m.group(1).casefold() for ln in lines for m in _FS_SET_RE.finditer(ln)}
+    broken = [i for i, ln in enumerate(lines) if _BROKEN_SET_RE.match(ln.rstrip("\r\n"))]
+    prog_vars: list[str] = []
+    for ln in lines:
+        if "-play" in ln.casefold() and (m := _PROG_VAR_RE.search(ln)):
+            prog_vars.append(m.group(2))
+    if broken and prog_vars:
+        exe_vars.add(prog_vars[0].casefold())
+    run = []
+    for i, ln in enumerate(lines):
+        low = ln.casefold()
+        if i in broken or _SET_EXE_RE.search(ln) or "taskkill" in low or low.lstrip().startswith("rem"):
+            continue
+        m = _PROG_VAR_RE.search(ln)
+        if EXE_RE.search(ln) or (m and m.group(2).casefold() in exe_vars):
+            run.append(i)
+    return {"lines": lines, "exe_vars": exe_vars, "fs_vars": fs_vars, "broken": broken, "prog_vars": prog_vars, "run": run}
+
+
 def rewrite_script(text: str, layout: lay.Vpx109Layout, popper_ini: bool = False) -> tuple[str, bool]:
     """Point a launch/close script at the 10.9 exe. ``(new text, recognised)``.
 
-    Recognised means the script contains a ``VPinballX*.exe`` call.  The exe path becomes
-    ``<root>\\VPinballX_BGFX64.exe``, ``-PrefPath`` (and ``-Ini``) are added right after it unless
-    present, and the table argument becomes ``[GAMEFULLNAME]``.
+    Recognised means the script runs a ``VPinballX*.exe``, directly or through a variable
+    (Popper's usual ``SET VPXEXE=VPinballX64.exe`` then ``START "" %VPXEXE% ... -play``).  Then:
+    the program becomes ``<root>\\VPinballX_BGFX64.exe`` (in the ``SET`` line when it is a variable,
+    which also repairs the ``SET "<exe>" -PrefPath ...`` line builds before 2026.12.20.41 wrote);
+    each line that runs VPX gets this layout's ``-PrefPath`` (and ``-Ini``), replacing any other one;
+    the options VPX 10.9 refuses are removed (``-EnableTrueFullScreen``, ``-DisableTrueFullScreen``,
+    ``-primary``, or ``-%FSMODE%`` when that variable holds one of them); ``[GAMENAME]`` after
+    ``-play`` becomes ``[GAMEFULLNAME]``; ``taskkill`` lines get the 10.9 program name.
     """
 
-    if not EXE_RE.search(text):
+    parts = _script_parts(text)
+    lines = list(parts["lines"])
+    if not parts["exe_vars"] and not parts["run"] and not any(EXE_RE.search(ln) for ln in lines):
         return text, False
+    exe_q = f'"{layout.exe}"'
 
-    def fix_line(line: str) -> str:
-        if not EXE_RE.search(line):
-            return line
+    def eol(ln: str) -> tuple[str, str]:
+        body = ln.rstrip("\r\n")
+        return body, ln[len(body):]
+
+    var_name = parts["prog_vars"][0] if parts["prog_vars"] else "VPXEXE"
+    for i, ln in enumerate(lines):
+        body, end = eol(ln)
+        if i in parts["broken"]:
+            lead = _BROKEN_SET_RE.match(body).group(1)
+            lines[i] = f"{lead}SET {var_name}={exe_q}{end}"
+        elif _SET_EXE_RE.search(body):
+            lines[i] = _SET_EXE_RE.sub(lambda m: f"SET {m.group(2)}={exe_q}", body) + end
+        elif "taskkill" in body.casefold():
+            lines[i] = re.sub(r"VPinballX\w*\.exe", lay.EXE_NAME, body, flags=re.IGNORECASE) + end
+
+    fs_opt = re.compile(r"[ \t]+-%(?:" + "|".join(re.escape(v) for v in parts["fs_vars"]) + r")%", re.IGNORECASE) if parts["fs_vars"] else None
+    for i in parts["run"]:
+        body, end = eol(lines[i])
+        body = _REMOVED_RE.sub("", body)
+        if fs_opt is not None:
+            body = fs_opt.sub("", body)
+        body = _PREF_RE.sub("", body)
+        if popper_ini:
+            body = _INI_RE.sub("", body)
         extra = ""
-        low = line.casefold()
-        if layout.pref_path and "-prefpath" not in low:
+        if layout.pref_path:
             extra += f' -PrefPath "{layout.pref_path}"'
-        if popper_ini and "-ini" not in low:
+        if popper_ini:
             extra += f' -Ini "{layout.popper_ini}"'
-        out = EXE_RE.sub(lambda m: f'"{layout.exe}"{extra}', line, count=1)
-        out = re.sub(r'(-play\s+"?)\[GAMENAME\](")?', lambda m: f'{m.group(1)}[GAMEFULLNAME]{m.group(2) or ""}', out, flags=re.IGNORECASE)
-        return out
+        if EXE_RE.search(body):
+            body = EXE_RE.sub(lambda m: exe_q + extra, body, count=1)
+        else:  # the program is a variable: plain %VAR%, the SET line holds the quoted path
+            body = _PROG_VAR_RE.sub(lambda m: f"{m.group(1)}%{m.group(2)}%{extra}", body, count=1)
+        body = re.sub(r'(-play\s+"?)\[GAMENAME\](")?', lambda m: f'{m.group(1)}[GAMEFULLNAME]{m.group(2) or ""}', body, flags=re.IGNORECASE)
+        lines[i] = body + end
+    return "".join(lines), True
 
-    lines = text.splitlines(keepends=True)
-    return "".join(fix_line(ln) for ln in lines), True
+
+def script_issues(text: str, layout: lay.Vpx109Layout, exists: Callable[[str], bool] | None = None) -> list[str]:
+    """What is wrong in a launch script for VPX 10.9 (empty when ``rewrite_script`` would change nothing)."""
+
+    parts = _script_parts(text)
+    out: list[str] = []
+    if parts["broken"]:
+        out.append('has a SET line that sets no variable (SET "...VPinballX...exe" -PrefPath ..., written by wizard builds '
+                   "before 2026.12.20.41), so VPX does not start")
+    for ln in parts["lines"]:
+        for m in _SET_EXE_RE.finditer(ln):
+            exe = m.group(4).strip().strip('"')
+            if layout.exe and not lay.same_path(exe, layout.exe):
+                out.append(f"sets {m.group(2)} to {exe}, not the 10.9 program {layout.exe}")
+    for i in parts["run"]:
+        ln = parts["lines"][i]
+        m = EXE_RE.search(ln)
+        if m:
+            exe = m.group(0).strip().strip('"')
+            if layout.exe and not lay.same_path(exe, layout.exe):
+                out.append(f"starts {exe}, not the 10.9 program {layout.exe}")
+            elif exists is not None and _DRIVE_RE.match(exe) and not exists(exe):
+                out.append(f"starts {exe}, which is not on this PC")
+        bad = sorted({x.strip().lstrip("-/") for x in _REMOVED_RE.findall(ln)})
+        bad += [f"%{m.group(1)}%" for m in re.finditer(r"-%(\w+)%", ln) if m.group(1).casefold() in parts["fs_vars"]]
+        if bad:
+            out.append("passes " + ", ".join("-" + b for b in bad) + ", which VPX 10.9 refuses (Invalid Parameter): it does not start. "
+                       "Fullscreen and the screen now come from VPinballX.ini")
+        if layout.pref_path:
+            pm = re.search(r'[-/]PrefPath[ \t]+("[^"]*"|\S+)', ln, re.IGNORECASE)
+            if not pm:
+                out.append(f'has no -PrefPath "{layout.pref_path}": VPX 10.9 would not find its settings')
+            elif not lay.same_path(pm.group(1).strip('"'), layout.pref_path):
+                out.append(f'has -PrefPath {pm.group(1)}, not "{layout.pref_path}": VPX 10.9 would use another settings file')
+    return list(dict.fromkeys(out))
 
 
 # --------------------------------------------------------------------------- network shares
@@ -403,11 +504,11 @@ def field_label(col: str, value: str = "") -> str:
     low = col.casefold()
     if low in FIELD_LABELS:
         return FIELD_LABELS[low]
+    if "script" in low:
+        return f"{col} (Launch Setup tab)"
     if "share" in low or "unc" in low or re.match(r"^(\\\\|//)[^\\/]", str(value).strip()):
         partner = _share_partner(col)
         return f"{FIELD_LABELS[partner]} UNC (Network tab)" if partner else f"{col} (Network tab)"
-    if "script" in low:
-        return f"{col} (Launch Setup tab)"
     return col
 
 
@@ -639,17 +740,8 @@ def lint_row(
         if not v.strip() or col.casefold() in {"emuname", "emudisplay", "description"}:
             continue
         if "script" in col.casefold():
-            for line in v.splitlines():
-                m = EXE_RE.search(line)
-                if not m:
-                    continue
-                exe = m.group(0).strip().strip('"')
-                if layout.exe and not lay.same_path(exe, layout.exe):
-                    add(col, f"starts {exe}, not the 10.9 program {layout.exe}")
-                elif exists is not None and _DRIVE_RE.match(exe) and not exists(exe):
-                    add(col, f"starts {exe}, which is not on this PC")
-                if layout.pref_path and "-prefpath" not in line.casefold():
-                    add(col, f"has no -PrefPath \"{layout.pref_path}\": VPX 10.9 would not find its settings")
+            for why in script_issues(v, layout, exists):
+                add(col, why)
             continue
         if not _is_path_col(col, v):
             continue
@@ -1006,6 +1098,40 @@ def self_test() -> None:
     again, _ = rewrite_script(new, layout)
     assert again.count("-PrefPath") == 1  # not added twice
     assert "-Ini" in rewrite_script('"x\\VPinballX.exe" -play "[GAMEFULLNAME]"', layout, popper_ini=True)[0]
+    # the user's cabinet script, as builds before 2026.12.20.41 wrote it: broken SET, wrong -PrefPath, options 10.9 refuses
+    cabl = lay.layout_from_values("C:\\vPinball\\VPinballX", "")
+    broke = ('@echo off\r\nSTART "" "[STARTDIR]Launch\\VPXSTARTER.exe" 30 10 60 "Visual Pinball Player" 2\r\ncd /d "[DIREMU]"\r\n'
+             'SET FSMODE=EnableTrueFullScreen\r\n'
+             'SET "C:\\vPinball\\VPinballX\\VPinballX_BGFX64.exe" -PrefPath "C:\\vPinball\\Settings\\10.9"\r\n'
+             'if "[RECMODE]"=="1" (SET FSMODE=DisableTrueFullScreen )\r\n'
+             'if NOT "[ALTEXE]"=="" (SET VPXEXE=[ALTEXE] )\r\n'
+             'START /min "" %VPXEXE% "[DIREMU]" -%FSMODE% -LessCPUThreads -primary -minimized -play "[GAMEFULLNAME]"\r\n'
+             'if %FSMODE%==DisableTrueFullScreen (START "" "[STARTDIR]Launch\\PopperKeepFocus.exe" "Visual Pinball Player" 10)\r\n')
+    iss = script_issues(broke, cabl)
+    assert any("sets no variable" in x for x in iss) and any("-EnableTrueFullScreen" not in x and "-primary" in x.casefold() for x in iss), iss
+    assert any("-%FSMODE%".casefold() in x.casefold() or "fsmode" in x.casefold() for x in iss), iss
+    fixed, ok = rewrite_script(broke, cabl)
+    assert ok and 'SET VPXEXE="C:\\vPinball\\VPinballX\\VPinballX_BGFX64.exe"\r\n' in fixed, fixed
+    assert 'START /min "" %VPXEXE% -PrefPath "C:\\vPinball\\VPinballX\\Settings\\10.9" "[DIREMU]" -LessCPUThreads -minimized -play "[GAMEFULLNAME]"\r\n' in fixed, fixed
+    assert "-primary" not in fixed and "-%FSMODE%" not in fixed and "C:\\vPinball\\Settings" not in fixed
+    assert any("-%FSMODE%" in x for x in iss) and field_label("LaunchScript") == "LaunchScript (Launch Setup tab)"
+    assert field_label("DirGamesShare") == "Games Folder UNC (Network tab)"
+    assert "SET FSMODE=EnableTrueFullScreen" in fixed and "PopperKeepFocus" in fixed and "VPXSTARTER" in fixed  # the rest stays
+    assert "(SET VPXEXE=[ALTEXE] )" in fixed, "the ALTEXE override stays"
+    assert rewrite_script(fixed, cabl)[0] == fixed and script_issues(fixed, cabl) == [], script_issues(fixed, cabl)
+    # Popper's usual 10.8 script: the program in a variable, "[DIREMU]\%VPXEXE%"
+    pop108 = ('if "[ALTEXE]"=="" (SET VPXEXE=VPinballX64.exe) else (SET VPXEXE=[ALTEXE])\r\ncd /d "[DIREMU]"\r\n'
+              'START "" "[DIREMU]\\%VPXEXE%" -DisableTrueFullScreen -minimized -play "[GAMENAME]"\r\n')
+    f2, ok2 = rewrite_script(pop108, cabl)
+    assert ok2 and '(SET VPXEXE="C:\\vPinball\\VPinballX\\VPinballX_BGFX64.exe") else (SET VPXEXE=[ALTEXE])' in f2, f2
+    assert 'START "" %VPXEXE% -PrefPath "C:\\vPinball\\VPinballX\\Settings\\10.9" -minimized -play "[GAMEFULLNAME]"' in f2, f2
+    assert rewrite_script(f2, cabl)[0] == f2 and script_issues(f2, cabl) == []
+    # a direct exe with a -PrefPath to another folder: replaced, not added twice
+    f3, _ = rewrite_script('"C:\\vPinball\\VPinballX\\VPinballX_BGFX64.exe" -PrefPath "C:\\old" -play "[GAMEFULLNAME]"', cabl)
+    assert f3.count("-PrefPath") == 1 and 'Settings\\10.9"' in f3, f3
+    # a close script: only the program name changes
+    assert rewrite_script("taskkill /im VPinballX64.exe /f", cabl)[0] == "taskkill /im VPinballX_BGFX64.exe /f"
+    assert script_issues("taskkill /im VPinballX64.exe /f", cabl) == []
 
     never_running: Callable[[], set[str]] = lambda: set()  # noqa: E731
     media = "C:\\PinUPSystem\\POPMedia\\Visual Pinball X"

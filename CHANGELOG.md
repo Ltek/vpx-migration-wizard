@@ -1,5 +1,13 @@
 # Changelog
 
+## v2026.12.20.41
+
+- Popper emulator: the 10.9 launch script now works when the program is in a variable, as in Popper's usual script (`SET VPXEXE=VPinballX64.exe`, then `START "" %VPXEXE% ... -play "[GAMEFULLNAME]"`). Earlier builds turned the `SET` line into `SET "<exe>" -PrefPath "..."`, which sets nothing, so VPX did not start from Popper. Now the `SET` line gets the 10.9 program and the line that runs VPX gets `-PrefPath`.
+- Popper emulator: a `-PrefPath` that points at another folder is replaced with your layout's settings folder (it was left alone before).
+- Popper emulator: the options VPX 10.9 refuses are removed from the launch line: `-EnableTrueFullScreen`, `-DisableTrueFullScreen`, `-primary`, and `-%FSMODE%` when that variable holds one of them. VPX 10.9 stops with "Invalid Parameter" on them; fullscreen and the screen come from `VPinballX.ini`. The rest of your script (VPXSTARTER, the `[ALTEXE]` override, PopperKeepFocus, other commands) stays as it is.
+- Popper emulator: a close script's `taskkill /im VPinballX64.exe` gets the 10.9 program name and nothing else.
+- VPX Health Check: lists each of these in the 10.9 emulator's launch script, and **Fix the 10.9 emulator** writes the corrected script (shown in full). Launch scripts are named "Launch Setup tab" (one was wrongly called "Network tab").
+
 ## v2026.12.20.40
 
 - Every step: the **Advanced details** section is now called **Details** and sits right under the step's header, in the same style.

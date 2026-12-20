@@ -820,7 +820,7 @@ function drawPopperCheck(el, r) {
   if (!r || !r.found) { el.innerHTML = ''; return; }
   const P = r.problems || [], shares = r.shares;
   const opens = v => v === true ? '<span class="ok">\u2713 opens</span>' : v === false ? '<span class="warn">does not open from this PC</span>' : '<span class="muted">not checked</span>';
-  const cell = v => v ? `<div class="kv">${esc(v)}</div>` : '<span class="muted">(empty)</span>';
+  const cell = v => !v ? '<span class="muted">(empty)</span>' : /[\r\n]/.test(v) ? `<pre class="small" style="white-space:pre-wrap;margin:0">${esc(v)}</pre>` : `<div class="kv">${esc(v)}</div>`;
   const fixable = P.some(p => p.fixable), emus = [...new Set(P.map(p => p.emulator || 'Visual Pinball X 10.9'))];
   const why = p => p.why ? `<div class="small warn">${esc(p.why)}</div>` : '';
   el.innerHTML = `<div class="decision"${P.length ? ' style="border-color:var(--warn)"' : ''}><h3>10.9 emulator in Popper</h3>
