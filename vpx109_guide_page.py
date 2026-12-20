@@ -152,7 +152,6 @@ PAGE = r"""<!doctype html>
   .lrow { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin:8px 0; }
   .lrow > span.lab { min-width:150px; }
   .chip { font-size:13px; padding:2px 9px; border-radius:20px; background:var(--btn); border:1px solid var(--border); cursor:pointer; color:var(--text); }
-  iframe.legacy { width:100%; min-height:200px; border:0; display:block; background:var(--bg); }
   .num { color:var(--muted); min-width:18px; }
   .badge { font-size:12px; padding:2px 9px; border-radius:20px; border:1px solid var(--border); white-space:nowrap; }
   .b-done { color:var(--ok); border-color:var(--ok); }
@@ -211,7 +210,6 @@ let TABLES = [];         // checklist rows
 let PROBLEMS = [];
 let filter = {result:'all', problem:'', text:'', sort:'name'};
 let jobTimer = null;
-let frameTimer = null;
 let removalResult = null;
 let installPlan = null;
 let popperPlan = null;
@@ -294,7 +292,6 @@ function drawHead() {
 }
 async function drawPanel() {
   const s = curStep(), panel = document.getElementById('panel');
-  clearInterval(frameTimer);
   const idx = S.steps.indexOf(s), last = idx === S.steps.length - 1;
   const advOpen = !!(S.ui || {})['adv:' + s.id];
   panel.innerHTML = `<div class="phead"><div class="ptitle" id="ptitle"></div>
@@ -343,18 +340,6 @@ async function render() {
   }
   drawBar(); drawSummary(); await drawPanel();
 }
-/* refresh the bar, summary and the To do list without redrawing the controls (used while a step shows a frame) */
-async function refreshQuietly() {
-  try { S = await api('/api/guide/state'); } catch (e) { return; }
-  drawBar(); drawSummary(); drawHead();
-}
-function fitFrame(f) {
-  const fit = () => { try { const d = f.contentDocument; const h = Math.max(d.body.scrollHeight, d.body.offsetHeight); if (h) f.style.height = Math.max(200, h + 4) + 'px'; } catch (e) {} };
-  f.addEventListener('load', () => { fit(); try { new ResizeObserver(fit).observe(f.contentDocument.body); } catch (e) {} });
-  clearInterval(frameTimer);
-  frameTimer = setInterval(() => { fit(); refreshQuietly(); }, 3000);
-}
-
 /* ---------- native scan & migrate (steps 1 and 7): the migrator's own API ---------- */
 const OPT_GROUPS = __OPTGROUPS__;
 let MIG = {state:null, filter:'all', q:'', sel:new Set(), loaded:false, sort:'name'};
@@ -1095,56 +1080,6 @@ guard(render);
 """
 
 
-EMBED_CSS = r"""<style id="wizard-embed">
-  :root { --bg:#0f131a; --card:#171d27; --card2:#121720; --border:#3d4b66; --text:#f4f7fb; --muted:#bdc9da;
-          --accent:#79b8ff; --warn:#f0c14b; --err:#ff7b72; --ok:#56d364; }
-  html { font-size:16px; }
-  body { font-size:16px !important; line-height:1.5; padding:2px 2px 30px !important; color:var(--text) !important; background:var(--bg) !important; }
-  .topbar, .subtitle { display:none !important; }
-  button, input, select, textarea { font-size:15px !important; min-height:34px; }
-  label, td, th, li, p, summary { font-size:15px; }
-  .badge, .tag, .small, .hint, .help, small { font-size:13.5px !important; }
-  .muted, .subtitle, .hint, .help, small { color:var(--muted) !important; }
-  th { color:var(--text) !important; }
-  a { color:var(--accent); }
-  :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-  /* one box per section, no box inside a box */
-  .panel { border:1px solid var(--border) !important; background:var(--card) !important; border-radius:10px !important; padding:12px 14px !important; margin-bottom:14px !important; }
-  .panel-header h2 { font-size:15px !important; font-weight:700 !important; letter-spacing:.06em; text-transform:uppercase; color:var(--accent) !important; }
-  .panel { border-left:3px solid var(--accent) !important; }
-  /* folders: one bordered card per folder, two columns */
-  #primary-paths, #advanced-paths { display:grid !important; grid-template-columns:repeat(auto-fit,minmax(420px,1fr)) !important; gap:10px !important; }
-  #primary-paths .field, #advanced-paths .field { background:var(--card2); border:1px solid var(--border); border-radius:8px; padding:10px 12px; gap:6px !important; }
-  #primary-paths .field label, #advanced-paths .field label { font-size:14px !important; color:var(--text) !important; font-weight:600; }
-  .field .status-dot { font-size:12.5px !important; font-weight:400; color:var(--muted); }
-  .field .input-row input { flex:1; min-width:0; }
-  details.adv > summary { margin:12px 0 4px; }
-  .wiz-label { font-size:13.5px; color:var(--muted); margin-right:4px; }
-  /* scan options: one row per option with what it does */
-  .toggle-grid { display:flex !important; flex-direction:column !important; gap:6px !important; }
-  .toggle { align-items:flex-start !important; padding:8px 12px !important; border:1px solid var(--border) !important; border-radius:8px !important; font-size:15px !important; }
-  .toggle input { margin-top:4px; }
-  .toggle > span { font-weight:600; }
-  .toggle .wiz-desc { display:block; font-weight:400; font-size:13.5px; color:var(--muted); margin-top:2px; }
-  .wiz-group { margin:0 0 12px; display:flex; flex-direction:column; gap:6px; }
-  .wiz-gtitle { font-size:15px; font-weight:600; color:var(--accent); padding-top:8px; border-top:1px solid var(--border); }
-  .wiz-group:first-child .wiz-gtitle { padding-top:0; border-top:0; }
-  .wiz-gsub { font-size:13.5px; color:var(--muted); margin-bottom:2px; }
-  .wiz-opt.disabled { opacity:.55; }
-  .wiz-hidden { display:none !important; }
-  details.wiz-adv { border:1px solid var(--border); border-radius:8px; padding:6px 12px; margin:0 0 12px; }
-  details.wiz-adv > summary { cursor:pointer; font-size:15px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--accent); padding:4px 0; }
-  .wiz-cols { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:8px; }
-  @media (max-width:900px) { .wiz-cols { grid-template-columns:1fr; } }
-  .wiz-cols .wiz-gtitle { padding-top:0 !important; border-top:0 !important; }
-</style>"""
-EMBED_SECTIONS = {
-    # the install, settings and Tables folders are chosen in the wizard's layout step, so they are hidden here
-    "paths": "#scan-panel, #results-section, #migration-opts-panel, #summary-cards { display:none !important; }"
-             " #paths-panel > .muted, #paths-panel .lockable > .grid-2:nth-of-type(1), #paths-panel .lockable > .grid-2:nth-of-type(2) { display:none !important; }",
-    "migrate": "#paths-panel, #checklist-box { display:none !important; }",  # the checklist is in step 8
-}
-# What each scan option does, shown under its name (the original page only has the short names)
 # The scan options as the wizard shows them: exceptions (unticked = migrate everything the 10.9 way) and
 # extras (off unless wanted).  (original checkbox id, inverted?, label, what it does)
 OPTION_GROUPS = {
@@ -1173,95 +1108,6 @@ OPTION_GROUPS = {
          "When you migrate again: also adds the DMD settings to .ini and .nix files that already exist in 10.9, without touching their other settings."),
     ],
 }
-EMBED_JS = r"""<script id="wizard-embed-js">
-(function () {
-  const HELP = __HELP__;
-  function tidy() {
-    const strip = t => t.replace(/^\s*\d+\.\s*/, '');
-    const h = (id, text) => { const el = document.querySelector(id + ' .panel-header h2'); if (el) el.textContent = text; };
-    h('#paths-panel', 'Cabinet folders');
-    h('#scan-panel', 'Scan the tables');
-    h('#migration-opts-panel', 'Migration type');
-    document.querySelectorAll('h2').forEach(el => { el.textContent = strip(el.textContent); });
-    const root = document.getElementById('scan-root');
-    if (root && !document.getElementById('wiz-root-label')) {
-      const lab = document.createElement('label');
-      lab.id = 'wiz-root-label'; lab.className = 'wiz-label'; lab.htmlFor = 'scan-root';
-      lab.textContent = 'Backup drive or folder (optional)';
-      root.parentNode.insertBefore(lab, root);
-      root.placeholder = 'Leave empty on the cabinet';
-    }
-    const grid = document.querySelector('#scan-panel .toggle-grid');
-    if (grid && !document.getElementById('wiz-opts')) {
-      const box = document.createElement('div'); box.id = 'wiz-opts';
-      const pairs = [];
-      for (const [group, title, sub] of [['exceptions', 'Exceptions', 'Leave these unticked to migrate everything the VPX 10.9 way. Tick one only to keep something out.'],
-                                         ['extras', 'Extras', 'Off unless you want them.']]) {
-        const h = document.createElement('div'); h.className = 'wiz-group';
-        const t = document.createElement('div'); t.className = 'wiz-gtitle'; t.textContent = title; h.appendChild(t);
-        const st = document.createElement('div'); st.className = 'wiz-gsub'; st.textContent = sub; h.appendChild(st);
-        for (const [id, inverted, label, what] of HELP[group]) {
-          const orig = document.getElementById(id); if (!orig) continue;
-          const row = document.createElement('label'); row.className = 'toggle wiz-opt';
-          const cb = document.createElement('input'); cb.type = 'checkbox'; cb.dataset.for = id;
-          const sp = document.createElement('span'); sp.textContent = label;
-          const d = document.createElement('span'); d.className = 'wiz-desc'; d.textContent = what; sp.appendChild(d);
-          row.appendChild(cb); row.appendChild(sp); h.appendChild(row);
-          cb.addEventListener('change', () => {
-            orig.checked = inverted ? !cb.checked : cb.checked;
-            orig.dispatchEvent(new Event('change', {bubbles: true}));
-          });
-          pairs.push([cb, orig, inverted, row]);
-        }
-        box.appendChild(h);
-      }
-      const adv = document.createElement('details'); adv.className = 'wiz-adv';
-      const sm = document.createElement('summary'); sm.textContent = 'Advanced Options'; adv.appendChild(sm);
-      box.className = 'wiz-cols'; adv.appendChild(box);
-      grid.parentNode.insertBefore(adv, grid);
-      grid.classList.add('wiz-hidden');  // the page's own boxes stay, hidden, and do the work
-      const force = document.getElementById('opt-force_dmd_ini');
-      const forceRow = force && force.closest('label');
-      if (forceRow) forceRow.style.display = 'none';  // shown in Extras instead
-      const sync = () => {  // the page sets the real boxes itself (config, lock): mirror them
-        for (const [cb, orig, inverted, row] of pairs) {
-          if (document.activeElement !== cb) cb.checked = inverted ? !orig.checked : orig.checked;
-          cb.disabled = orig.disabled;
-          row.classList.toggle('disabled', orig.disabled);
-        }
-      };
-      sync(); setInterval(sync, 400);
-    }
-    const exp = document.getElementById('btn-export');
-    if (exp && !exp.dataset.wiz) {  // download the reports (same table as the wizard) instead of writing files somewhere
-      exp.dataset.wiz = '1';
-      exp.textContent = 'Download HTML and CSV reports';
-      exp.addEventListener('click', e => {
-        e.preventDefault(); e.stopImmediatePropagation();
-        for (const u of ['/api/guide/report.html', '/api/guide/report.csv']) {
-          const a = document.createElement('a'); a.href = u; a.download = ''; document.body.appendChild(a); a.click(); a.remove();
-        }
-      }, true);
-    }
-    document.querySelectorAll('#scan-panel .muted').forEach(el => {
-      if (/no files are modified until Step 3/.test(el.textContent)) el.textContent = 'Scanning only reads; nothing is copied until you migrate.';
-    });
-  }
-  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', tidy); else tidy();
-})();
-</script>"""
-
-
-def embed_page(page: str, section: str = "") -> str:
-    """The original page, restyled to sit inside a wizard step (bigger, higher contrast, one section)."""
-
-    import json as _json
-
-    extra = EMBED_SECTIONS.get(section, "")
-    css = EMBED_CSS + (f"<style id=\"wizard-embed-section\">{extra}</style>" if extra else "")
-    out = page.replace("</head>", css + "</head>", 1) if "</head>" in page else css + page
-    js = EMBED_JS.replace("__HELP__", _json.dumps(OPTION_GROUPS))
-    return out.replace("</body>", js + "</body>", 1) if "</body>" in out else out + js
 
 
 def render_guide_html(csrf_token: str) -> str:

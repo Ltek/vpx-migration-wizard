@@ -99,7 +99,7 @@ class AutoStop:
 
 
 def state_busy(state: Any) -> bool:
-    """A scan / migration (original page) or a wizard job (install, download, audit, check) is running."""
+    """A scan / migration or a wizard job (install, download, audit, check) is running."""
 
     try:
         if (getattr(state, "job", None) or {}).get("status") == "running":

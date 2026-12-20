@@ -1831,7 +1831,6 @@ def render_spa_html(
     <div class="subtitle">Zero-dependency web interface &middot; Legacy VPX &lt;10.8 &rarr; VPX 10.9 per-table folders{lan_hint}</div>
   </div>
   <div class="top-actions">
-    <a href="/" style="margin-right:8px;"><button type="button" class="btn-primary">Back to the wizard</button></a>
     <button id="btn-load-cfg" type="button">Load Config</button>
     <button id="btn-save-cfg" type="button">Save Config</button>
     <button id="btn-quit" type="button" class="btn-danger">Stop Server</button>
@@ -3328,7 +3327,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             path = parsed.path
-            if path in {"/", "/index.html", "/legacy"}:
+            if path in {"/", "/index.html"}:
                 if not self._is_authorized():
                     qs = parse_qs(parsed.query)
                     pin_q = (qs.get("pin", [""])[0] or "").strip()
@@ -3337,21 +3336,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                         return
                     self._send_html(render_pin_login_html())
                     return
-                if path != "/legacy":
-                    # The first page is the wizard; the original three-stage page lives at /legacy.
-                    self._send_html(vpx109_guide_page.render_guide_html(state.csrf_token))
-                    return
-                legacy = render_spa_html(
-                    state.csrf_token,
-                    lan_mode=state.lan_mode,
-                    lan_urls=state.lan_urls if self._is_loopback_client() else None,
-                )
-                query = parse_qs(parsed.query)
-                if (query.get("embed", [""])[0] or "") == "1":
-                    legacy = vpx109_guide_page.embed_page(legacy, (query.get("section", [""])[0] or ""))
-                else:  # opened on its own: it keeps the wizard running like the wizard page does
-                    legacy = vpx109_autostop.with_heartbeat(legacy)
-                self._send_html(legacy)
+                self._send_html(vpx109_guide_page.render_guide_html(state.csrf_token))
                 return
 
             if path == "/guide":
@@ -3888,14 +3873,11 @@ def run_ui_self_test() -> int:
             with urllib.request.urlopen(base + "/guide") as resp:  # old address: redirects to the wizard
                 guide_page = resp.read().decode("utf-8")
                 assert resp.geturl().rstrip("/") == base and 'id="bar"' in guide_page and state.csrf_token in guide_page
-            with urllib.request.urlopen(base + "/legacy") as resp:
-                legacy_page = resp.read().decode("utf-8")
-                assert "Cabinet Paths" in legacy_page and "Back to the wizard" in legacy_page and "wizard-embed" not in legacy_page
-            with urllib.request.urlopen(base + "/legacy?embed=1&section=paths") as resp:
-                emb = resp.read().decode("utf-8")
-                assert "wizard-embed" in emb and "#scan-panel" in emb and "paths-panel" in emb
-            with urllib.request.urlopen(base + "/legacy?embed=1&section=migrate") as resp:
-                assert "#paths-panel, #checklist-box { display:none" in resp.read().decode("utf-8")
+            try:  # the original page is gone
+                urllib.request.urlopen(base + "/legacy")
+                raise AssertionError("/legacy should be gone")
+            except urllib.error.HTTPError as exc:
+                assert exc.code == 404
             try:
                 urllib.request.urlopen(
                     urllib.request.Request(base + "/api/guide/tick", data=b"{}", method="POST",

@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.20.29
+
+- Removed the original three-stage page (`/legacy`) and the code that showed it inside the wizard. Every step is the wizard's own page.
+
 ## v2026.12.20.28
 
 - Steps 1 and 7 are now the wizard's own pages (tested on the cabinet), on main too. The old page inside step 7 is no longer used. Everything from 2026.12.20.27 is included.
