@@ -328,7 +328,9 @@ async function drawPanel() {
         <div class="r"><label class="small"><input type="checkbox" id="man" ${s.manual ? 'checked' : ''}> I did this another way: mark it done</label>
           <input type="text" id="man-note" placeholder="Note (optional)" ${s.manual ? '' : 'disabled'}></div>
       </div></div>
-    ${s.state === 'changed' ? `<div class="notice changed"><strong>This step was done, but something changed since.</strong> Before: ${esc((s.changed_from || 'done').replace(/\.$/, ''))}. Now: ${esc(s.summary)}</div>` : ''}
+    ${s.state === 'changed' ? `<div class="notice changed"><strong>This step was done, but something changed since.</strong> Before: ${esc((s.changed_from || 'done').replace(/\.$/, ''))}.
+      ${(s.changed_items || []).length ? `<div style="margin-top:4px">No longer done:</div><ul style="margin:2px 0 0;padding-left:18px">${s.changed_items.map(i => `<li><strong>${esc(i.text)}</strong>${i.hint ? ` <span class="small">${esc(i.hint)}</span>` : ''}</li>`).join('')}</ul>` : ` Now: ${esc(s.summary)}`}
+      <div class="row tight" style="margin-top:6px"><button type="button" id="chg-again" class="btn-outline">Check again</button><span class="small muted">Reads the files and Popper's database again. Fix what is listed above, then check again.</span></div></div>` : ''}
     ${s.cabinet_only ? `<div class="notice">${S.where === 'remote' ? 'The wizard is running remotely.' : 'The wizard is running on a backup copy.'} This step changes the cabinet itself, so it is switched off here. Do it on the cabinet (run the wizard there), or mark it done below if you did it another way.</div>` : ''}
     <details class="adv" id="adv" ${advOpen ? 'open' : ''}><summary>Details</summary><div id="adv-body"></div></details>
     <div class="main" id="main"></div>
@@ -343,6 +345,8 @@ async function drawPanel() {
     const left = cur.items.filter(i => !i.done).map(i => i.text);
     banner('Not finished yet. Still to do: ' + (left.join('; ') || 'see above') + '. Or tick "I did this another way" to go on.', 'err');
   });
+  const again = panel.querySelector('#chg-again');
+  if (again) again.addEventListener('click', () => guard(async () => { await render(); banner('Checked again.', 'ok'); }));
   const man = panel.querySelector('#man');
   man.addEventListener('change', () => guard(async () => { await api('/api/guide/manual-done', {id:s.id, value:man.checked, note:note.value}); await render(); }));
   note.addEventListener('blur', () => { if (man.checked) guard(async () => { await api('/api/guide/manual-done', {id:s.id, value:true, note:note.value}); await render(); }); });
@@ -876,7 +880,7 @@ async function drawMove(box, keysBox, adv) {
     <div class="row"><input type="text" id="mv-search" placeholder="Search table" value="${esc(MV.text)}" style="flex:0 1 260px">
       <button type="button" id="mv-all" class="btn-outline">Tick all that can move</button><button type="button" id="mv-none" class="btn-outline">Untick all</button></div>
     <div style="max-height:460px;overflow:auto"><table class="fixes"><thead><tr><th>10.9</th><th>Table</th><th>Now</th><th></th></tr></thead><tbody id="mv-rows">${rows()}</tbody></table></div>
-    <p class="small warn" style="margin:4px 0 0">Do not run <em>Scan for new games</em> on the 10.9 emulator afterwards: the tables are already in it, and a scan would add them a second time.</p></div>`;
+</div>`;
   const sum = () => { const [a, b] = pending(); box.querySelector('#mv-sum').textContent = a || b ? `${a} to move to 10.9, ${b} back to 10.8. Close Popper first; a backup of PUPDatabase.db is made.` : 'Nothing to change.'; box.querySelector('#mv-apply').disabled = !(a || b); };
   const bind = () => box.querySelectorAll('.mvchk').forEach(cb => cb.addEventListener('change', () => { MV.want.set(Number(cb.dataset.id), cb.checked); sum(); }));
   const redraw = () => { box.querySelector('#mv-rows').innerHTML = rows(); bind(); sum(); };
@@ -951,7 +955,9 @@ BODY.popper = async (s, el, x) => {
   const box = (mode, title, hint, body) => `<div class="opt pm-box ${pmode === mode ? 'sel' : ''}" data-mode="${mode}">
       <label><input type="radio" name="pm" value="${mode}" ${pmode === mode ? 'checked' : ''}> <strong>${title}</strong><span class="muted small"> ${hint}</span></label>
       <div class="pm-body" ${pmode === mode ? '' : 'hidden'}>${body}</div></div>`;
-  el.innerHTML = `<div class="decision"><h3>How should the 10.9 emulator be added?</h3><div class="opts">
+  el.innerHTML = `<div class="decision"><h3>How should the 10.9 emulator be added?</h3>
+    <div class="notice" style="margin-top:0"><strong>Do not run Scan for new games on the 10.9 emulator.</strong> The wizard moves your tables to it below (Tables in 10.9), with their media, playlists and play counts. A scan would add every table a second time.</div>
+    <div class="opts">
       ${box('manual', 'Manual', 'show me the values, I type them into Popper',
         `<div class="row"><button id="pp-show" class="primary">Show</button><label><input type="checkbox" id="pp-manual-done" ${s.manual_done ? 'checked' : ''}> I added the emulator by hand</label></div><div id="pp-manual-out"></div>`)}
       ${box('auto', 'Automatic', 'back up PUPDatabase.db and add or update one row',

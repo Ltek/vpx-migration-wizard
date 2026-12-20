@@ -1,5 +1,11 @@
 # Changelog
 
+## v2026.12.20.44
+
+- PinUP Popper: the warning not to run **Scan for new games** on the 10.9 emulator is at the top of "How should the 10.9 emulator be added?".
+- A step is marked **changed** (red) only when something it had done is undone now, and the notice lists what is no longer done, with how to fix it, and a **Check again** button. To do items added by a newer wizard build (like the PinUP Popper step's keys and table move) no longer turn a finished step red; they are just still to do.
+- Popper emulator: no more "tick 'subfolders' for the new emulator" note, and no "Subfolder scan" line in the manual values. Popper's emulator has no such setting (sub-folders are a Scan option), and the wizard moves the tables instead of scanning.
+
 ## v2026.12.20.43
 
 - PinUP Popper: **I don't use Popper** sits under the step's title. Ticked, the rest of the page is greyed out, the step is Done and Next turns green.

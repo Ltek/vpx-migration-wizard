@@ -1129,12 +1129,18 @@ def compute_steps(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str,
             step["where_chosen"] = "where" in data.get("settings", {})
         # Was this step done before and is not now?  Then something changed on disk: say so (red).
         memory = data.setdefault("done_once", {})
+        # Only an item that was done and is undone now counts: a To do item a newer build added is just
+        # still to do, not a change (records from older builds have no item list: never flagged).
         if sid in TRACKED_STEPS and not step["cabinet_only"]:
+            done_items = [i["text"] for i in step["items"] if i["done"]]
             if step["state"] == "done":
-                memory[sid] = {"summary": step["summary"], "at": memory.get(sid, {}).get("at") or _now()}
-            elif sid in memory:
-                step["changed_from"] = memory[sid].get("summary", "")
-                step["state"] = "changed"
+                memory[sid] = {"summary": step["summary"], "at": memory.get(sid, {}).get("at") or _now(), "items_done": done_items}
+            elif sid in memory and memory[sid].get("items_done"):
+                lost = [i for i in step["items"] if not i["done"] and i["text"] in memory[sid]["items_done"]]
+                if lost:
+                    step["changed_from"] = memory[sid].get("summary", "")
+                    step["changed_items"] = [{"text": i["text"], "hint": i.get("hint", "")} for i in lost]
+                    step["state"] = "changed"
         step["gather"] = STEP_GUIDE[sid]["gather"]
         step["decide"] = STEP_GUIDE[sid]["decide"]
         out.append(step)
@@ -1931,6 +1937,12 @@ def self_test(core: Any) -> None:
         steps = {s["id"]: s for s in compute_steps(core, st, load_status(st))}
         # it was done before, so it is "changed" (red), with what it used to say
         assert steps["cabinet"]["state"] == "changed" and steps["cabinet"]["changed_from"].startswith("10.8 tables folder found"), steps["cabinet"]
+        assert steps["cabinet"]["changed_items"] and all(i["text"] for i in steps["cabinet"]["changed_items"]), steps["cabinet"]
+        # a record from an older build (no item list) never flags "changed": a new To do item is just to do
+        mem = load_status(st)
+        mem["done_once"]["cabinet"].pop("items_done", None)
+        save_status(core, st, mem)
+        assert {x["id"]: x for x in state_payload(core, st)["steps"]}["cabinet"]["state"] != "changed"
         assert steps["migrate"]["state"] == "todo", "Migrate is not tracked: new 10.8 tables are normal"
         for x in steps.values():  # no step is Done with an unticked item, unless the user marked it done
             assert x["state"] != "done" or x["manual"] or all(i["done"] for i in x["items"]), x

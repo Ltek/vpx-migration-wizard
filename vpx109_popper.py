@@ -406,8 +406,8 @@ def plan_popper(
     for c in sub_cols:
         old = template.get(c)
         new[c] = "true" if isinstance(old, str) and old.casefold() in {"true", "false"} else 1
-    if not sub_cols:
-        plan.notes.append("No sub-folder scan column was found: tick 'subfolders' for the new emulator in Popper.")
+    # no such column in Popper's Emulators table: sub-folders are a Scan option, and the wizard moves the
+    # games instead of scanning, so there is nothing to tick
     if "description" in colset:
         new[colset["description"]] = MARKER_NOTE
     if plan.pk in new and plan.mode == "insert":
@@ -1147,7 +1147,7 @@ def self_test() -> None:
         assert old_db.read_bytes() == before_bytes, "planning must not write"
         assert p_old.after["EmuName"] == EMU_NAME and p_old.after["DirGames"] == "C:\\vPinball\\Tables"
         assert p_old.after["DirRoms"] == "" and p_old.after["IgnoreFileScan"] == "a;b"  # cloned, not rebuilt
-        assert "No sub-folder scan column" in " ".join(p_old.notes)
+        assert not any("sub-folder" in n for n in p_old.notes)
         # running Popper is refused
         try:
             apply_popper(p_old, process_lister=lambda: {"pinuppopper.exe"})

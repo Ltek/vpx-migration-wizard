@@ -854,7 +854,6 @@ def popper_values(layout: lay.Vpx109Layout, inputs: InstallInputs, popper_ini: b
         "Emulator name": "Visual Pinball X 10.9",
         "Launch": layout.launch_line(popper_ini=popper_ini),
         "Games folder": layout.tables,
-        "Subfolder scan": "on",
         "Media folder": media or "(your existing POPMedia\\Visual Pinball X)",
         "ROMs folder": "(blank)",
         "Keep Displays On": "(blank)",
