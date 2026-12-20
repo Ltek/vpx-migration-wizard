@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.20.34
+
+- VPX Health Check: checks the **Visual Pinball X 10.9** emulator in Popper. Every field that does not point at the 10.9 install is listed with what it is now and what it should be (Launch EXE Folder, Games, Roms and Media folders, launch and close scripts, the Network tab's shares), and so is any other field that still names a 10.8 folder. **Fix the 10.9 emulator** backs up `PUPDatabase.db` and writes the corrected values; the 10.8 emulator is not touched. Running the Health Check also tests that each network share opens from the PC the wizard runs on (5 seconds at most per share). The Popper step uses the same check.
+- Popper emulator, Automatic: the **Media folder** no longer gets `Visual Pinball X` twice. 2026.12.20.32 fixed this for the command line and the install only, not for the wizard's own Popper step. The Health Check above finds and fixes an emulator written with the doubled folder.
+
 ## v2026.12.20.33
 
 - Popper emulator: the **Network** tab's shares (Games, Roms and Media folder UNC) now follow the 10.9 folders. They were copied unchanged from the 10.8 emulator, so the Games share still pointed at the 10.8 tables (for example `\\arcade-pin\vPinball\VisualPinball\Tables` instead of `\\arcade-pin\vPinball\VPinballX\Tables`). The ROM share is left empty, like the 10.9 emulator's ROM folder, and a share the wizard can't work out is kept and named in the step's notes. Running the Popper step again corrects an emulator added by an earlier build.

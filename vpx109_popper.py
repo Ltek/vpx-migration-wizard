@@ -389,6 +389,177 @@ def format_before_after(plan: PopperPlan) -> str:
     return "\n".join(out)
 
 
+FIELD_LABELS = {
+    "emulaunchdir": "Launch EXE Folder",
+    "dirgames": "Games Folder",
+    "dirroms": "Roms Folder",
+    "dirmedia": "Media Dir",
+}
+
+
+def field_label(col: str, value: str = "") -> str:
+    """The name Popper's setup shows for a column, as far as the wizard knows it."""
+
+    low = col.casefold()
+    if low in FIELD_LABELS:
+        return FIELD_LABELS[low]
+    if "share" in low or "unc" in low or re.match(r"^(\\\\|//)[^\\/]", str(value).strip()):
+        return f"{col} (Network tab)"
+    if "script" in low:
+        return f"{col} (Launch Setup tab)"
+    return col
+
+
+def _old_folders(plan: PopperPlan) -> list[str]:
+    """The 10.8 install's folders (local and as network shares), minus any that the 10.9 paths sit in."""
+
+    t = plan.template
+    colset = {c.casefold(): c for c in plan.columns}
+    local = [_s(t.get(colset[c])) for c in ("emulaunchdir", "dirgames", "dirroms") if c in colset]
+    local = [p for p in local if p.strip()]
+    out = list(local)
+    for col in plan.columns:  # each 10.8 share, and the share form of the 10.8 install folder
+        val = _s(t.get(col))
+        if not re.match(r"^(\\\\|//)[^\\/]", val.strip()):
+            continue
+        out.append(val)
+        for lp in local:
+            for root in local:
+                if _shared_tail(val, lp):
+                    unc_root = rewrite_unc(val, lp, root)
+                    if unc_root:
+                        out.append(unc_root)
+    keep = [plan.layout.root, plan.layout.tables, _s(plan.after.get(colset.get("dirmedia", "")))]
+    keep += [_s(plan.after.get(c)) for c in plan.columns if re.match(r"^(\\\\|//)[^\\/]", _s(plan.after.get(c)).strip())]
+
+    def inside(child: str, parent: str) -> bool:
+        c, p = [s.casefold() for s in _segments(child)], [s.casefold() for s in _segments(parent)]
+        return bool(p) and c[: len(p)] == p
+
+    seen: set[str] = set()
+    result = []
+    for p in out:
+        key = "\\".join(_segments(p)).casefold()
+        if key in seen or any(k and inside(k, p) for k in keep):
+            continue  # a 10.9 path is inside this folder (an in-place or nested install): not a 10.8 sign
+        seen.add(key)
+        result.append(p)
+    return result
+
+
+def _mentions(value: str, folder: str) -> bool:
+    v = str(value or "").replace("/", "\\")
+    f = "\\".join(_segments(folder))
+    if str(folder).strip().startswith(("\\\\", "//")):
+        f = "\\\\" + f
+    return bool(f) and re.search(re.escape(f) + r'(?=[\\"\s;]|$)', v, re.IGNORECASE) is not None
+
+
+def share_reachable(path: str, timeout: float = 5.0) -> bool | None:
+    """Whether a ``\\\\pc\\share\\folder`` opens from this PC. ``None`` off Windows (not checked).
+
+    Runs in a thread so a PC that is off cannot hang the page: no answer in ``timeout`` seconds is False.
+    """
+
+    import os
+    import threading
+
+    if os.name != "nt":
+        return None
+    box: list[bool] = []
+
+    def probe() -> None:
+        try:
+            box.append(Path(path).is_dir())
+        except OSError:
+            box.append(False)
+
+    t = threading.Thread(target=probe, daemon=True)
+    t.start()
+    t.join(timeout)
+    return box[0] if box else False
+
+
+def _is_unc(value: str) -> bool:
+    return re.match(r"^(\\\\|//)[^\\/]", str(value or "").strip()) is not None
+
+
+def check_emulator(
+    db: Path,
+    layout: lay.Vpx109Layout,
+    popper_media_visual_pinball: str = "",
+    *,
+    popper_ini: bool = False,
+    share_check: Callable[[str], bool | None] | None = None,
+) -> dict[str, Any]:
+    """Health check of the wizard's 10.9 emulator in Popper (reads the database only).
+
+    ``found`` is False when there is no such emulator yet.  ``problems``: fields that do not point at
+    the 10.9 install, each ``{column, label, now, should_be, fixable}``: ``fixable`` ones are corrected
+    by the Popper step's Automatic run; the others still name a 10.8 folder and need a look in Popper.
+    With ``share_check`` (``share_reachable``), ``shares`` lists each network share in the emulator
+    and whether it opens from this PC, and a problem's ``should_be`` share gets ``should_be_opens``.
+    """
+
+    plan = plan_popper(db, layout, popper_media_visual_pinball, popper_ini=popper_ini)
+    res: dict[str, Any] = {"found": plan.mode == "update", "problems": [], "can_auto": plan.can_auto, "reason": plan.reason}
+    if plan.mode != "update" and plan.template == {}:
+        # no 10.8 emulator to copy (removed, renamed): still check our row's own folders
+        try:
+            con = _open_ro(db)
+            try:
+                cur = con.execute("SELECT * FROM Emulators WHERE EmuName = ?", (EMU_NAME,))
+                names = [d[0] for d in cur.description]
+                row = cur.fetchone()
+            finally:
+                con.close()
+        except (sqlite3.Error, OSError):
+            row = None
+        if row is not None:
+            mine = dict(zip(names, row))
+            low = {n.casefold(): n for n in names}
+            want = {"emulaunchdir": layout.root, "dirgames": layout.tables, "dirroms": ""}
+            if popper_media_visual_pinball:
+                want["dirmedia"] = popper_media_visual_pinball
+            res["found"] = True
+            for key, should in want.items():
+                col = low.get(key)
+                now = _s(mine.get(col)) if col else ""
+                if col and should is not None and not (lay.same_path(now, should) if now and should else now == should):
+                    res["problems"].append({"column": col, "label": field_label(col, now), "now": now, "should_be": should,
+                                            "fixable": False, "why": f"should be {should or '(empty)'}: change it in Popper's setup"})
+        return res
+    if plan.mode != "update" or plan.before is None:
+        return res
+    changed = {c for c, b, a in plan.changes if b != a}
+    for col, before, after in plan.changes:
+        if before != after and col.casefold() != "description":
+            res["problems"].append(
+                {"column": col, "label": field_label(col, before or after), "now": before, "should_be": after, "fixable": plan.can_auto}
+            )
+    old = _old_folders(plan)
+    for col in plan.columns:
+        if col == plan.pk or col in changed:
+            continue
+        val = _s(plan.after.get(col))
+        hit = next((f for f in old if _mentions(val, f)), None)
+        if hit:
+            res["problems"].append(
+                {"column": col, "label": field_label(col, val), "now": val, "should_be": "", "fixable": False,
+                 "why": f"still names the 10.8 folder {hit}: change it in Popper's setup"}
+            )
+    if share_check is not None:
+        res["shares"] = []
+        for col in plan.columns:
+            val = _s(plan.before.get(col)).strip()
+            if col != plan.pk and _is_unc(val):
+                res["shares"].append({"column": col, "label": field_label(col, val), "path": val, "opens": share_check(val)})
+        for p in res["problems"]:
+            if _is_unc(p["should_be"]):
+                p["should_be_opens"] = share_check(p["should_be"])
+    return res
+
+
 def plan_to_dict(plan: PopperPlan) -> dict[str, Any]:
     return {
         "db_path": plan.db_path,
@@ -818,6 +989,40 @@ def self_test() -> None:
         apply_popper(p2, process_lister=never_running)
         p3 = plan_popper(net, cab, cab_media)  # a correct row stays as it is
         assert p3.after["DirGamesShare"] == "\\\\arcade-pin\\vPinball\\VPinballX\\Tables" and p3.after["DirRomsShare"] == ""
+        # health check: a correct row has no problems
+        assert check_emulator(net, cab, cab_media)["problems"] == []
+        # the row as builds before 2026.12.20.33 wrote it on the user's cabinet
+        con = sqlite3.connect(str(net))
+        con.execute(
+            "UPDATE Emulators SET DirMedia = ?, DirGamesShare = ?, DirRomsShare = ?, Other = ? WHERE EmuName = ?",
+            (cab_media + "\\Visual Pinball X", "\\\\arcade-pin\\vPinball\\VisualPinball\\Tables",
+             "\\\\arcade-pin\\vPinball\\VisualPinball\\VPinMAME\\roms", "C:\\vPinball\\visualpinball\\B2S", EMU_NAME),
+        )
+        con.commit()
+        con.close()
+        snap = net.read_bytes()
+        hc = check_emulator(net, cab, cab_media)
+        assert net.read_bytes() == snap, "the health check must not write"
+        by = {p["column"]: p for p in hc["problems"]}
+        assert hc["found"] and set(by) == {"DirMedia", "DirGamesShare", "DirRomsShare", "Other"}, sorted(by)
+        assert by["DirMedia"]["label"] == "Media Dir" and by["DirMedia"]["should_be"] == cab_media and by["DirMedia"]["fixable"]
+        assert by["DirGamesShare"]["should_be"] == "\\\\arcade-pin\\vPinball\\VPinballX\\Tables"
+        assert by["DirGamesShare"]["label"] == "DirGamesShare (Network tab)"
+        assert not by["Other"]["fixable"] and "visualpinball" in by["Other"]["why"]
+        opens = {"\\\\arcade-pin\\vPinball\\VPinballX\\Tables"}
+        hs = check_emulator(net, cab, cab_media, share_check=lambda p: p in opens)
+        sh = {s["column"]: s["opens"] for s in hs["shares"]}
+        assert sh == {"DirGamesShare": False, "DirRomsShare": False, "DirMediaShare": False}, sh
+        assert {p["column"]: p.get("should_be_opens") for p in hs["problems"]}["DirGamesShare"] is True
+        assert "shares" not in hc  # only when asked: the page's status never touches the network
+        assert share_reachable("\\\\nowhere\\x") in (None, False)
+        # no 10.9 emulator yet
+        fresh = base / "fresh.db"
+        _make_db(fresh, "new")
+        assert check_emulator(fresh, layout, media) == {"found": False, "problems": [], "can_auto": True, "reason": ""}
+        # an install nested in the 10.8 folder: the 10.8 root is not flagged for every 10.9 path
+        nested = lay.layout_from_values("C:\\vPinball\\visualpinball\\VPX109", "")
+        assert all(p["column"] != "EmuLaunchDir" or p["fixable"] for p in check_emulator(net, nested, cab_media)["problems"])
     # the share rule on its own
     assert rewrite_unc("\\\\pc\\Tables", "C:\\VP108\\Tables", "C:\\vPinball\\Tables") is None  # share is the old folder itself
     assert rewrite_unc("\\\\pc\\C$\\VP108\\Tables", "C:\\VP108\\Tables", "D:\\VP109\\Tables") is None  # other drive

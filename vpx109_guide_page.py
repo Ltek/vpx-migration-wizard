@@ -755,7 +755,7 @@ BODY.settings = async (s, el, x) => {
       ${saved.screens ? `<div class="small ok">\u2713 Saved: ${esc((DISPLAY.advice || {}).summary || '')}</div>` : '<div class="small warn">Pick your setup to finish this item.</div>'}
     </div>
     <div class="row"><button id="st-check" class="primary">Run the VPX Health Check</button></div>`;
-  x.below.innerHTML = '<div id="st-problems"></div><div id="st-clean"></div><div id="st-out"></div>';
+  x.below.innerHTML = '<div id="st-problems"></div><div id="st-popper"></div><div id="st-clean"></div><div id="st-out"></div>';
   const fitem = (s.items || []).find(i => (i.problems || []).length);
   if (fitem) {  // right under the To do list: it is the first thing to fix
     el.insertAdjacentHTML('afterbegin', '<div id="st-folders"></div>');
@@ -776,11 +776,38 @@ BODY.settings = async (s, el, x) => {
   const probs = (DISPLAY.advice || {}).problems || [];
   if (probs.length) x.below.querySelector('#st-problems').innerHTML = `<div class="decision"><h3>Display settings that do not match your screens</h3><table class="issues"><thead><tr><th>Found</th><th>What to do</th></tr></thead><tbody>${probs.map(p => `<tr><td>${esc(p.what)}</td><td>${esc(p.fix)}</td></tr>`).join('')}</tbody></table></div>`;
   drawClean(x.below.querySelector('#st-clean'), await api('/api/guide/ini-clean-scan', {}));
+  drawPopperCheck(x.below.querySelector('#st-popper'), await api('/api/guide/popper-check', {}));
   el.querySelector('#st-check').addEventListener('click', () => guard(async () => {
+    drawPopperCheck(x.below.querySelector('#st-popper'), await api('/api/guide/popper-check', {shares: true}));
     const res = await api('/api/check-vpx109-ini', {ini_path:'', paths:{vpx109_root:S.paths.vpx109_root, vpx109_pref_path:S.paths.vpx109_pref_path}});
     renderHealth(x.below.querySelector('#st-out'), res.vpx109_ini_check);
   }));
 };
+function drawPopperCheck(el, r) {
+  if (!r || !r.found) { el.innerHTML = ''; return; }
+  const P = r.problems || [], shares = r.shares;
+  const opens = v => v === true ? '<span class="ok">\u2713 opens</span>' : v === false ? '<span class="warn">does not open from this PC</span>' : '<span class="muted">not checked</span>';
+  const cell = v => v ? `<div class="kv">${esc(v)}</div>` : '<span class="muted">(empty)</span>';
+  const fixable = P.some(p => p.fixable);
+  el.innerHTML = `<div class="decision"${P.length ? ' style="border-color:var(--warn)"' : ''}><h3>Visual Pinball X 10.9 emulator in Popper</h3>
+    ${P.length ? `<p class="small" style="margin-top:0">These fields do not point at the 10.9 install. Builds before 2026.12.20.33 copied some of them from the 10.8 emulator unchanged.</p>
+      <table class="fixes"><thead><tr><th>Field</th><th>Now</th><th>Should be</th></tr></thead><tbody>
+      ${P.map(p => `<tr><td><strong>${esc(p.label)}</strong></td><td>${cell(p.now)}</td>
+        <td>${p.fixable ? cell(p.should_be) + ('should_be_opens' in p ? `<div class="small">${opens(p.should_be_opens)}</div>` : '') : `<span class="small warn">${esc(p.why || 'change it in Popper')}</span>`}</td></tr>`).join('')}</tbody></table>
+      ${fixable ? `<div class="row"><button id="pc-fix" class="primary">Fix the 10.9 emulator</button><span class="small muted">Backs up PUPDatabase.db first, then writes the "Should be" values. Close Popper first. The 10.8 emulator is not touched.</span></div>` : ''}`
+      : '<p class="ok" style="margin-top:0">\u2713 Every field points at the 10.9 install.</p>'}
+    ${shares && shares.length ? `<table class="fixes"><thead><tr><th>Network share (Popper's Network tab)</th><th>Path now</th><th>From this PC</th></tr></thead><tbody>
+      ${shares.map(x => `<tr><td>${esc(x.label)}</td><td class="kv">${esc(x.path)}</td><td>${opens(x.opens)}</td></tr>`).join('')}</tbody></table>`
+      : shares ? '' : '<p class="small muted">Run the VPX Health Check to also test that the network shares open from this PC.</p>'}</div>`;
+  const fix = el.querySelector('#pc-fix');
+  if (fix) fix.addEventListener('click', () => guard(async () => {
+    if (!confirm('Fix the Visual Pinball X 10.9 emulator in Popper? Popper must be closed. A backup of PUPDatabase.db is made first.')) return;
+    const plan = await api('/api/guide/popper-plan', {});
+    if (!plan.can_auto) { banner('Not automatic: ' + plan.reason, 'err'); return; }
+    const res = await api('/api/guide/popper-apply', {confirm: true, digest: plan.digest});
+    banner(res.message, 'ok'); await render();
+  }));
+}
 function drawClean(el, r) {
   const f = (r && r.findings) || [];
   if (!f.length) { el.innerHTML = ''; return; }
