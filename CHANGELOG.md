@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.20.33
+
+- Popper emulator: the **Network** tab's shares (Games, Roms and Media folder UNC) now follow the 10.9 folders. They were copied unchanged from the 10.8 emulator, so the Games share still pointed at the 10.8 tables (for example `\\arcade-pin\vPinball\VisualPinball\Tables` instead of `\\arcade-pin\vPinball\VPinballX\Tables`). The ROM share is left empty, like the 10.9 emulator's ROM folder, and a share the wizard can't work out is kept and named in the step's notes. Running the Popper step again corrects an emulator added by an earlier build.
+
 ## v2026.12.20.32
 
 - Popper emulator: the **Media folder** value no longer has `Visual Pinball X` twice (`...\POPMedia\Visual Pinball X\Visual Pinball X`) when the cabinet folders already point at the emulator's media folder, which is what Auto-Discover finds. The command line's Popper step had the same fix.

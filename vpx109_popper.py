@@ -171,6 +171,46 @@ def rewrite_script(text: str, layout: lay.Vpx109Layout, popper_ini: bool = False
     return "".join(fix_line(ln) for ln in lines), True
 
 
+# --------------------------------------------------------------------------- network shares
+
+
+def _segments(path: str) -> list[str]:
+    return [p for p in re.split(r"[\\/]+", str(path or "").strip()) if p]
+
+
+def _shared_tail(unc: str, local: str) -> int:
+    """How many trailing folder names ``unc`` and ``local`` have in common (case-insensitive)."""
+
+    u, lo = _segments(unc), _segments(local)
+    k = 0
+    while k < min(len(u), len(lo)) - 1 and u[-1 - k].casefold() == lo[-1 - k].casefold():
+        k += 1
+    return k
+
+
+def rewrite_unc(unc: str, old_local: str, new_local: str) -> str | None:
+    """The network share (UNC) path for ``new_local``, given that ``unc`` is the share of ``old_local``.
+
+    ``\\\\pc\\vPinball\\VisualPinball\\Tables`` for ``C:\\vPinball\\visualpinball\\Tables`` means the share
+    ``\\\\pc\\vPinball`` is ``C:\\vPinball``, so ``C:\\vPinball\\VPinballX\\Tables`` becomes
+    ``\\\\pc\\vPinball\\VPinballX\\Tables``.  ``""`` when ``new_local`` is empty; ``None`` when the new
+    folder is outside the share (or ``unc`` does not match ``old_local``): set by hand.
+    """
+
+    if not str(new_local or "").strip():
+        return ""
+    if lay.same_path(old_local, new_local) and _shared_tail(unc, old_local):
+        return unc  # the folder did not move: keep the share as the user typed it
+    k = _shared_tail(unc, old_local)
+    if k == 0:
+        return None
+    u, lo, nw = _segments(unc), _segments(old_local), _segments(new_local)
+    share, root = u[: len(u) - k], lo[: len(lo) - k]
+    if len(nw) < len(root) or [s.casefold() for s in nw[: len(root)]] != [s.casefold() for s in root]:
+        return None
+    return "\\\\" + "\\".join(share + nw[len(root) :])
+
+
 # --------------------------------------------------------------------------- plan
 
 
@@ -271,10 +311,31 @@ def plan_popper(
     if plan.pk in new and plan.mode == "insert":
         new[plan.pk] = None  # SQLite assigns EMUID
 
+    # network shares (Popper's Network tab): any other column holding a \\pc\share path is the share
+    # of one of the 10.8 folders; point it at the matching 10.9 folder the same way
+    local_cols = [colset[c] for c in ("dirgames", "dirroms", "dirmedia") if c in colset]
+    unc_cols: set[str] = set()
+    for col in plan.columns:
+        val = new.get(col)
+        if col == plan.pk or col in local_cols or not isinstance(val, str) or not re.match(r"^(\\\\|//)[^\\/]", val.strip()):
+            continue
+        unc_cols.add(col)
+        best: tuple[int, str, str] | None = None  # (shared tail, old local, new local)
+        for lc in local_cols:
+            for old in (_s(template.get(lc)), _s(base.get(lc))):
+                k = _shared_tail(val, old) if old.strip() else 0
+                if k and (best is None or k > best[0]):
+                    best = (k, old, _s(new.get(lc)))
+        fixed = rewrite_unc(val, best[1], best[2]) if best else None
+        if fixed is None:
+            plan.notes.append(f"{col} ({val}) does not match a folder the wizard changed: check it on Popper's Network tab.")
+        else:
+            new[col] = fixed
+
     # scripts: any other text column that calls a VPinballX*.exe
     unrecognised: list[str] = []
     for col in plan.columns:
-        if col == plan.pk or col.casefold() in {"emuname", "emudisplay", "emulaunchdir", "dirgames", "dirroms", "dirmedia", "description"}:
+        if col == plan.pk or col in unc_cols or col.casefold() in {"emuname", "emudisplay", "emulaunchdir", "dirgames", "dirroms", "dirmedia", "description"}:
             continue
         val = new.get(col)
         if not isinstance(val, str) or not val.strip():
@@ -722,6 +783,46 @@ def self_test() -> None:
         con.commit()
         con.close()
         assert not plan_popper(empty, layout, media).can_auto
+
+        # ---- network shares (Popper's Network tab) follow the 10.9 folders
+        net = base / "net.db"
+        con = sqlite3.connect(str(net))
+        con.execute(
+            "CREATE TABLE Emulators (EMUID INTEGER PRIMARY KEY, EmuName TEXT, EmuLaunchDir TEXT, DirGames TEXT, DirRoms TEXT, "
+            "DirMedia TEXT, DirGamesShare TEXT, DirRomsShare TEXT, DirMediaShare TEXT, Other TEXT, Description TEXT)"
+        )
+        con.execute(
+            "INSERT INTO Emulators VALUES (1, 'Visual Pinball X', 'C:\\vPinball\\visualpinball', 'C:\\vPinball\\visualpinball\\Tables', "
+            "'C:\\vPinball\\visualpinball\\vpinmame\\roms', 'C:\\vPinball\\pinupsystem\\POPMedia\\Visual Pinball X', "
+            "'\\\\arcade-pin\\vPinball\\VisualPinball\\Tables', '\\\\arcade-pin\\vPinball\\VisualPinball\\VPinMAME\\roms', "
+            "'\\\\arcade-pin\\vPinball\\PinUPSystem\\POPMedia\\Visual Pinball X', '\\\\nas\\elsewhere', '')"
+        )
+        con.commit()
+        con.close()
+        cab = lay.layout_from_values("C:\\vPinball\\VPinballX", "")
+        cab_media = "C:\\vPinball\\pinupsystem\\POPMedia\\Visual Pinball X"
+        pn = plan_popper(net, cab, cab_media)
+        assert pn.can_auto, pn.reason
+        assert pn.after["DirGamesShare"] == "\\\\arcade-pin\\vPinball\\VPinballX\\Tables", pn.after["DirGamesShare"]
+        assert pn.after["DirRomsShare"] == "", "no ROM folder on the 10.9 emulator: no ROM share either"
+        assert pn.after["DirMediaShare"] == "\\\\arcade-pin\\vPinball\\PinUPSystem\\POPMedia\\Visual Pinball X"
+        assert pn.after["Other"] == "\\\\nas\\elsewhere" and "Other" in " ".join(pn.notes)  # unknown share: kept, flagged
+        apply_popper(pn, process_lister=never_running)
+        # a row written by an older build (shares still the 10.8 ones) is corrected on the next run
+        con = sqlite3.connect(str(net))
+        con.execute("UPDATE Emulators SET DirGamesShare = '\\\\arcade-pin\\vPinball\\VisualPinball\\Tables' WHERE EmuName = ?", (EMU_NAME,))
+        con.commit()
+        con.close()
+        p2 = plan_popper(net, cab, cab_media)
+        assert p2.mode == "update" and p2.after["DirGamesShare"] == "\\\\arcade-pin\\vPinball\\VPinballX\\Tables"
+        apply_popper(p2, process_lister=never_running)
+        p3 = plan_popper(net, cab, cab_media)  # a correct row stays as it is
+        assert p3.after["DirGamesShare"] == "\\\\arcade-pin\\vPinball\\VPinballX\\Tables" and p3.after["DirRomsShare"] == ""
+    # the share rule on its own
+    assert rewrite_unc("\\\\pc\\Tables", "C:\\VP108\\Tables", "C:\\vPinball\\Tables") is None  # share is the old folder itself
+    assert rewrite_unc("\\\\pc\\C$\\VP108\\Tables", "C:\\VP108\\Tables", "D:\\VP109\\Tables") is None  # other drive
+    assert rewrite_unc("\\\\pc\\C$\\VP108\\Tables", "C:\\VP108\\Tables", "C:\\VP109\\Tables") == "\\\\pc\\C$\\VP109\\Tables"
+    assert rewrite_unc("\\\\pc\\x", "C:\\a\\b", "") == ""
     print("vpx109_popper self-test passed")
 
 
