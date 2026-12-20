@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.20.36
+
+- Test in 10.9: **Audit report** sorts every table's audit findings by cause and names the tables in each group. **Check first** covers tables that loaded empty, errors while loading (a checksum mismatch), duplicate declarations in the script (with the names), sounds that can't be played, the old VideoCap API, lights with a negative intensity, VPinMAME without `vpmInit`, static primitives the script changes, a missing cabinet backdrop, and anything else VPX reports that the wizard doesn't know yet. **May stutter** covers `Execute` in the script, the tables with the most fast timers, and the largest GPU memory needs. **Safe to ignore on a cabinet** gives the counts for stereo sounds, storage formats, images that can't be GPU-compressed, VR-only looks and desktop backdrops. The report opens by itself when **Audit all tables** finishes, and **Download report** saves it as an HTML page.
+- The audit-log ZIP has the same report as `audit-report.md`.
+
 ## v2026.12.20.35
 
 - VPX Health Check: every path in the 10.9 emulator is also checked for how it is written: a folder repeated (`...\Visual Pinball X\Visual Pinball X`), not a full path, no `\` after the drive letter, a network path without a share name, quotes, spaces at the start or end, `/` instead of `\`, `\\` in the middle, a trailing `\`, characters Windows does not allow. A network share must end in the same folders as its local folder, and is flagged when its local folder is empty. The Games Folder must be inside the Launch EXE Folder in the unified layout. The launch script must start the 10.9 program, with `-PrefPath` when the layout needs it. Each problem says why.

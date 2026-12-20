@@ -1195,6 +1195,17 @@ def handle_get(state: Any, path: str, query: dict[str, list[str]]) -> tuple[int,
             body_ = rep.build_html(full.get("tables") or [], full.get("scan_summary") or {}, version=ver.VERSION).encode("utf-8")
             return 200, (body_, "text/html; charset=utf-8", f"vpx-migration-report-{stamp}.html"), "download"
         return 200, (rep.build_csv(full.get("tables") or []), "text/csv; charset=utf-8", f"vpx-migration-report-{stamp}.csv"), "download"
+    if path in {"/api/guide/audit-report", "/api/guide/audit-report.html"}:
+        import vpx109_audit_report as arep
+        import vpx109_version as ver
+
+        rep = arep.build_report(load_status(state).get("tables") or {}, version=ver.VERSION)
+        if path.endswith(".html"):
+            if not rep["counts"]["audited"]:
+                return 404, {"error": "No audits yet: audit some tables first."}, "json"
+            stamp = datetime.now().strftime("%Y%m%d-%H%M")
+            return 200, (rep["page"].encode("utf-8"), "text/html; charset=utf-8", f"vpx109-audit-report-{stamp}.html"), "download"
+        return 200, {"html": rep["html"], "counts": rep["counts"]}, "json"
     if path == "/api/guide/audit-logs.zip":
         import vpx109_audit as aud
         import vpx109_version as ver
@@ -1788,6 +1799,10 @@ def self_test(core: Any) -> None:
         audits = {r["stem"]: r["audit"] for r in table_rows(st, load_status(st))}
         assert audits["Alpha"]["errors"] == 1 and audits["Alpha"]["warnings"] == 2
         assert Path(audits["Beta"]["log"]).is_file()
+        code_r, rep_r, kind_r = handle_get(st, "/api/guide/audit-report", {})
+        assert code_r == 200 and kind_r == "json" and rep_r["counts"]["audited"] == 2 and "<h2>" in rep_r["html"], rep_r["counts"]
+        code_r, dl_r, kind_r = handle_get(st, "/api/guide/audit-report.html", {})
+        assert code_r == 200 and kind_r == "download" and dl_r[2].endswith(".html") and b"audit report" in dl_r[0]
         assert "Audit" in export_csv(st).decode("utf-8-sig").splitlines()[0]
         # unchanged tables are skipped the second time, and "force" runs them again
         handle_post(st, "/api/guide/audit-run", {})
@@ -1796,6 +1811,7 @@ def self_test(core: Any) -> None:
         assert wait_job()["result"]["audited"] == 1
         code, dl, kind = handle_get(st, "/api/guide/audit-logs.zip", {})
         assert code == 200 and kind == "download" and dl[2].endswith(".zip") and dl[0][:2] == b"PK", (code, kind)
+        assert "audit-report.md" in __import__("zipfile").ZipFile(io.BytesIO(dl[0])).namelist()
         # opt-in audit after a migration: off by default, on when switched on
         assert audit_after_migration(st, ["Alpha"]) == ""
         handle_post(st, "/api/guide/setting", {"key": "audit_after", "value": True})

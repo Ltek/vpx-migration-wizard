@@ -178,6 +178,8 @@ PAGE = r"""<!doctype html>
   .probs label { font-size:13px; white-space:nowrap; }
   .tag { font-size:12px; padding:1px 7px; border-radius:20px; background:var(--code); border:1px solid var(--border); margin-right:4px; display:inline-block; }
   #migwarn .notice, #popwarn .notice { margin:6px 0; cursor:pointer; }
+  .audrep h2 { font-size:1.3em; margin:4px 0 8px; } .audrep h3 { font-size:1.1em; margin:16px 0 6px; } .audrep h4 { margin:12px 0 4px; }
+  .audrep ul { margin:4px 0; padding-left:20px; } .audrep li { margin:2px 0; }
   #banner { display:none; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
   #banner.err { display:block; background:#3b1519; border:1px solid var(--err); }
   #banner.warn { display:block; background:#2d2610; border:1px solid var(--warn); }
@@ -943,11 +945,12 @@ BODY.test = async (s, el, x) => {
   const res = await api('/api/guide/tables');
   TABLES = res.tables;
   el.innerHTML = `<label class="small"><input type="checkbox" id="aud-after" ${(S.settings || {}).audit_after ? 'checked' : ''}> Audit new tables automatically after a migration</label>`;
-  x.below.innerHTML = '<div id="post-chk"></div><div id="tbl-ctl"></div><div id="tbl"></div>';
+  x.below.innerHTML = '<div id="post-chk"></div><div id="tbl-ctl"></div><div id="aud-report"></div><div id="tbl"></div>';
   drawPostChecklist(x.below.querySelector('#post-chk'), await api('/api/guide/post-checklist', {}));
   x.adv.innerHTML = `<p><strong>Audit</strong> runs VPX 10.9's own check (<code>-Audit</code>) on a table without playing it: script, sound and settings problems show up early. ROM, backglass, PuP, DOF and display problems still need a real play. Close VPX and Popper first, and try one table before <em>Audit all tables</em>. An audit that runs longer than two minutes is stopped and shown as Timed out.</p><p>The wizard sorts what VPX reports: <strong>to check</strong> (may break or misbehave: script errors, sounds that can't be played, a table that loaded empty), <strong>may stutter</strong> (very fast timers, <code>Execute</code> in the script, 4 GiB or more of GPU memory) and <strong>notes</strong> that are safe to ignore on a cabinet (stereo table sounds, storage formats, desktop and VR only). VPX's own error and warning counts include those notes.</p>`;
   el.querySelector('#aud-after').addEventListener('change', e => guard(async () => { await api('/api/guide/setting', {key:'audit_after', value:e.target.checked}); }));
   drawChecklist(x.below);
+  if (SHOW_REPORT) { SHOW_REPORT = false; await showAuditReport(x.below.querySelector('#aud-report')); }
 };
 function drawPostChecklist(el, r) {
   const items = (r && r.items) || [];
@@ -1002,7 +1005,7 @@ function drawChecklist(root) {
   root.querySelector('#tbl-ctl').innerHTML = `
     <div class="row"><input type="text" id="tbl-search" placeholder="Search table name or note" value="${esc(filter.text)}" style="flex:0 1 280px">
       <select id="tbl-sort"><option value="name">Sort by name</option><option value="played">Sort by last played</option><option value="result">Sort by result</option></select>
-      <button id="aud-all">Audit all tables</button><button id="aud-cancel" style="display:none">Cancel</button><a href="/api/guide/export.csv" download="table-checklist.csv"><button type="button">Export CSV</button></a><a href="/api/guide/audit-logs.zip" download title="Every audit log plus a summary in one ZIP, ready to upload to an AI for analysis"><button type="button">Download audit logs (ZIP)</button></a></div>
+      <button id="aud-all">Audit all tables</button><button id="aud-rep" title="Every table's findings grouped by cause: what to check first, what may stutter, what is safe to ignore">Audit report</button><button id="aud-cancel" style="display:none">Cancel</button><a href="/api/guide/export.csv" download="table-checklist.csv"><button type="button">Export CSV</button></a><a href="/api/guide/audit-logs.zip" download title="Every audit log plus a summary in one ZIP, ready to upload to an AI for analysis"><button type="button">Download audit logs (ZIP)</button></a></div>
     <div class="pills">${F.map(([k, l, n]) => `<button class="pill ${filter.result === k ? 'active' : ''}" data-f="${k}">${l} (${n})</button>`).join('')}</div>
     <div class="pills">${PROBLEMS.map(p => `<button class="pill ${filter.problem === p.id ? 'active' : ''}" data-p="${p.id}">${esc(p.label)} (${TABLES.filter(r => r.problems.includes(p.id)).length})</button>`).join('')}</div>
     <div class="small muted">${failSummary}</div>`;
@@ -1013,9 +1016,22 @@ function drawChecklist(root) {
   root.querySelectorAll('.pill[data-f]').forEach(b => b.addEventListener('click', () => { filter.result = b.dataset.f; drawChecklist(root); }));
   root.querySelectorAll('.pill[data-p]').forEach(b => b.addEventListener('click', () => { filter.problem = filter.problem === b.dataset.p ? '' : b.dataset.p; drawChecklist(root); }));
   root.querySelectorAll('a.pf').forEach(a => a.addEventListener('click', e => { e.preventDefault(); filter.problem = a.dataset.p; drawChecklist(root); }));
-  root.querySelector('#aud-all').addEventListener('click', () => guard(async () => { await api('/api/guide/audit-run', {stems:null}); watchJob(async () => { await render(); }); }));
+  root.querySelector('#aud-all').addEventListener('click', () => guard(async () => { await api('/api/guide/audit-run', {stems:null}); watchJob(async () => { SHOW_REPORT = true; await render(); }); }));
+  root.querySelector('#aud-rep').addEventListener('click', () => guard(async () => {
+    const box = root.querySelector('#aud-report');
+    if (box.innerHTML) { box.innerHTML = ''; return; }
+    await showAuditReport(box);
+  }));
   root.querySelector('#aud-cancel').addEventListener('click', () => api('/api/guide/job-cancel', {}));
   drawRows(root);
+}
+let SHOW_REPORT = false;  // open the report once after "Audit all tables" finishes
+async function showAuditReport(box) {
+  const r = await api('/api/guide/audit-report');
+  if (!r.counts.audited) { box.innerHTML = '<div class="decision"><p class="muted" style="margin:0">No audits yet: audit some tables first.</p></div>'; return; }
+  box.innerHTML = `<div class="decision audrep"><div class="row" style="justify-content:flex-end;margin:0"><a href="/api/guide/audit-report.html" download><button type="button">Download report</button></a><button type="button" id="aud-rep-close">Close</button></div>${r.html}</div>`;
+  box.querySelector('#aud-rep-close').addEventListener('click', () => { box.innerHTML = ''; });
+  box.scrollIntoView({block:'start', behavior:'smooth'});
 }
 function drawRows(root) {
   let rows = TABLES.filter(matches);

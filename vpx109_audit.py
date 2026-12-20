@@ -267,6 +267,8 @@ def run_one(
 ZIP_README = """VPX 10.9 table audit logs, exported by VPX Migration Wizard {version} on {when}.
 
 What is in here
+- audit-report.md: the findings of every table grouped by cause (check first, may stutter, safe to
+  ignore on a cabinet), naming the tables in each group. The same report as in step 8.
 - summary.csv: one row per migrated table: audit status; how many findings are worth checking, may
   cause stutters, or are notes that are safe to ignore on a cabinet (storage formats, stereo sounds,
   desktop/VR only); VPX's own error and warning counts; seconds; the VPX 10.9 build that ran it; the
@@ -322,6 +324,9 @@ def build_logs_zip(layout: lay.Vpx109Layout, tables: dict[str, Any], *, version:
                     seen.add(name)
                     logs += 1
         z.writestr("summary.csv", sheet.getvalue())
+        import vpx109_audit_report as arep
+
+        z.writestr("audit-report.md", arep.build_report(tables, version=version)["markdown"])
         z.writestr("README.txt", ZIP_README.format(version=version, when=datetime.now().isoformat(timespec="minutes")))
     return out.getvalue(), logs
 
