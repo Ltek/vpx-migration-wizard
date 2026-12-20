@@ -165,6 +165,8 @@ PAGE = r"""<!doctype html>
   button { background:var(--btn); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:7px 13px; cursor:pointer; font:inherit; }
   button:hover { border-color:var(--accent); }
   button.primary { background:#1f6feb; border-color:#1f6feb; }
+  button.dl-new { background:transparent; border-color:var(--ok); color:var(--ok); font-weight:600; }
+  button.dl-same { background:transparent; color:var(--muted, #8b949e); border-color:var(--border); }
   button:disabled { opacity:.45; cursor:default; }
   .pill { border-radius:20px; padding:3px 10px; font-size:13px; }
   .pill.active { background:#1f6feb; border-color:#1f6feb; }
@@ -492,6 +494,7 @@ async function drawMigrate(s, el, x) {
     const pk = el.querySelector('#mo-parked'); if (pk) pk.value = opts.parked_b2s === 'none' ? 'none' : 'auto';
     el.querySelectorAll('.migopt, #mo-parked, #mo-origin').forEach(c => { c.onchange = () => {
       Object.assign(opts, readOptions(el, opts));
+      api('/api/guide/mig-options', {options: readOptions(el, opts)}).catch(() => {});  // remembered after a restart
       el.querySelector('#mig-opts').innerHTML = optionRows(opts, scanned); bindOpts();
     }; });
   };
@@ -499,6 +502,7 @@ async function drawMigrate(s, el, x) {
   el.querySelectorAll('.mode').forEach(b => b.addEventListener('click', () => guard(async () => {
     opts.mode = b.dataset.mode;
     await api('/api/set-mode', {mode: b.dataset.mode});  // kept on the server, before and after a scan
+    await api('/api/guide/mig-options', {options: {mode: b.dataset.mode}});  // and remembered after a restart
     await render();
   })));
   el.querySelector('#mig-scan').addEventListener('click', () => guard(async () => {
@@ -678,7 +682,7 @@ BODY.install = async (s, el, x) => {
   x.below.innerHTML = '<div id="in-plan"></div>';
   if (s.moved_to) {
     el.insertAdjacentHTML('afterbegin', `<div class="notice changed"><strong>VPX 10.9 was moved.</strong> It is now in <code>${esc(s.moved_to)}</code>.
-      <div class="row"><button id="in-use-moved" class="primary">Use ${esc(s.moved_to)}</button><span class="small">Updates the wizard's folders; nothing is moved or installed. Step 5 then checks the folders in VPinballX.ini.</span></div></div>`);
+      <div class="row"><button id="in-use-moved" class="primary">Use ${esc(s.moved_to)}</button><span class="small">Updates the wizard's folders; nothing is moved or installed. The VPX Health Check (step 6) then checks the folders in VPinballX.ini.</span></div></div>`);
     el.querySelector('#in-use-moved').addEventListener('click', () => guard(async () => { await api('/api/guide/use-install', {root: s.moved_to}); banner('Now using ' + s.moved_to + '.', 'ok'); await render(); }));
   }
   x.adv.innerHTML = `<p>VPX 10.9 for Windows is a ZIP, not an installer. The wizard unpacks it into your layout. On an update it keeps your settings and tables and moves the replaced program files to <code>_previous</code>.</p>
@@ -712,10 +716,10 @@ BODY.install = async (s, el, x) => {
   api('/api/guide/release-info', {}).then(r => {
     const box = el.querySelector('#rel-box'); if (!box) return;
     if (r.error) { box.innerHTML = `<span class="warn">${esc(r.error)}</span> <a href="https://github.com/vpinball/vpinball/releases" target="_blank" rel="noopener">Open the releases page</a>`; return; }
-    const have = S.installed_version, same = have && have === r.version;
+    const have = r.installed || (S.installed_version !== 'installed' ? S.installed_version : ''), same = r.same === true;
     box.innerHTML = `<div class="row tight"><span>Newest on GitHub: <strong>${esc(r.name || r.tag)}</strong> ${r.prerelease ? '<span class="badge b-attention">beta</span>' : ''} <span class="muted small">${esc(r.published)} &middot; ${fmt(r.size)}</span>
-        ${have ? (same ? '<span class="ok small">\u2713 You have this version.</span>' : `<span class="warn small">You have ${esc(have)}: this is an update.</span>`) : ''}</span>
-        <span class="spacer"></span><button id="rel-dl" class="${same ? '' : 'primary'}">${same ? 'Download again' : 'Download it for me'}</button> <a href="${esc(r.page)}" target="_blank" rel="noopener" class="small">Release page</a></div>`;
+        ${same ? '<span class="ok small">\u2713 You have this version.</span>' : r.same === false && have ? `<span class="warn small">You have ${esc(have)}: this is an update.</span>` : ''}</span>
+        <span class="spacer"></span><button id="rel-dl" class="${same ? 'dl-same' : 'dl-new'}" title="${same ? 'You have the newest build; this downloads it again' : 'Download the newest build from GitHub'}">Download it for me</button> <a href="${esc(r.page)}" target="_blank" rel="noopener" class="small">Release page</a></div>`;
     box.querySelector('#rel-dl').addEventListener('click', () => guard(async () => { await api('/api/guide/download', {}); watchJob(async () => { installPlan = null; await render(); }); }));
   }).catch(() => {});
 };
@@ -870,18 +874,25 @@ function renderHealth(el, chk) {
 }
 
 BODY.popper = async (s, el, x) => {
+  const saved = (S.settings || {}).popper_mode, pmode = saved === 'auto' ? 'auto' : 'manual';
   el.innerHTML = `<div class="decision"><h3>How should the 10.9 emulator be added?</h3><div class="opts">
-      <label class="opt"><input type="radio" name="pm" value="manual" checked> <strong>Manual</strong><span class="muted small"> show me the values, I type them into Popper</span></label>
-      <label class="opt"><input type="radio" name="pm" value="auto"> <strong>Automatic</strong><span class="muted small"> back up PUPDatabase.db and add one row</span></label></div>
+      <label class="opt"><input type="radio" name="pm" value="manual" ${pmode === 'manual' ? 'checked' : ''}> <strong>Manual</strong><span class="muted small"> show me the values, I type them into Popper</span></label>
+      <label class="opt"><input type="radio" name="pm" value="auto" ${pmode === 'auto' ? 'checked' : ''}> <strong>Automatic</strong><span class="muted small"> back up PUPDatabase.db and add one row</span></label></div>
       <div class="row"><button id="pp-show" class="primary">Show</button></div></div>
-    <div class="row"><label><input type="checkbox" id="pp-manual-done"> I added the emulator by hand</label>
-      <label><input type="checkbox" id="pp-skip"> I don't use Popper</label></div>`;
+    <div class="row"><label><input type="checkbox" id="pp-manual-done" ${s.manual_done ? 'checked' : ''}> I added the emulator by hand</label>
+      <label><input type="checkbox" id="pp-skip" ${s.skip ? 'checked' : ''}> I don't use Popper</label></div>`;
   x.below.innerHTML = '<div id="pp-out"></div>';
   x.adv.innerHTML = `<div class="row"><button id="pp-hide">Hide the old 10.8 emulator in Popper</button>
       <span class="muted small">Only when you no longer launch 10.8 from Popper. Backs up the database first; sets the emulator to hidden, nothing is deleted.</span></div>
     <div class="row"><input type="text" id="pp-restore" placeholder="Backup file to restore (PUPDatabase.db.bak-...)"><button id="pp-restore-go">Restore Popper database</button></div>
     <div class="muted small">Restoring needs Popper closed; the file it replaces is kept.</div>`;
   const mode = () => el.querySelector('input[name=pm]:checked').value;
+  el.querySelectorAll('input[name=pm]').forEach(r => r.addEventListener('change', () => guard(async () => {
+    await api('/api/guide/setting', {key:'popper_mode', value:mode()});
+    S.settings = Object.assign(S.settings || {}, {popper_mode: mode()});
+    x.below.querySelector('#pp-out').innerHTML = '';
+    el.querySelector('#pp-show').click();
+  })));
   el.querySelector('#pp-show').addEventListener('click', () => guard(async () => {
     const out = x.below.querySelector('#pp-out');
     if (mode() === 'manual') {
@@ -896,6 +907,7 @@ BODY.popper = async (s, el, x) => {
     }
   }));
   el.querySelector('#pp-manual-done').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_manual', value:e.target.checked}); await render(); }));
+  if (saved && S.paths.source_popper_db) el.querySelector('#pp-show').click();  // show what the saved choice shows (reading only)
   el.querySelector('#pp-skip').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_skip', value:e.target.checked}); await render(); }));
   x.adv.querySelector('#pp-hide').addEventListener('click', () => guard(async () => {
     if (!confirm('Hide the 10.8 Visual Pinball emulator in Popper? Popper must be closed. A backup is made first.')) return;

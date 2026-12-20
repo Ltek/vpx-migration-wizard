@@ -1,5 +1,14 @@
 # Changelog
 
+## v2026.12.20.37
+
+- The **Popper emulator** step now comes before the **VPX Health Check** (steps 5 and 6 swapped), so the Health Check also reviews the emulator the Popper step just wrote.
+- Choices are remembered after the wizard restarts:
+  - the Popper step's **Manual / Automatic** choice, which also shows its values or before/after again;
+  - the Popper step's **I added the emulator by hand** and **I don't use Popper** boxes;
+  - step 7's **Migration type** and **Advanced Options**, chosen before a scan.
+- Install VPX 10.9: **Download it for me** is grey when you already have the newest build (it still downloads it again), and green when there is a newer one. The wizard now also knows the installed build when VPX 10.9 was installed without it, from VPX's own log (for example `10.9.0 Beta Rev. 7328`).
+
 ## v2026.12.20.36
 
 - Test in 10.9: **Audit report** sorts every table's audit findings by cause and names the tables in each group. **Check first** covers tables that loaded empty, errors while loading (a checksum mismatch), duplicate declarations in the script (with the names), sounds that can't be played, the old VideoCap API, lights with a negative intensity, VPinMAME without `vpmInit`, static primitives the script changes, a missing cabinet backdrop, and anything else VPX reports that the wizard doesn't know yet. **May stutter** covers `Execute` in the script, the tables with the most fast timers, and the largest GPU memory needs. **Safe to ignore on a cabinet** gives the counts for stereo sounds, storage formats, images that can't be GPU-compressed, VR-only looks and desktop backdrops. The report opens by itself when **Audit all tables** finishes, and **Download report** saves it as an HTML page.

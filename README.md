@@ -16,7 +16,7 @@
 
 > Based on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT). The table scanner, the
 > per-table migration and the reports are his work, and his history is kept in this repository. The wizard, the
-> install, the Health Check, the Popper step, the test checklist and audit, and the "ready to remove 10.8?" check
+> install, the Popper step, the Health Check, the test checklist and audit, and the "ready to remove 10.8?" check
 > are added here.
 
 ---
@@ -68,10 +68,10 @@ The screenshots show a made-up 12-table cabinet.
   </tr>
   <tr>
     <td align="center" valign="top" width="50%">
-      <a href="docs/screenshots/05-health-check.png"><img src="docs/screenshots/05-health-check.png" width="100%" alt="Step 5: VPX Health Check, with your screens read from Windows and Popper"></a><br><sub>Step 5: VPX Health Check, with your screens read from Windows and Popper</sub>
+      <a href="docs/screenshots/05-popper-emulator.png"><img src="docs/screenshots/05-popper-emulator.png" width="100%" alt="Step 5: the values for Popper's 10.9 emulator, or added for you"></a><br><sub>Step 5: the values for Popper's 10.9 emulator, or added for you</sub>
     </td>
     <td align="center" valign="top" width="50%">
-      <a href="docs/screenshots/06-popper-emulator.png"><img src="docs/screenshots/06-popper-emulator.png" width="100%" alt="Step 6: the values for Popper's 10.9 emulator, or added for you"></a><br><sub>Step 6: the values for Popper's 10.9 emulator, or added for you</sub>
+      <a href="docs/screenshots/06-health-check.png"><img src="docs/screenshots/06-health-check.png" width="100%" alt="Step 6: VPX Health Check, with your screens read from Windows and Popper"></a><br><sub>Step 6: VPX Health Check, with your screens read from Windows and Popper</sub>
     </td>
   </tr>
   <tr>
@@ -124,8 +124,8 @@ Most of it is hands-off:
 | 2 | **Before you start** | Backup reminder; checks that VPX and Popper are closed. |
 | 3 | **Choose your layout** | **Default** (VPX's own) or **Unified** (program, settings and tables under one folder). |
 | 4 | **Install VPX 10.9** | Unpacks the release ZIP into your layout; can download it from GitHub and checks its SHA-256. |
-| 5 | **VPX Health Check** | Reads your screens from Windows and Popper, then checks `VPinballX.ini` for that setup and fixes it (with a backup). |
-| 6 | **Popper emulator** | Shows the values to enter, or adds the 10.9 emulator itself after backing up the database. |
+| 5 | **Popper emulator** | Shows the values to enter, or adds the 10.9 emulator itself after backing up the database. |
+| 6 | **VPX Health Check** | Reads your screens from Windows and Popper, then checks `VPinballX.ini` for that setup and fixes it (with a backup). Also checks every path in Popper's 10.9 emulator. |
 | 7 | **Migrate tables** | Scans every 10.8 table, shows what each needs, and migrates them (Hardlink, Copy or Move). |
 | 8 | **Test in 10.9** | The checklist for each table, the after-migration checklist, and the audit. |
 | 9 | **Ready to remove 10.8?** | The read-only check of what still depends on 10.8. |
@@ -316,7 +316,7 @@ python migrate_vpx109.py --check-10.8-removal
 ## 📝 Notes
 
 - **Safe by default:** scanning only reads, nothing is written until you migrate, and 10.8, DirectOutput and (unless
-  you let step 6 do it) `PUPDatabase.db` are never changed. `VPinballX.ini` and Popper's database get a backup before every change.
+  you let step 5 do it) `PUPDatabase.db` are never changed. `VPinballX.ini` and Popper's database get a backup before every change.
 - **Close VPX and Popper** before installing, changing settings, the Popper step or the audit. The wizard checks.
 - **Not verified on every cabinet yet:** the audit's timing per table and the Popper emulator update against every
   Popper version. Try one table first.

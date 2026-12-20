@@ -43,8 +43,8 @@ STEPS: list[tuple[str, str]] = [
     ("before", "Before you start"),
     ("layout", "Choose your layout"),
     ("install", "Install VPX 10.9"),
-    ("settings", "VPX Health Check"),
     ("popper", "Popper emulator"),
+    ("settings", "VPX Health Check"),  # after Popper, so it also reviews the emulator the Popper step wrote
     ("migrate", "Migrate tables"),
     ("test", "Test in 10.9"),
     ("remove", "Ready to remove 10.8?"),
@@ -954,10 +954,25 @@ def source_scan_notes(state: Any) -> list[dict[str, Any]]:
     return out
 
 
+def restore_mig_options(state: Any, data: dict[str, Any]) -> None:
+    """Once per start: step 7's Migration type and Advanced Options as the user last left them."""
+
+    opts = getattr(state, "options", None)
+    if getattr(state, "_mig_restored", False) or not isinstance(opts, dict):
+        return
+    state._mig_restored = True
+    saved = data.get("settings", {}).get("mig_options") or {}
+    if isinstance(saved, dict) and not getattr(state, "last_plans", None):
+        for k, v in saved.items():
+            if k in opts and (k != "mode" or v in {"copy", "hardlink", "move"}):
+                opts[k] = v
+
+
 def compute_steps(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str, Any]]:
     """The steps in wizard order, each with a state, a summary, a "To do" list and its Gather / Decide text."""
 
     choose.restore(state, data)
+    restore_mig_options(state, data)
     raw = {s["id"]: s for s in _compute_steps_raw(core, state, data)}
     raw["layout"] = _layout_step(core, state, data)
     if not raw["layout"]["chosen"] and raw["install"]["state"] != "done":
@@ -984,6 +999,9 @@ def compute_steps(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str,
             step["scanned"] = bool(getattr(state, "last_plans", None))
         if sid == "test":
             step["tested_any"] = raw["migrate"].get("migrated", 0) > 0
+        if sid == "popper":  # the step's two boxes, so a reload shows them as the user left them
+            step["manual_done"] = bool(ticks.get("popper_manual", {}).get("done"))
+            step["skip"] = bool(ticks.get("popper_skip", {}).get("done"))
         step["items"] = _items(sid, step, state.paths, data)
         if step["state"] == "done" and not step["manual"] and not all(i["done"] for i in step["items"]):
             # a step is only Done when its whole To do list is done
@@ -1037,6 +1055,42 @@ def _installed_version(state: Any) -> str:
     if not layout.root or not (Path(layout.root) / lay.EXE_NAME).is_file():
         return ""
     return str(inst.read_marker(Path(layout.root)).get("version") or "installed")
+
+
+def installed_build(state: Any) -> str:
+    """The VPX 10.9 build VPX itself logged last (``10.9.0 Beta Rev. 7328``), for an install the wizard
+    did not make (no marker).  '' when there is no log."""
+
+    import vpx109_audit as aud
+
+    layout = lay.layout_from_paths(state.paths)
+    if not layout.root or not (Path(layout.root) / lay.EXE_NAME).is_file():
+        return ""
+    logs = [d / aud.LOG_NAME for d in (layout.settings_dir, Path(layout.root)) if d is not None]
+    logs = [p for p in logs if p.is_file()]
+    for log in sorted(logs, key=lambda p: p.stat().st_mtime, reverse=True):
+        try:
+            with log.open(encoding="utf-8", errors="replace") as fh:
+                head = fh.read(4096)
+        except OSError:
+            continue
+        if (b := aud.vpx_build(head)):
+            return b
+    return ""
+
+
+def same_release(release: str, marker: str, built: str) -> bool | None:
+    """Whether the installed VPX is ``release`` (``10.9.0-7328-abc1234``). ``None`` when unknown."""
+
+    if not release:
+        return None
+    if marker and marker != "installed":
+        return marker == release
+    m = re.match(r"^(\d+\.\d+\.\d+)-(\d+)", release)
+    b = re.match(r"^(\d+\.\d+\.\d+)\b.*?\bRev\.\s*(\d+)", built or "")
+    if not m or not b:
+        return None
+    return m.group(1) == b.group(1) and m.group(2) == b.group(2)
 
 
 def auto_discover(core: Any, state: Any, data: dict[str, Any]) -> str:
@@ -1394,7 +1448,12 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         job.start("wizard-update", up_work)
         return {"started": True, "asset": info.get("asset")}
     if path == "/api/guide/release-info":
-        return inst.fetch_release(str(body.get("version") or ""))
+        info = inst.fetch_release(str(body.get("version") or ""))
+        if "error" not in info:
+            have, built = _installed_version(state), installed_build(state)
+            info["installed"] = have if have and have != "installed" else built
+            info["same"] = same_release(info.get("version", ""), have, built)
+        return info
     if path == "/api/guide/download":
         info = inst.fetch_release(str(body.get("version") or ""))
         if info.get("error"):
@@ -1505,13 +1564,17 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "backup": str(backup), "hidden": names}
     if path == "/api/guide/setting":
         key = str(body.get("key") or "")
-        if key not in {"audit_after", "where", "remote_local", "remote_cabinet"}:
+        if key not in {"audit_after", "where", "remote_local", "remote_cabinet", "popper_mode"}:
             raise ValueError("Unknown setting.")
         data = load_status(state)
         if key == "where":
             value: Any = str(body.get("value") or "")
             if value not in WHERE_CHOICES:
                 raise ValueError("Choose cabinet, remote or backup.")
+        elif key == "popper_mode":
+            value = str(body.get("value") or "")
+            if value not in {"manual", "auto"}:
+                raise ValueError("Choose manual or automatic.")
         elif key in {"remote_local", "remote_cabinet"}:
             value = str(body.get("value") or "").strip().strip('"')[:260]
         else:
@@ -1519,6 +1582,22 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         data.setdefault("settings", {})[key] = value
         save_status(core, state, data)
         return {"ok": True, "settings": data["settings"]}
+    if path == "/api/guide/mig-options":
+        opts = getattr(state, "options", None)
+        given = body.get("options") or {}
+        if not isinstance(opts, dict) or not isinstance(given, dict):
+            raise ValueError("No options to save.")
+        keep = {k: v for k, v in given.items() if k in opts and isinstance(v, (bool, str, int)) and (k != "mode" or v in {"copy", "hardlink", "move"})}
+        data = load_status(state)
+        merged = dict(data.setdefault("settings", {}).get("mig_options") or {})
+        merged.update(keep)
+        data["settings"]["mig_options"] = merged
+        save_status(core, state, data)
+        if not getattr(state, "last_plans", None):  # before a scan the choices apply now; after one, Scan again uses them
+            for k, v in keep.items():
+                if k != "mode":
+                    opts[k] = v
+        return {"ok": True, "saved": merged}
     if path == "/api/guide/popper-restore":
         db = state.paths.get("source_popper_db", "")
         bak = str(body.get("file") or "").strip().strip('"')
@@ -1814,6 +1893,35 @@ def self_test(core: Any) -> None:
         assert "audit-report.md" in __import__("zipfile").ZipFile(io.BytesIO(dl[0])).namelist()
         # opt-in audit after a migration: off by default, on when switched on
         assert audit_after_migration(st, ["Alpha"]) == ""
+        handle_post(st, "/api/guide/setting", {"key": "popper_mode", "value": "auto"})
+        assert load_status(st)["settings"]["popper_mode"] == "auto"
+        assert state_payload(core, st)["settings"]["popper_mode"] == "auto"
+        handle_post(st, "/api/guide/tick", {"key": "popper_manual", "value": True})
+        assert {x["id"]: x for x in state_payload(core, st)["steps"]}["popper"]["manual_done"] is True
+        handle_post(st, "/api/guide/tick", {"key": "popper_manual", "value": False})
+        try:
+            handle_post(st, "/api/guide/setting", {"key": "popper_mode", "value": "both"})
+            raise AssertionError("a bad Popper mode was saved")
+        except ValueError:
+            pass
+        # step 7's choices survive a restart
+        assert same_release("10.9.0-7328-abc1234", "", "10.9.0 Beta Rev. 7328") is True
+        assert same_release("10.9.0-7400-abc1234", "", "10.9.0 Beta Rev. 7328") is False
+        assert same_release("10.9.0-7328-abc1234", "10.9.0-7328-abc1234", "") is True
+        assert same_release("10.9.0-7400-abc1234", "10.9.0-7328-abc1234", "10.9.0 Beta Rev. 7400") is False  # the marker wins
+        assert same_release("10.9.0-7328-abc1234", "installed", "") is None and same_release("", "x", "") is None
+        st.options.setdefault("mode", "copy")
+        handle_post(st, "/api/guide/mig-options", {"options": {"mode": "hardlink", "nope": 1}})
+        assert load_status(st)["settings"]["mig_options"] == {"mode": "hardlink"}
+        st.options["mode"] = "copy"
+        st._mig_restored = False
+        had_plans = getattr(st, "last_plans", None)
+        st.last_plans = []
+        restore_mig_options(st, load_status(st))
+        assert st.options["mode"] == "hardlink"
+        st.last_plans = had_plans
+        st.options["mode"] = "copy"
+        handle_post(st, "/api/guide/mig-options", {"options": {"mode": "copy"}})
         handle_post(st, "/api/guide/setting", {"key": "audit_after", "value": True})
         assert "Auditing 1 table" in audit_after_migration(st, ["Alpha"])
         wait_job()
@@ -2062,7 +2170,7 @@ def self_test(core: Any) -> None:
             assert any(x.startswith("Launch EXE Folder") for x in pp["stale"]) and any(x.startswith("Games Folder") for x in pp["stale"]), pp["stale"]
             pc5 = handle_post(st5, "/api/guide/popper-check", {})
             assert pc5["found"] and {p["column"] for p in pc5["problems"]} == {"EmuLaunchDir", "DirGames"} and "shares" not in pc5
-            sitem = next((i for i in state_payload(core, st5)["steps"][4]["items"] if "emulator in Popper" in i["text"]), None)
+            sitem = next((i for i in {x["id"]: x for x in state_payload(core, st5)["steps"]}["settings"]["items"] if "emulator in Popper" in i["text"]), None)
             assert sitem is not None and not sitem["done"], sitem
             assert popper_row(str(db5))["DirGames"] == str(old_root / "Tables") and popper_row("") is None
 
