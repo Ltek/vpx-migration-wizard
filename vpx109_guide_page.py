@@ -58,8 +58,10 @@ PAGE = r"""<!doctype html>
   #summary-strip { margin-top:4px; display:flex; flex-wrap:wrap; gap:4px 18px; font-size:13px; padding:8px 12px; background:var(--card2); border:1px solid var(--border); border-radius:8px; margin-bottom:12px; }
   #summary-strip b { color:var(--muted); font-weight:600; }
   #panel { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:14px 16px 16px; }
-  .phead { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; flex-wrap:wrap; padding-bottom:10px; border-bottom:1px solid var(--border); }
-  .ptitle { display:flex; align-items:center; gap:10px; flex-wrap:wrap; flex:1 1 360px; }
+  .phead { display:flex; align-items:flex-start; justify-content:space-between; gap:12px 24px; flex-wrap:wrap; padding-bottom:10px; border-bottom:1px solid var(--border); }
+  .ptitle { display:flex; align-items:center; gap:10px; flex-wrap:wrap; flex:0 1 300px; min-width:220px; }
+  .phead .todo { flex:1 1 380px; margin:0; min-width:280px; }
+  .phead .todo h3 { margin-top:2px; }
   .pact { display:flex; flex-direction:column; align-items:flex-end; gap:6px; }
   .pact .r { display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
   .pact input[type=text] { flex:0 1 190px; min-width:120px; padding:4px 8px; }
@@ -144,6 +146,7 @@ PAGE = r"""<!doctype html>
   .probs { display:flex; flex-wrap:wrap; gap:4px 12px; margin:6px 0; }
   .probs label { font-size:13px; white-space:nowrap; }
   .tag { font-size:12px; padding:1px 7px; border-radius:20px; background:var(--code); border:1px solid var(--border); margin-right:4px; display:inline-block; }
+  #migwarn .notice { margin:6px 0; cursor:pointer; }
   #banner { display:none; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
   #banner.err { display:block; background:#3b1519; border:1px solid var(--err); }
   #banner.warn { display:block; background:#2d2610; border:1px solid var(--warn); }
@@ -162,6 +165,7 @@ PAGE = r"""<!doctype html>
   </div>
   <nav id="bar" aria-label="Wizard steps"></nav>
   <div id="summary-strip"></div>
+  <div id="migwarn"></div>
   <div id="banner"></div>
 </header>
 <section id="panel" aria-live="polite"></section>
@@ -220,10 +224,19 @@ function drawBar() {
   const cur = bar.querySelector('.stepbtn[aria-current=step]');
   if (cur && cur.scrollIntoView) cur.scrollIntoView({block:'nearest', inline:'nearest'});
 }
+function drawMigWarn() {
+  const m = S.steps.find(x => x.id === 'migrate') || {}, rem = m.remaining || [], box = document.getElementById('migwarn');
+  if (!box) return;
+  if (!rem.length || !m.migrated) { box.innerHTML = ''; return; }
+  const names = rem.slice(0, 3).map(r => r.stem).join(', ') + (rem.length > 3 ? ` and ${rem.length - 3} more` : '');
+  box.innerHTML = `<div class="notice" title="Open step 7"><strong>${m.migrated} of ${m.total} tables migrated. ${rem.length} not migrated yet:</strong> ${esc(names)}. <span class="muted">Step 7 lists why; migrate or leave out each one.</span></div>`;
+  box.firstChild.addEventListener('click', () => gotoStep('migrate'));
+}
 function drawSummary() {
   const p = S.paths, cfg = S.settings || {}, st = id => (S.steps.find(x => x.id === id) || {});
   const item = (k, v) => `<span><b>${k}:</b> ${v ? esc(v) : '<span class="muted">not set</span>'}</span>`;
   const lay = S.layout && S.layout.kind ? (S.layout.kind === 'unified' ? 'Unified' : 'Default') : (S.paths.vpx109_root ? (S.layout_kind === 'default' ? 'Default' : 'Unified') : '');
+  drawMigWarn();
   document.getElementById('summary-strip').innerHTML = '<span class="muted"><b>Your choices so far</b></span>' +
     item('Runs', st('cabinet').where_chosen ? WHERE[S.where] : '') + item('10.8 tables', p.source_tables) + item('Layout', lay) +
     item('Install folder', p.vpx109_root) + item('10.9 tables', p.dest_tables) +
@@ -253,6 +266,7 @@ async function drawPanel() {
   const idx = S.steps.indexOf(s), last = idx === S.steps.length - 1;
   const advOpen = !!(S.ui || {})['adv:' + s.id];
   panel.innerHTML = `<div class="phead"><div class="ptitle" id="ptitle"></div>
+      <div class="todo" id="todo"></div>
       <div class="pact">
         ${last ? '' : '<div class="r"><button id="nav-next">Next</button></div>'}
         <div class="r"><label class="small"><input type="checkbox" id="man" ${s.manual ? 'checked' : ''}> I did this another way: mark it done</label>
@@ -260,7 +274,6 @@ async function drawPanel() {
       </div></div>
     ${s.state === 'changed' ? `<div class="notice changed"><strong>This step was done, but something changed since.</strong> Before: ${esc((s.changed_from || 'done').replace(/\.$/, ''))}. Now: ${esc(s.summary)}</div>` : ''}
     ${s.cabinet_only ? `<div class="notice">${S.where === 'remote' ? 'The wizard is running remotely.' : 'The wizard is running on a backup copy.'} This step changes the cabinet itself, so it is switched off here. Do it on the cabinet (run the wizard there), or mark it done below if you did it another way.</div>` : ''}
-    <div class="todo" id="todo"></div>
     <div class="main" id="main"></div>
     <div class="below" id="below"></div>
     <details class="adv" id="adv" ${advOpen ? 'open' : ''}><summary>Advanced details</summary><div id="adv-body"></div></details>`;
@@ -618,6 +631,18 @@ BODY.popper = async (s, el, x) => {
     const r = await api('/api/guide/popper-restore', {file:f}); banner('Restored. The file it replaced is kept as ' + r.kept, 'ok'); await render();
   }));
 };
+function remainingBox(s) {
+  const rem = s.remaining || [], lo = s.left_out || [];
+  if (!rem.length && !lo.length) return '';
+  return `<div class="decision"><h3>Not migrated yet (${rem.length})</h3>
+    ${rem.length ? `<table class="issues"><thead><tr><th>Table</th><th>Why</th><th></th></tr></thead><tbody>${rem.map(r => `<tr><td><strong>${esc(r.stem)}</strong></td><td>${esc(r.why)}</td>
+      <td><button type="button" class="small-btn leaveout" data-s="${esc(r.stem)}" title="Do not migrate this table; the step can then be Done">Leave out</button></td></tr>`).join('')}</tbody></table>` : '<p class="small ok">Every table you want is in 10.9.</p>'}
+    ${lo.length ? `<p class="small muted">Left out by you: ${lo.map(x => `${esc(x)} <a href="#" class="putback" data-s="${esc(x)}">put back</a>`).join(', ')}</p>` : ''}</div>`;
+}
+function bindRemaining(root) {
+  root.querySelectorAll('.leaveout').forEach(b => b.addEventListener('click', () => guard(async () => { await api('/api/guide/leave-out', {stem: b.dataset.s, value: true}); await render(); })));
+  root.querySelectorAll('.putback').forEach(a => a.addEventListener('click', e => { e.preventDefault(); guard(async () => { await api('/api/guide/leave-out', {stem: a.dataset.s, value: false}); await render(); }); }));
+}
 BODY.migrate = async (s, el, x) => {
   const remote = S.where !== 'cabinet';
   el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose your layout in step 3)')}</code>.</div>
@@ -625,11 +650,13 @@ BODY.migrate = async (s, el, x) => {
       Changing one of those files (for example editing a script for 10.9) changes it for 10.8 too, and the change may not work in 10.8. Saving a table from VPX 10.9, or replacing a file with a new download, gives 10.9 its own copy, so 10.8 keeps the old one.
       Table settings, high scores and other files VPX changes (<code>.ini</code>, <code>.nix</code>, nvram, cfg, <code>.info</code>) are always separate copies.</div>
     ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the cabinet.</div>' : ''}
+    ${remainingBox(s)}
     ${(s.notes || []).length ? `<div class="decision"><h3>Found in your 10.8 Tables folder</h3>
       <table class="issues"><thead><tr><th>What was found</th><th>What it could cause</th><th>What to do</th></tr></thead><tbody>
       ${s.notes.map(n => `<tr><td><strong>${esc(n.issue)}</strong>${n.items && n.items.length ? `<details><summary class="small">Show ${n.items.length}${n.more ? '+' : ''}</summary><ul class="files">${n.items.map(i => `<li><code>${esc(i)}</code></li>`).join('')}${n.more ? `<li class="muted">and ${n.more} more</li>` : ''}</ul></details>` : ''}</td>
         <td>${esc(n.risk)}</td><td>${esc(n.fix)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
   x.below.innerHTML = `<iframe class="legacy" id="legacy-frame" title="Scan and migrate" src="/legacy?embed=1&section=migrate"></iframe>`;
+  bindRemaining(el);
   x.title = 'TABLE INFO DETAILS';
   x.adv.innerHTML = `<p>After a scan, each table row shows:</p><ul>
       <li><span class="stchip st-changed">USER ACTION NEEDED</span> something you have to do or check yourself (download a file, check a setting in VPX 10.9, replace a table).</li>

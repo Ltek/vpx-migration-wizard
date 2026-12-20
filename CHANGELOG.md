@@ -1,5 +1,11 @@
 # Changelog
 
+## v2026.12.20.27
+
+- Migrate tables: the step now says which 10.8 tables are not in 10.9 yet and why (not selected, not part of the last scan, scan or copy failed), in a **Not migrated yet** table. A table you do not want in 10.9 can be **left out**; the step is then Done (and can be put back). The step summary names the missing tables.
+- When some tables are migrated and some are not, a yellow notice at the top of every page says how many (for example "175 of 176 tables migrated. 1 not migrated yet: …"); click it to open step 7.
+- Every step: the **To do** list now sits in the header, between the title and Next, so the page starts higher.
+
 ## v2026.12.20.25
 
 - Migrate tables: the To do list has **Scan the tables** before **All tables migrated**. The "Copy, hardlink or move" box is now **Migration type**, and the hardlink note is plain information text instead of a highlighted warning.
