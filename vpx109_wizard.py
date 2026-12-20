@@ -1132,6 +1132,21 @@ def handle_get(state: Any, path: str, query: dict[str, list[str]]) -> tuple[int,
     if path == "/api/guide/tables":
         data = load_status(state)
         return 200, {"tables": table_rows(state, data), "problems": [{"id": i, "label": lab, "hint": h} for i, lab, h in PROBLEMS]}, "json"
+    if path in {"/api/guide/report.html", "/api/guide/report.csv"}:
+        import sys as _sys
+
+        import vpx109_report as rep
+        import vpx109_version as ver
+
+        ui = _sys.modules.get("migrate_vpx109_ui")
+        if ui is None or not getattr(state, "last_plans", None):
+            return 404, {"error": "Scan the tables first (step 7)."}, "json"
+        full = state.get_state_payload(include_tables=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        if path.endswith(".html"):
+            body_ = rep.build_html(full.get("tables") or [], full.get("scan_summary") or {}, version=ver.VERSION).encode("utf-8")
+            return 200, (body_, "text/html; charset=utf-8", f"vpx-migration-report-{stamp}.html"), "download"
+        return 200, (rep.build_csv(full.get("tables") or []), "text/csv; charset=utf-8", f"vpx-migration-report-{stamp}.csv"), "download"
     if path == "/api/guide/export.csv":
         return 200, export_csv(state), "csv"
     if path in {"/api/guide/heartbeat", "/api/guide/bye"}:

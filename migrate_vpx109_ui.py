@@ -3366,6 +3366,8 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                 code, payload, kind = vpx109_wizard.handle_get(state, path, parse_qs(parsed.query))
                 if kind == "csv":
                     self._send_bytes(payload, "text/csv; charset=utf-8", filename="table-checklist.csv")
+                elif kind == "download":  # (bytes, content type, file name): the browser saves it
+                    self._send_bytes(payload[0], payload[1], filename=payload[2])
                 else:
                     self._send_json(payload, code)
                 return

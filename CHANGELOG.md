@@ -1,6 +1,15 @@
 # Changelog
 
-## v2026.12.20.23 (branch native-steps, for testing)
+## v2026.12.20.24 (branch native-steps, for testing)
+
+- Same as 2026.12.20.23 on main, plus the native steps: in step 7 the options are under a collapsible **Advanced Options** in two columns (**Exceptions**, **Extras**), and **Download HTML and CSV reports** saves both to your Downloads folder with the same table as the page.
+
+## v2026.12.20.23
+
+- The scan report downloads in the browser, like the checklist CSV: **Download HTML and CSV reports** saves `vpx-migration-report-<date>.html` and `.csv` to your Downloads folder. The HTML report has the same table as step 7 (summary cards, search, filters, Table, Size, ROM, PuP pack, Action with USER ACTION NEEDED / FIXED BY APP, Table info, Missing); the CSV has the same columns.
+- Step 7: the options are under a collapsible **Advanced Options** (closed until you open it), in two columns: **Exceptions** and **Extras**.
+
+## v2026.12.20.23-native (branch native-steps, first test build)
 
 - Steps 1 and 7 are now the wizard's own pages instead of the original page shown in a frame. Step 1: cabinet folders as cards (status, Browse with a folder browser that also works from another PC, Auto-Discover with an optional backup drive, more folders folded). Step 7: Migration options (exceptions and extras), Copy / Hardlink / Move as three cards, Scan, then the scan results in the wizard's own table (summary cards, search, sort, filters, select shown / clean only, Action / Table info / Missing columns, the files of each table folded) and Migrate selected / Save reports. Both call the migrator's own scan and migrate code, so the results are the same.
 - The original page is no longer linked from the wizard (it stays at `/legacy` for now, as a fallback while this is tested).

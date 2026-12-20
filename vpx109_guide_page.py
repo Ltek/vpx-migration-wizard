@@ -99,6 +99,10 @@ PAGE = r"""<!doctype html>
   table.fixes tr.dim td { opacity:.6; }
   table.fixes td.ck { width:36px; text-align:center; }
   table.fixes .kv { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; white-space:nowrap; }
+  .cols2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; } @media (max-width:900px) { .cols2 { grid-template-columns:1fr; } }
+  .cols2 h4.sub { margin-top:0; padding-top:0; border-top:0; }
+  details.advopts > summary { cursor:pointer; list-style:revert; }
+  a.btnlink { text-decoration:none; }
   .fgrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(380px,1fr)); gap:10px; margin-top:10px; }
   .fcard { border:1px solid var(--border); border-radius:8px; padding:9px 11px; background:var(--card); }
   .fhead { display:flex; justify-content:space-between; gap:8px; margin-bottom:6px; font-size:14px; }
@@ -434,10 +438,10 @@ function optionRows(opts, locked) {
     return `<label class="opt ${dis ? 'dim' : ''}"><input type="checkbox" class="migopt" data-key="${key}" data-inv="${inverted ? 1 : 0}" ${on ? 'checked' : ''} ${dis ? 'disabled' : ''}>
       <span><strong>${esc(label)}</strong><span class="hint">${esc(what)}</span></span></label>`;
   };
-  return `<h4 class="sub">Migration Option Exceptions</h4><p class="small muted" style="margin-top:0">Leave these unticked to migrate everything the VPX 10.9 way. Tick one only to keep something out.</p>
-    <div class="opts">${OPT_GROUPS.exceptions.map(row).join('')}</div>
-    <h4 class="sub">Extras</h4><p class="small muted" style="margin-top:0">Off unless you want them.</p>
-    <div class="opts">${OPT_GROUPS.extras.map(row).join('')}</div>
+  return `<div class="cols2"><div><h4 class="sub">Exceptions</h4><p class="small muted" style="margin-top:0">Leave these unticked to migrate everything the VPX 10.9 way. Tick one only to keep something out.</p>
+    <div class="opts">${OPT_GROUPS.exceptions.map(row).join('')}</div></div>
+    <div><h4 class="sub">Extras</h4><p class="small muted" style="margin-top:0">Off unless you want them.</p>
+    <div class="opts">${OPT_GROUPS.extras.map(row).join('')}</div></div></div>
     <div class="row"><label class="small">Renamed (parked) backglasses</label>
       <select id="mo-parked" ${locked ? 'disabled' : ''}><option value="auto">Find them automatically</option><option value="none">Ignore them</option></select>
       ${(opts.migrate_dmd_positions || opts.generate_nix) ? `<label class="small">DMD screen position X,Y <span class="muted">(optional; found automatically on the cabinet)</span></label><input type="text" id="mo-origin" value="${esc(opts.dmd_origin || '')}" style="flex:0 1 160px;min-width:110px" ${locked ? 'disabled' : ''}>` : ''}</div>`;
@@ -463,13 +467,15 @@ async function drawMigrate(s, el, x) {
   const sum = st.scan_summary || {};
   const mode = opts.mode || 'copy';
   el.insertAdjacentHTML('beforeend', `
-    <div class="decision"><h3>Migration options</h3><div id="mig-opts">${optionRows(opts, scanned)}</div>
-      ${scanned ? '<div class="small muted">These are locked to the last scan. Click Scan again to change them.</div>' : ''}</div>
+    <details class="decision advopts" ${(S.ui || {})['advopts'] ? 'open' : ''}><summary><h3 style="display:inline">Advanced Options</h3> <span class="small muted">${scanned ? 'locked to the last scan; click Scan again to change them' : 'everything is migrated unless you set an exception'}</span></summary>
+      <div id="mig-opts">${optionRows(opts, scanned)}</div></details>
     <div class="decision"><h3>Copy, hardlink or move</h3><div class="modes">${MODES.map(([k, l, d]) => `<button type="button" class="mode ${mode === k ? 'sel' : ''}" data-mode="${k}"><strong>${l}</strong><span class="hint">${esc(d)}</span></button>`).join('')}</div>
       ${sum.hardlink_issue && mode === 'hardlink' ? `<div class="err small">${esc(sum.hardlink_issue)}</div>` : ''}</div>
     <div class="row"><button id="mig-scan" class="primary">${scanned ? 'Scan again' : 'Scan the tables'}</button>
       ${scanned ? '<button id="mig-reset">Clear the scan</button>' : ''}
       <span class="small muted">Scanning only reads; nothing is copied until you migrate.</span></div>`);
+  const ao = el.querySelector('details.advopts');
+  ao.addEventListener('toggle', () => api('/api/guide/open', {id:'advopts', open:ao.open}).then(() => { S.ui = S.ui || {}; S.ui.advopts = ao.open; }).catch(() => {}));
   const bindOpts = () => {
     const pk = el.querySelector('#mo-parked'); if (pk) pk.value = opts.parked_b2s === 'none' ? 'none' : 'auto';
     el.querySelectorAll('.migopt, #mo-parked, #mo-origin').forEach(c => { c.onchange = () => {
@@ -530,7 +536,8 @@ function drawResults(el, st) {
         <td>${(t.missing || []).map(m => `<div class="note n-miss">${esc(m)}</div>`).join('') || '<span class="muted">-</span>'}</td></tr>`;
     }).join('') || '<tr><td colspan="8" class="muted">Nothing matches.</td></tr>'}</tbody></table></div>
     <div class="row"><button id="r-go" class="primary" ${MIG.sel.size ? '' : 'disabled'}>Migrate ${MIG.sel.size} selected table${MIG.sel.size === 1 ? '' : 's'}</button>
-      <button id="r-export">Save HTML and CSV reports</button>
+      <a class="btnlink" href="/api/guide/report.html" download><button type="button">Download HTML report</button></a>
+      <a class="btnlink" href="/api/guide/report.csv" download><button type="button">Download CSV report</button></a>
       <span class="small muted">${esc(sum.mode_label || '')} into <code>${esc(sum.dest_tables || '')}</code></span></div></div>`;
   const redraw = () => drawResults(el, st);
   el.querySelector('#r-sort').value = MIG.sort;
@@ -543,7 +550,6 @@ function drawResults(el, st) {
   el.querySelector('#r-sel').addEventListener('click', () => { pick(true); redraw(); });
   el.querySelector('#r-desel').addEventListener('click', () => { pick(false); redraw(); });
   el.querySelector('#r-clean').addEventListener('click', () => { MIG.sel = new Set(tables.filter(t => !t.migrated && !has(t, 'action-needed') && !has(t, 'errors')).map(t => t.stem)); redraw(); });
-  el.querySelector('#r-export').addEventListener('click', () => guard(async () => { const r = await api('/api/export', {stems: [...MIG.sel]}); banner('Reports saved: ' + [r.html_path, r.csv_path].filter(Boolean).join(' and '), 'ok'); }));
   el.querySelector('#r-go').addEventListener('click', () => guard(async () => {
     if (!confirm(`Migrate ${MIG.sel.size} table(s) now (${st.options.mode || 'copy'})? Your 10.8 tables stay where they are.`)) return;
     await api('/api/execute', {stems: [...MIG.sel]});
@@ -1098,6 +1104,11 @@ EMBED_CSS = r"""<style id="wizard-embed">
   .wiz-gsub { font-size:13.5px; color:var(--muted); margin-bottom:2px; }
   .wiz-opt.disabled { opacity:.55; }
   .wiz-hidden { display:none !important; }
+  details.wiz-adv { border:1px solid var(--border); border-radius:8px; padding:6px 12px; margin:0 0 12px; }
+  details.wiz-adv > summary { cursor:pointer; font-size:15px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--accent); padding:4px 0; }
+  .wiz-cols { display:grid; grid-template-columns:1fr 1fr; gap:14px; margin-top:8px; }
+  @media (max-width:900px) { .wiz-cols { grid-template-columns:1fr; } }
+  .wiz-cols .wiz-gtitle { padding-top:0 !important; border-top:0 !important; }
 </style>"""
 EMBED_SECTIONS = {
     # the install, settings and Tables folders are chosen in the wizard's layout step, so they are hidden here
@@ -1141,7 +1152,7 @@ EMBED_JS = r"""<script id="wizard-embed-js">
     const strip = t => t.replace(/^\s*\d+\.\s*/, '');
     const h = (id, text) => { const el = document.querySelector(id + ' .panel-header h2'); if (el) el.textContent = text; };
     h('#paths-panel', 'Cabinet folders');
-    h('#scan-panel', 'Migration options');
+    h('#scan-panel', 'Scan the tables');
     h('#migration-opts-panel', 'Copy, hardlink or move');
     document.querySelectorAll('h2').forEach(el => { el.textContent = strip(el.textContent); });
     const root = document.getElementById('scan-root');
@@ -1156,7 +1167,7 @@ EMBED_JS = r"""<script id="wizard-embed-js">
     if (grid && !document.getElementById('wiz-opts')) {
       const box = document.createElement('div'); box.id = 'wiz-opts';
       const pairs = [];
-      for (const [group, title, sub] of [['exceptions', 'Migration Option Exceptions', 'Leave these unticked to migrate everything the VPX 10.9 way. Tick one only to keep something out.'],
+      for (const [group, title, sub] of [['exceptions', 'Exceptions', 'Leave these unticked to migrate everything the VPX 10.9 way. Tick one only to keep something out.'],
                                          ['extras', 'Extras', 'Off unless you want them.']]) {
         const h = document.createElement('div'); h.className = 'wiz-group';
         const t = document.createElement('div'); t.className = 'wiz-gtitle'; t.textContent = title; h.appendChild(t);
@@ -1176,7 +1187,10 @@ EMBED_JS = r"""<script id="wizard-embed-js">
         }
         box.appendChild(h);
       }
-      grid.parentNode.insertBefore(box, grid);
+      const adv = document.createElement('details'); adv.className = 'wiz-adv';
+      const sm = document.createElement('summary'); sm.textContent = 'Advanced Options'; adv.appendChild(sm);
+      box.className = 'wiz-cols'; adv.appendChild(box);
+      grid.parentNode.insertBefore(adv, grid);
       grid.classList.add('wiz-hidden');  // the page's own boxes stay, hidden, and do the work
       const force = document.getElementById('opt-force_dmd_ini');
       const forceRow = force && force.closest('label');
@@ -1189,6 +1203,17 @@ EMBED_JS = r"""<script id="wizard-embed-js">
         }
       };
       sync(); setInterval(sync, 400);
+    }
+    const exp = document.getElementById('btn-export');
+    if (exp && !exp.dataset.wiz) {  // download the reports (same table as the wizard) instead of writing files somewhere
+      exp.dataset.wiz = '1';
+      exp.textContent = 'Download HTML and CSV reports';
+      exp.addEventListener('click', e => {
+        e.preventDefault(); e.stopImmediatePropagation();
+        for (const u of ['/api/guide/report.html', '/api/guide/report.csv']) {
+          const a = document.createElement('a'); a.href = u; a.download = ''; document.body.appendChild(a); a.click(); a.remove();
+        }
+      }, true);
     }
     document.querySelectorAll('#scan-panel .muted').forEach(el => {
       if (/no files are modified until Step 3/.test(el.textContent)) el.textContent = 'Scanning only reads; nothing is copied until you migrate.';
