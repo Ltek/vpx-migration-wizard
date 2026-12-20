@@ -92,7 +92,7 @@ C:\vPinball\
 
 ### Hardlinks: what to watch for
 
-- While 10.8 and 10.9 are both installed, a linked file is **one file**. A program that edits it in place changes it for both versions. VPX 10.9's own saves are safe (they replace the file), and the migrator copies the files that change during play (`nvram`, `cfg`, `.ini`, `VPReg.stg`, `.info`, `alias.txt`). The risk is other tools: a backglass editor, a PuP-pack editor, a text editor on a `.vbs`. Replace a file (delete and write a new one) instead of editing it in place.
+- Hardlinks move and break nothing: while 10.8 and 10.9 are both installed, the table, script, backglass, ROMs, PuP videos, music and Popper media are **one file** with a name in each version. Changing such a file (for example editing a `.vbs` or a `.directb2s` for 10.9) changes it for 10.8 too, and the change may not work in 10.8. Saving a table from VPX 10.9, or replacing a file with a new download, gives 10.9 its own copy and 10.8 keeps the old one. Table settings, high scores and other files VPX changes (`nvram`, `cfg`, `.ini`, `.nix`, `VPReg.stg`, `.info`, `alias.txt`) are always separate copies.
 - Deleting a file through either name deletes only that name; the data goes when the last name goes.
 - Backup tools that don't know hardlinks store each linked file twice, and a restore brings them back as separate copies (twice the disk space).
 - Hardlinks need one NTFS drive. Have a full backup before the first hardlink run and before deleting 10.8.

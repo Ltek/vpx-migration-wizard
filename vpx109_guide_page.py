@@ -613,10 +613,9 @@ BODY.popper = async (s, el, x) => {
 BODY.migrate = async (s, el, x) => {
   const remote = S.where !== 'cabinet';
   el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose your layout in step 3)')}</code>.</div>
-    <div class="notice small"><strong>With Hardlink:</strong> while 10.8 and 10.9 are both installed, these files are shared by both:
-      the table (<code>.vpx</code>), its script (<code>.vbs</code>), backglass (<code>.directb2s</code>), ROM zips, PuP pack videos, music and Popper media.
-      Do not edit them in place with another program (a backglass editor, a PuP pack editor, a text editor on a <code>.vbs</code>): that changes them for 10.8 too.
-      Replace them with a new file instead. Settings and saves (<code>.ini</code>, <code>.nix</code>, nvram, cfg, high scores, <code>.info</code>) are separate copies: edit those freely.</div>
+    <div class="notice small"><strong>With Hardlink, 10.8 and 10.9 share some files.</strong> Nothing is moved or broken: the table (<code>.vpx</code>), script (<code>.vbs</code>), backglass (<code>.directb2s</code>), ROMs, PuP pack videos, music and Popper media are one file with a name in each version.
+      Changing one of those files (for example editing a script for 10.9) changes it for 10.8 too, and the change may not work in 10.8. Saving a table from VPX 10.9, or replacing a file with a new download, gives 10.9 its own copy, so 10.8 keeps the old one.
+      Table settings, high scores and other files VPX changes (<code>.ini</code>, <code>.nix</code>, nvram, cfg, <code>.info</code>) are always separate copies.</div>
     ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the cabinet.</div>' : ''}
     ${(s.notes || []).length ? `<div class="decision"><h3>Found in your 10.8 Tables folder</h3>
       <table class="issues"><thead><tr><th>What was found</th><th>What it could cause</th><th>What to do</th></tr></thead><tbody>
