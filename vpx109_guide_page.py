@@ -78,7 +78,10 @@ PAGE = r"""<!doctype html>
   .main { margin:4px 0; }
   .below { margin-top:14px; }
   .below:empty { display:none; }
-  details.adv { margin-top:16px; border:1px solid var(--border); border-radius:8px; background:var(--card2); }
+  details.adv, div.advbox { margin-top:16px; border:1px solid var(--border); border-radius:8px; background:var(--card2); }
+  div.advbox > .advhead { padding:9px 12px; font-weight:700; font-size:var(--fs-section); letter-spacing:.06em; text-transform:uppercase; color:var(--accent); border-bottom:1px solid var(--border); }
+  div.advbox > div:last-child { padding:4px 12px 10px; }
+  #post-chk + .adv { margin-top:4px; }
   details.adv > summary { cursor:pointer; padding:9px 12px; font-weight:700; font-size:var(--fs-section); letter-spacing:.06em; text-transform:uppercase; color:var(--accent); }
   details.adv[open] > summary { border-bottom:1px solid var(--border); }
   details.adv > div { padding:4px 12px 10px; }
@@ -319,9 +322,9 @@ async function drawPanel() {
       </div></div>
     ${s.state === 'changed' ? `<div class="notice changed"><strong>This step was done, but something changed since.</strong> Before: ${esc((s.changed_from || 'done').replace(/\.$/, ''))}. Now: ${esc(s.summary)}</div>` : ''}
     ${s.cabinet_only ? `<div class="notice">${S.where === 'remote' ? 'The wizard is running remotely.' : 'The wizard is running on a backup copy.'} This step changes the cabinet itself, so it is switched off here. Do it on the cabinet (run the wizard there), or mark it done below if you did it another way.</div>` : ''}
+    <details class="adv" id="adv" ${advOpen ? 'open' : ''}><summary>Details</summary><div id="adv-body"></div></details>
     <div class="main" id="main"></div>
-    <div class="below" id="below"></div>
-    <details class="adv" id="adv" ${advOpen ? 'open' : ''}><summary>Advanced details</summary><div id="adv-body"></div></details>`;
+    <div class="below" id="below"></div>`;
   drawHead();
   const note = panel.querySelector('#man-note');
   note.value = s.manual ? s.summary.replace(/^Done \(by you\):?\s*/, '').replace(/\.$/, '') : '';
@@ -344,8 +347,20 @@ async function drawPanel() {
     }, true);
   }
   await BODY[s.id](s, parts.main, parts);
-  if (parts.title) panel.querySelector('#adv > summary').textContent = parts.title;
-  if (!parts.adv.innerHTML.trim()) panel.querySelector('#adv').remove();  // nothing extra to say: no empty section
+  // the Details section: under the header unless the step puts it after one of its own parts
+  // (parts.advAfter); parts.always shows it open with no toggle, titled only by parts.title
+  const det = panel.querySelector('#adv');
+  if (!parts.adv.innerHTML.trim()) { det.remove(); return; }  // nothing extra to say: no empty section
+  if (parts.title) det.querySelector('summary').textContent = parts.title;
+  let sec = det;
+  if (parts.always) {
+    sec = document.createElement('div');
+    sec.className = 'adv advbox';
+    sec.innerHTML = (parts.title ? `<div class="advhead">${esc(parts.title)}</div>` : '') + '<div></div>';
+    sec.lastChild.appendChild(parts.adv);
+    det.replaceWith(sec);
+  }
+  if (parts.advAfter) parts.advAfter.after(sec);
 }
 async function render() {
   S = await api('/api/guide/state');
@@ -580,8 +595,8 @@ function drawResults(el, st) {
 /* ---------- step bodies: (step, main, {main, below, adv}) ---------- */
 const BODY = {};
 BODY.before = async (s, el, x) => {
-  el.innerHTML = `<div class="row"><label class="big"><input type="checkbox" id="tick-backup" ${s.backup ? 'checked' : ''}> I have a full backup of the cabinet</label></div>`;
-  x.adv.innerHTML = `<p>Also back up the folder VPX 10.9 will go into, if it already exists. After a hardlink migration, a backup program may store each linked file twice; that is normal.</p>`;
+  el.innerHTML = `<p>Back up all Visual Pinball related folders. Depending on your backup software, it may store hardlinked files twice, this is normal. More advanced backup software will store the file once, even with multiple hardlinks.</p>
+    <div class="row"><label class="big"><input type="checkbox" id="tick-backup" ${s.backup ? 'checked' : ''}> I have a full backup of the cabinet</label></div>`;
   el.querySelector('#tick-backup').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'backup', value:e.target.checked}); await render(); }));
 };
 BODY.cabinet = async (s, el, x) => {
@@ -633,7 +648,7 @@ BODY.layout = async (s, el, x) => {
     <p class="small">Unified is not the old "legacy" layout VPX discourages: every table still gets its own folder and settings stay per VPX version. If VPX 10.9 is already installed, choosing another layout does not move it; the next install goes to the new folders.</p>`;
   const fields = el.querySelector('#lay-fields');
   const drawFields = () => {
-    if (!LAYOUT.kind) { fields.innerHTML = '<p class="muted small">Click a box to choose. The suggested one fits what the wizard found on this PC (what it found is under Advanced details).</p>'; return; }
+    if (!LAYOUT.kind) { fields.innerHTML = '<p class="muted small">Click a box to choose. The suggested one fits what the wizard found on this PC (what it found is under Details).</p>'; return; }
     const v = LAYOUT.vals[LAYOUT.kind], sug = det[LAYOUT.kind];
     const chip = (k, val) => val && val !== v[k] ? `<button type="button" class="chip" data-fill="${k}" data-v="${esc(val)}">Use ${esc(val)}</button>` : '';
     fields.innerHTML = LAYOUT.kind === 'default' ? `
@@ -886,6 +901,7 @@ BODY.popper = async (s, el, x) => {
     <div class="row"><label><input type="checkbox" id="pp-manual-done" ${s.manual_done ? 'checked' : ''}> I added the emulator by hand</label>
       <label><input type="checkbox" id="pp-skip" ${s.skip ? 'checked' : ''}> I don't use Popper</label></div>`;
   x.below.innerHTML = '<div id="pp-out"></div>';
+  x.always = true; x.title = 'Advanced';
   x.adv.innerHTML = `<div class="row"><button id="pp-hide">Hide the old 10.8 emulator in Popper</button>
       <span class="muted small">Only when you no longer launch 10.8 from Popper. Backs up the database first; sets the emulator to hidden, nothing is deleted.</span></div>
     <div class="row"><input type="text" id="pp-restore" placeholder="Backup file to restore (PUPDatabase.db.bak-...)"><button id="pp-restore-go">Restore Popper database</button></div>
@@ -946,7 +962,7 @@ BODY.migrate = async (s, el, x) => {
         <td>${esc(n.risk)}</td><td>${esc(n.fix)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
   x.below.innerHTML = '';
   bindRemaining(el);
-  x.title = 'TABLE INFO DETAILS';
+  x.title = 'Details';
   x.adv.innerHTML = `<p>After a scan, each table row shows:</p><ul>
       <li><span class="stchip st-changed">USER ACTION NEEDED</span> something you have to do or check yourself (download a file, check a setting in VPX 10.9, replace a table).</li>
       <li><span class="stchip st-done">FIXED BY APP</span> something the wizard handles during the migration: nothing for you to do.</li>
@@ -963,6 +979,7 @@ BODY.test = async (s, el, x) => {
   el.innerHTML = `<label class="small"><input type="checkbox" id="aud-after" ${(S.settings || {}).audit_after ? 'checked' : ''}> Audit new tables automatically after a migration</label>`;
   x.below.innerHTML = '<div id="post-chk"></div><div id="tbl-ctl"></div><div id="aud-report"></div><div id="tbl"></div>';
   drawPostChecklist(x.below.querySelector('#post-chk'), await api('/api/guide/post-checklist', {}));
+  x.advAfter = x.below.querySelector('#post-chk');
   x.adv.innerHTML = `<p><strong>Audit</strong> runs VPX 10.9's own check (<code>-Audit</code>) on a table without playing it: script, sound and settings problems show up early. ROM, backglass, PuP, DOF and display problems still need a real play. Close VPX and Popper first, and try one table before <em>Audit all tables</em>. An audit that runs longer than two minutes is stopped and shown as Timed out.</p><p>The wizard sorts what VPX reports: <strong>to check</strong> (may break or misbehave: script errors, sounds that can't be played, a table that loaded empty), <strong>may stutter</strong> (very fast timers, <code>Execute</code> in the script, 4 GiB or more of GPU memory) and <strong>notes</strong> that are safe to ignore on a cabinet (stereo table sounds, storage formats, desktop and VR only). VPX's own error and warning counts include those notes.</p>`;
   el.querySelector('#aud-after').addEventListener('change', e => guard(async () => { await api('/api/guide/setting', {key:'audit_after', value:e.target.checked}); }));
   drawChecklist(x.below);
@@ -1081,6 +1098,7 @@ function drawRows(root) {
 BODY.remove = async (s, el, x) => {
   el.innerHTML = `<div class="row"><button id="rm-run" class="primary">Run the check</button><span class="muted small">Read-only: nothing is moved or deleted.</span></div>`;
   x.below.innerHTML = '<div id="rm-out"></div>';
+  x.advAfter = el.querySelector('.row');
   x.adv.innerHTML = `<p>The check says whether deleting the 10.8 folder would lose or break anything; you delete it yourself. Tip: rename the folder first (for example <em>Visual Pinball (old)</em>), play for a while, then delete it. Renaming it back undoes it.</p>`;
   el.querySelector('#rm-run').addEventListener('click', () => guard(async () => { await api('/api/guide/removal-check', {}); watchJob(async () => { removalResult = await api('/api/guide/removal-result'); await render(); }); }));
   if (!removalResult) removalResult = await api('/api/guide/removal-result').catch(() => null);

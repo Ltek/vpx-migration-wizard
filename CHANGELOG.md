@@ -1,5 +1,14 @@
 # Changelog
 
+## v2026.12.20.40
+
+- Every step: the **Advanced details** section is now called **Details** and sits right under the step's header, in the same style.
+  - Step 2: no Details section. The backup note is above the checkbox: back up all Visual Pinball folders; some backup software stores hardlinked files twice, which is normal.
+  - Step 5 (Popper emulator): the section is called **Advanced** and is always open.
+  - Step 8 (Table Audit & Testing): Details sits right under the after-migration checklist line.
+  - Step 9 (Ready to remove 10.8?): Details sits right under **Run the check**.
+  - Step 7's table-info section is called **Details** too.
+
 ## v2026.12.20.39
 
 - Ready to remove 10.8? VPX's list of recently opened tables (`[RecentDir] TableFileName0`, `1`, …) is no longer a reason to wait: nothing loads it, so it is listed under **Breaks nothing, but points into 10.8**, with a **Fix them now** button.
