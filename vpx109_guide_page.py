@@ -13,14 +13,20 @@ PAGE = r"""<!doctype html>
 <title>VPX Migration Wizard</title>
 <style>
   :root { --bg:#0f131a; --card:#171d27; --card2:#121720; --border:#344158; --text:#f0f4f8; --muted:#aab7c9;
-          --accent:#6cb6ff; --warn:#f0c14b; --err:#ff7b72; --ok:#56d364; --code:#0b0f15; --btn:#252f40; }
+          --accent:#6cb6ff; --warn:#f0c14b; --err:#ff7b72; --ok:#56d364; --code:#0b0f15; --btn:#252f40;
+          /* Ltek design guide roles (CARD_DESIGN_SYSTEM.md): sizes by role, accent headings */
+          --fs-page:22px; --fs-step:21px; --fs-section:14px; --fs-group:15px; --fs-body:15px; --fs-hint:13px; }
   * { box-sizing:border-box; }
   body { margin:0; padding:20px 20px 80px; background:var(--bg); color:var(--text);
          font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; }
   a { color:var(--accent); }
   h1 { margin:0 0 4px; font-size:22px; }
-  h2 { margin:0; font-size:19px; }
-  h3 { margin:0 0 6px; font-size:12px; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); }
+  h2 { margin:0; font-size:var(--fs-step); font-weight:700; color:var(--text); }
+  /* section heading: accent, UPPERCASE, letter-spaced, bold */
+  h3 { margin:0 0 8px; font-size:var(--fs-section); font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--accent); }
+  /* group subtitle: accent, mixed case, semibold, thin divider above (none when first) */
+  h4.sub { margin:12px 0 6px; padding-top:8px; border-top:1px solid var(--border); font-size:var(--fs-group); font-weight:600; color:var(--accent); }
+  h4.sub:first-child { margin-top:0; padding-top:0; border-top:0; }
   .muted { color:var(--muted); }
   .small { font-size:13px; }
   code { background:var(--code); padding:1px 5px; border-radius:4px; font-size:13px; word-break:break-all; }
@@ -28,7 +34,7 @@ PAGE = r"""<!doctype html>
   /* sticky wizard header and step bar */
   #wiz-top { position:sticky; top:0; z-index:6; background:var(--bg); margin:-20px -20px 12px; padding:10px 20px 6px; border-bottom:1px solid var(--border); }
   .toprow { display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px; }
-  .toprow h1 { font-size:19px; margin:0; }
+  .toprow h1 { font-size:var(--fs-page); font-weight:700; margin:0; }
   .toprow h1 .ver { font-size:13px; font-weight:400; color:var(--muted); margin-left:6px; }
   .row.tight { margin:0; }
   .small-btn { padding:4px 10px; font-size:13px; }
@@ -57,7 +63,8 @@ PAGE = r"""<!doctype html>
   .pact { display:flex; flex-direction:column; align-items:flex-end; gap:6px; }
   .pact .r { display:flex; align-items:center; gap:8px; flex-wrap:wrap; justify-content:flex-end; }
   .pact input[type=text] { flex:0 1 190px; min-width:120px; padding:4px 8px; }
-  .phead .num { color:var(--muted); font-size:19px; }
+  .phead .num { color:var(--accent); font-size:var(--fs-step); font-weight:700; }
+  .ptitle .muted { font-size:14px; flex-basis:100%; color:var(--muted); }
   .todo { margin:10px 0 12px; }
   .todo ul.chk { list-style:none; margin:0; padding:0; }
   .todo ul.chk li { display:flex; gap:10px; padding:5px 0; border-bottom:1px solid var(--border); }
@@ -70,7 +77,7 @@ PAGE = r"""<!doctype html>
   .below { margin-top:14px; }
   .below:empty { display:none; }
   details.adv { margin-top:16px; border:1px solid var(--border); border-radius:8px; background:var(--card2); }
-  details.adv > summary { cursor:pointer; padding:9px 12px; font-weight:600; color:var(--muted); }
+  details.adv > summary { cursor:pointer; padding:9px 12px; font-weight:700; font-size:var(--fs-section); letter-spacing:.06em; text-transform:uppercase; color:var(--accent); }
   details.adv[open] > summary { border-bottom:1px solid var(--border); }
   details.adv > div { padding:4px 12px 10px; }
   details.adv .about ul { margin:0; padding-left:18px; } details.adv .about li { margin:3px 0; font-size:13px; color:var(--muted); }
@@ -96,7 +103,7 @@ PAGE = r"""<!doctype html>
   .notice { padding:10px 12px; border-radius:8px; border:1px solid var(--warn); background:#2d2610; margin:10px 0; }
   .nav { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:12px; padding:10px 0; border-top:1px solid var(--border); border-bottom:1px solid var(--border); }
   .nav .spacer { flex:1; }
-  .decision { border:1px solid var(--border); border-radius:8px; padding:10px 12px; margin:8px 0 12px; background:var(--card2); }
+  .decision { border:1px solid var(--border); border-left:3px solid var(--accent); border-radius:8px; padding:12px 14px; margin:10px 0 14px; background:var(--card2); }
   .cards2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:12px; margin:8px 0 12px; }
   .lcard { display:flex; flex-direction:column; gap:6px; text-align:left; font:inherit; color:var(--text); border:2px solid var(--border); border-radius:10px; padding:12px 14px; background:var(--card2); cursor:pointer; }
   .lcard .lh { display:flex; align-items:center; gap:8px; }
@@ -230,7 +237,7 @@ async function gotoStep(id) {
 function drawHead() {
   const s = curStep(); if (!s) return;
   document.getElementById('ptitle').innerHTML = `<span class="num">${stepNo(s.id)}</span><h2>${esc(s.label)}</h2>${chipHtml(s)}<span class="muted">${esc(s.summary)}</span>`;
-  document.getElementById('todo').innerHTML = `<ul class="chk">${s.items.map(i => `<li class="${i.done ? 'on' : ''}"><span class="mk">${i.done ? '\u2713' : '\u25CB'}</span><span><span class="it">${esc(i.text)}</span>${i.hint && !i.done ? `<span class="hint">${esc(i.hint)}</span>` : ''}</span></li>`).join('')}</ul>`;
+  document.getElementById('todo').innerHTML = `<h3>To do</h3><ul class="chk">${s.items.map(i => `<li class="${i.done ? 'on' : ''}"><span class="mk">${i.done ? '\u2713' : '\u25CB'}</span><span><span class="it">${esc(i.text)}</span>${i.hint && !i.done ? `<span class="hint">${esc(i.hint)}</span>` : ''}</span></li>`).join('')}</ul>`;
   const nx = document.getElementById('nav-next');
   if (nx) {
     const ready = s.state === 'done';
@@ -827,7 +834,8 @@ EMBED_CSS = r"""<style id="wizard-embed">
   :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   /* one box per section, no box inside a box */
   .panel { border:1px solid var(--border) !important; background:var(--card) !important; border-radius:10px !important; padding:12px 14px !important; margin-bottom:14px !important; }
-  .panel-header h2 { font-size:17px !important; }
+  .panel-header h2 { font-size:15px !important; font-weight:700 !important; letter-spacing:.06em; text-transform:uppercase; color:var(--accent) !important; }
+  .panel { border-left:3px solid var(--accent) !important; }
   /* folders: one bordered card per folder, two columns */
   #primary-paths, #advanced-paths { display:grid !important; grid-template-columns:repeat(auto-fit,minmax(420px,1fr)) !important; gap:10px !important; }
   #primary-paths .field, #advanced-paths .field { background:var(--card2); border:1px solid var(--border); border-radius:8px; padding:10px 12px; gap:6px !important; }
@@ -843,7 +851,8 @@ EMBED_CSS = r"""<style id="wizard-embed">
   .toggle > span { font-weight:600; }
   .toggle .wiz-desc { display:block; font-weight:400; font-size:13.5px; color:var(--muted); margin-top:2px; }
   .wiz-group { margin:0 0 12px; display:flex; flex-direction:column; gap:6px; }
-  .wiz-gtitle { font-size:15px; font-weight:700; text-transform:uppercase; letter-spacing:.04em; color:var(--text); }
+  .wiz-gtitle { font-size:15px; font-weight:600; color:var(--accent); padding-top:8px; border-top:1px solid var(--border); }
+  .wiz-group:first-child .wiz-gtitle { padding-top:0; border-top:0; }
   .wiz-gsub { font-size:13.5px; color:var(--muted); margin-bottom:2px; }
   .wiz-opt.disabled { opacity:.55; }
   .wiz-hidden { display:none !important; }

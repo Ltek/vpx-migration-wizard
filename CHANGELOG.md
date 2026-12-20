@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.20.21
+
+- Headings follow the Ltek design guide: step titles larger and bold with the step number in the accent colour; the step summary on its own line under the title; section headings (To do, Where is the wizard running?, Cabinet folders, Migration options, Advanced details ...) in the accent colour, UPPERCASE and letter-spaced; group subtitles (Migration Option Exceptions, Extras) in the accent colour, mixed case, with a thin divider; each section box has an accent bar on the left.
+
 ## v2026.12.20.20
 
 - Migrate tables: the scan options are now **Migration options**, in two groups. **Migration Option Exceptions**: unticked means everything is migrated the VPX 10.9 way; tick one only to keep something out (Skip Popper media, Skip Popper Menu media, Skip tables Popper hides, Skip parent ROM zips, Skip DMD positions from 10.8, Start high scores and table saves fresh). **Extras**: off unless you want them (Also scan subfolders, Check every copied file, Make Nixie DMD layouts, Update DMD settings in tables already in 10.9). Each says what it does in plain words.
