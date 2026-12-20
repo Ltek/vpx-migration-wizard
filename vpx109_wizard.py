@@ -943,7 +943,7 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
             {"text": "Popper database found, or Popper not used", "hint": "Found in step 1. No Popper? Tick 'I don't use Popper' below.", "done": bool(db) or skip},
             {"text": "Popper sees VPX 10.9's keys", "hint": keys.get("why", "") + " Update PinUpMenu.exe to v2.0.0.24 or later (link below), or set RawKeyboard = 0.", "done": bool(keys.get("ok"))},
             {"text": "10.9 emulator added and every path checks out", "hint": "Add it below (Automatic, or by hand as 'Visual Pinball X 10.9'), then fix what the check lists.", "done": emu_ok},
-            {"text": "Tables moved to the 10.9 emulator", "hint": "Tick the tables to play in 10.9 below and click Apply. Their media, playlists and play counts move with them.", "done": bool(moved)},
+            {"text": "Tables moved to the 10.9 emulator", "hint": "Tick the tables to play in 10.9 below and click Backup & Apply. Their media, playlists and play counts move with them.", "done": bool(moved)},
         ]
     if sid == "migrate":
         return [

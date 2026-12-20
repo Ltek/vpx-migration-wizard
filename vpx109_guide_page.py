@@ -186,7 +186,12 @@ PAGE = r"""<!doctype html>
   .probs label { font-size:13px; white-space:nowrap; }
   .tag { font-size:12px; padding:1px 7px; border-radius:20px; background:var(--code); border:1px solid var(--border); margin-right:4px; display:inline-block; }
   #migwarn .notice, #popwarn .notice { margin:6px 0; cursor:pointer; }
-  .finding { margin:8px 0; } .finding .row.tight { margin:6px 0 0; }
+  .finding { margin:8px 0; }
+  .skipped { opacity:.4; pointer-events:none; user-select:none; }
+  .ptitle .hskip { flex-basis:100%; font-size:14px; margin-top:2px; cursor:pointer; }
+  .opt.pm-box { cursor:default; } .opt.pm-box > label { cursor:pointer; display:block; }
+  .opt.pm-box:not(.sel):has(input:checked) { border-color:var(--border); background:transparent; }
+  .pm-body { margin-top:8px; } .pm-body .row { margin:4px 0; } .finding .row.tight { margin:6px 0 0; }
   .audrep h2 { font-size:1.3em; margin:4px 0 8px; } .audrep h3 { font-size:1.1em; margin:16px 0 6px; } .audrep h4 { margin:12px 0 4px; }
   .audrep ul { margin:4px 0; padding-left:20px; } .audrep li { margin:2px 0; }
   #banner { display:none; padding:10px 14px; border-radius:8px; margin-bottom:12px; }
@@ -299,7 +304,10 @@ async function gotoStep(id) {
 }
 function drawHead() {
   const s = curStep(); if (!s) return;
-  document.getElementById('ptitle').innerHTML = `<span class="num">${stepNo(s.id)}</span><h2>${esc(s.label)}</h2>${chipHtml(s)}<span class="muted">${esc(s.summary)}</span>`;
+  document.getElementById('ptitle').innerHTML = `<span class="num">${stepNo(s.id)}</span><h2>${esc(s.label)}</h2>${chipHtml(s)}<span class="muted">${esc(s.summary)}</span>`
+    + (s.id === 'popper' ? `<label class="hskip"><input type="checkbox" id="pp-skip" ${s.skip ? 'checked' : ''}> I don't use Popper</label>` : '');
+  const skipBox = document.getElementById('pp-skip');
+  if (skipBox) skipBox.addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_skip', value:e.target.checked}); await render(); }));
   document.getElementById('todo').innerHTML = `<h3>To do</h3><ul class="chk">${s.items.map(i => `<li class="${i.done ? 'on' : ''}"><span class="mk">${i.done ? '\u2713' : '\u25CB'}</span><span><span class="it">${esc(i.text)}</span>${i.hint && !i.done ? `<span class="hint">${esc(i.hint)}</span>` : ''}</span></li>`).join('')}</ul>`;
   const nx = document.getElementById('nav-next');
   if (nx) {
@@ -350,7 +358,7 @@ async function drawPanel() {
   // the Details section: under the header unless the step puts it after one of its own parts
   // (parts.advAfter); parts.always shows it open with no toggle, titled only by parts.title
   const det = panel.querySelector('#adv');
-  if (!parts.adv.innerHTML.trim()) { det.remove(); return; }  // nothing extra to say: no empty section
+  if (!parts.adv.innerHTML.trim()) { det.remove(); if (parts.skipped) [parts.main, parts.below].forEach(n => n.classList.add('skipped')); return; }  // nothing extra to say: no empty section
   if (parts.title) det.querySelector('summary').textContent = parts.title;
   let sec = det;
   if (parts.always) {
@@ -361,6 +369,7 @@ async function drawPanel() {
     det.replaceWith(sec);
   }
   if (parts.advAfter) parts.advAfter.after(sec);
+  if (parts.skipped) [parts.main, parts.below, sec].forEach(n => n && n.classList.add('skipped'));
 }
 async function render() {
   S = await api('/api/guide/state');
@@ -863,10 +872,10 @@ async function drawMove(box, keysBox, adv) {
     <p class="small" style="margin-top:0">Ticked tables play in VPX 10.9: they move to the <strong>Visual Pinball X 10.9</strong> emulator, with their 10.9 file names. Their media, playlists, favorites and play counts move with them. Untick a table to move it back to 10.8. Tables with an Alt Launch EXE (an older VPX) stay on 10.8.</p>
     <div class="small muted">${c.on109 || 0} in 10.9 &middot; ${c.ready || 0} ready to move &middot; ${c.altexe || 0} with an Alt Launch EXE &middot; ${c.missing || 0} not migrated yet${c.other ? ' &middot; ' + c.other + ' other' : ''}</div>
     ${(p.playlists || []).length ? `<div class="small" style="margin-top:6px">The first move also widens ${p.playlists.map(x => '<strong>' + esc(x.name) + '</strong>').join(', ')} to both emulators: <code>${esc(p.playlists[0].new_sql)}</code>, so the playlist keeps every table.</div>` : ''}
+    <div class="row"><button type="button" id="mv-apply" class="primary">Backup &amp; Apply</button><span class="small muted" id="mv-sum"></span></div>
     <div class="row"><input type="text" id="mv-search" placeholder="Search table" value="${esc(MV.text)}" style="flex:0 1 260px">
       <button type="button" id="mv-all" class="btn-outline">Tick all that can move</button><button type="button" id="mv-none" class="btn-outline">Untick all</button></div>
     <div style="max-height:460px;overflow:auto"><table class="fixes"><thead><tr><th>10.9</th><th>Table</th><th>Now</th><th></th></tr></thead><tbody id="mv-rows">${rows()}</tbody></table></div>
-    <div class="row"><button type="button" id="mv-apply" class="primary">Apply</button><span class="small muted" id="mv-sum"></span></div>
     <p class="small warn" style="margin:4px 0 0">Do not run <em>Scan for new games</em> on the 10.9 emulator afterwards: the tables are already in it, and a scan would add them a second time.</p></div>`;
   const sum = () => { const [a, b] = pending(); box.querySelector('#mv-sum').textContent = a || b ? `${a} to move to 10.9, ${b} back to 10.8. Close Popper first; a backup of PUPDatabase.db is made.` : 'Nothing to change.'; box.querySelector('#mv-apply').disabled = !(a || b); };
   const bind = () => box.querySelectorAll('.mvchk').forEach(cb => cb.addEventListener('change', () => { MV.want.set(Number(cb.dataset.id), cb.checked); sum(); }));
@@ -939,15 +948,19 @@ function renderHealth(el, chk) {
 
 BODY.popper = async (s, el, x) => {
   const saved = (S.settings || {}).popper_mode, pmode = saved === 'auto' ? 'auto' : 'manual';
+  const box = (mode, title, hint, body) => `<div class="opt pm-box ${pmode === mode ? 'sel' : ''}" data-mode="${mode}">
+      <label><input type="radio" name="pm" value="${mode}" ${pmode === mode ? 'checked' : ''}> <strong>${title}</strong><span class="muted small"> ${hint}</span></label>
+      <div class="pm-body" ${pmode === mode ? '' : 'hidden'}>${body}</div></div>`;
   el.innerHTML = `<div class="decision"><h3>How should the 10.9 emulator be added?</h3><div class="opts">
-      <label class="opt"><input type="radio" name="pm" value="manual" ${pmode === 'manual' ? 'checked' : ''}> <strong>Manual</strong><span class="muted small"> show me the values, I type them into Popper</span></label>
-      <label class="opt"><input type="radio" name="pm" value="auto" ${pmode === 'auto' ? 'checked' : ''}> <strong>Automatic</strong><span class="muted small"> back up PUPDatabase.db and add one row</span></label></div>
-      <div class="row"><button id="pp-show" class="primary">Show</button></div></div>
-    <div class="row"><label><input type="checkbox" id="pp-manual-done" ${s.manual_done ? 'checked' : ''}> I added the emulator by hand</label>
-      <label><input type="checkbox" id="pp-skip" ${s.skip ? 'checked' : ''}> I don't use Popper</label></div>`;
+      ${box('manual', 'Manual', 'show me the values, I type them into Popper',
+        `<div class="row"><button id="pp-show" class="primary">Show</button><label><input type="checkbox" id="pp-manual-done" ${s.manual_done ? 'checked' : ''}> I added the emulator by hand</label></div><div id="pp-manual-out"></div>`)}
+      ${box('auto', 'Automatic', 'back up PUPDatabase.db and add or update one row',
+        `<div class="row"><label><input type="checkbox" id="pp-confirm" disabled> I reviewed the before/after</label><button id="pp-apply" class="primary" disabled>Back up and write</button></div><div id="pp-auto-out"></div>`)}
+    </div></div>`;
   el.insertAdjacentHTML('afterbegin', '<div id="pp-keys"></div>');
-  x.below.innerHTML = '<div id="pp-out"></div><div id="pp-check"></div><div id="pp-move"></div>';
+  x.below.innerHTML = '<div id="pp-check"></div><div id="pp-move"></div>';
   x.always = true; x.title = 'Advanced';
+  x.skipped = !!s.skip;
   x.adv.innerHTML = `<div class="row"><button id="pp-back-all">Move every table back to 10.8</button>
       <span class="muted small">Puts each moved table back on the 10.8 emulator with its old file name, and the playlists back as they were. A backup is made first.</span></div>
     <div class="row"><button id="pp-hide">Hide the old 10.8 emulator in Popper</button>
@@ -955,28 +968,30 @@ BODY.popper = async (s, el, x) => {
     <div class="row"><input type="text" id="pp-restore" placeholder="Backup file to restore (PUPDatabase.db.bak-...)"><button id="pp-restore-go">Restore Popper database</button></div>
     <div class="muted small">Restoring needs Popper closed; the file it replaces is kept.</div>`;
   const mode = () => el.querySelector('input[name=pm]:checked').value;
+  const loadPlan = async () => {
+    const out = el.querySelector('#pp-auto-out'), c = el.querySelector('#pp-confirm'), a = el.querySelector('#pp-apply');
+    popperPlan = await api('/api/guide/popper-plan', {});
+    c.checked = false; a.disabled = true; c.disabled = !popperPlan.can_auto;
+    out.innerHTML = `<pre>${esc(popperPlan.text)}</pre>` + (popperPlan.can_auto ? '' : '<p class="warn">Not automatic here; use the manual values.</p>');
+  };
   el.querySelectorAll('input[name=pm]').forEach(r => r.addEventListener('change', () => guard(async () => {
     await api('/api/guide/setting', {key:'popper_mode', value:mode()});
     S.settings = Object.assign(S.settings || {}, {popper_mode: mode()});
-    x.below.querySelector('#pp-out').innerHTML = '';
-    el.querySelector('#pp-show').click();
+    el.querySelectorAll('.pm-box').forEach(b => { const on = b.dataset.mode === mode(); b.classList.toggle('sel', on); b.querySelector('.pm-body').hidden = !on; });
+    if (mode() === 'auto') await loadPlan();
   })));
   el.querySelector('#pp-show').addEventListener('click', () => guard(async () => {
-    const out = x.below.querySelector('#pp-out');
-    if (mode() === 'manual') {
-      const r = await api('/api/guide/popper-manual', {});
-      out.innerHTML = '<p>In Popper: Setup &rarr; Emulators &rarr; add:</p><table><tbody>' + Object.entries(r.values).map(([k, v]) => `<tr><td>${esc(k)}</td><td><code>${esc(v)}</code></td></tr>`).join('') + '</tbody></table><p class="muted small">Name it exactly <strong>Visual Pinball X 10.9</strong>, then tick <em>I added the emulator by hand</em> and move your tables to it below. Do not run <em>Scan for new games</em> on it: that adds every table a second time.</p>';
-    } else {
-      popperPlan = await api('/api/guide/popper-plan', {});
-      out.innerHTML = `<pre>${esc(popperPlan.text)}</pre>` + (popperPlan.can_auto ? `<div class="row"><label><input type="checkbox" id="pp-confirm"> I reviewed the before/after</label><button id="pp-apply" class="primary" disabled>Back up and write</button></div>` : '<p class="warn">Not automatic here; use the manual values.</p>');
-      const c = out.querySelector('#pp-confirm'), a = out.querySelector('#pp-apply');
-      if (c) { c.addEventListener('change', () => a.disabled = !c.checked);
-        a.addEventListener('click', () => guard(async () => { const r = await api('/api/guide/popper-apply', {confirm:true, digest:popperPlan.digest}); banner(r.message, 'ok'); await render(); })); }
-    }
+    const r = await api('/api/guide/popper-manual', {});
+    el.querySelector('#pp-manual-out').innerHTML = '<p>In Popper: Setup &rarr; Emulators &rarr; add:</p><table><tbody>' + Object.entries(r.values).map(([k, v]) => `<tr><td>${esc(k)}</td><td><code>${esc(v)}</code></td></tr>`).join('') + '</tbody></table><p class="muted small">Name it exactly <strong>Visual Pinball X 10.9</strong>, then tick <em>I added the emulator by hand</em> and move your tables to it below. Do not run <em>Scan for new games</em> on it: that adds every table a second time.</p>';
+  }));
+  el.querySelector('#pp-confirm').addEventListener('change', e => { el.querySelector('#pp-apply').disabled = !e.target.checked; });
+  el.querySelector('#pp-apply').addEventListener('click', () => guard(async () => {
+    const r = await api('/api/guide/popper-apply', {confirm:true, digest:popperPlan.digest}); banner(r.message, 'ok'); await render();
   }));
   el.querySelector('#pp-manual-done').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_manual', value:e.target.checked}); await render(); }));
-  if (saved && S.paths.source_popper_db) el.querySelector('#pp-show').click();  // show what the saved choice shows (reading only)
-  el.querySelector('#pp-skip').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_skip', value:e.target.checked}); await render(); }));
+  if (saved && S.paths.source_popper_db && !s.skip) {  // show what the saved choice shows (reading only)
+    if (pmode === 'auto') await loadPlan().catch(() => {}); else el.querySelector('#pp-show').click();
+  }
   x.adv.querySelector('#pp-hide').addEventListener('click', () => guard(async () => {
     if (!confirm('Hide the 10.8 Visual Pinball emulator in Popper? Popper must be closed. A backup is made first.')) return;
     const r = await api('/api/guide/popper-hide-old', {confirm:true}); banner('Hidden: ' + r.hidden.join(', ') + '. Backup: ' + r.backup, 'ok');

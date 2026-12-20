@@ -1,5 +1,11 @@
 # Changelog
 
+## v2026.12.20.43
+
+- PinUP Popper: **I don't use Popper** sits under the step's title. Ticked, the rest of the page is greyed out, the step is Done and Next turns green.
+- PinUP Popper, "How should the 10.9 emulator be added?": **Show** and **I added the emulator by hand** are inside the Manual box; **I reviewed the before/after** and **Back up and write** are inside the Automatic box, with the before/after below them. Picking Automatic shows its before/after straight away.
+- PinUP Popper, Tables in 10.9: the button is now **Backup & Apply**, above the search box.
+
 ## v2026.12.20.42
 
 - New step order: 5 Migrate tables, 6 VPX Health Check, 7 **PinUP Popper**. The Health Check comes after migrating (its folder check sees the real tables) and before Popper (a table launched from Popper only looks right once `VPinballX.ini` does). Your progress carries over.
