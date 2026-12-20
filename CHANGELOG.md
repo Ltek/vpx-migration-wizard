@@ -1,8 +1,8 @@
 # Changelog
 
-## v2026.12.20.28 (branch native-steps, for testing)
+## v2026.12.20.28
 
-- Same as 2026.12.20.27 on main, with the native steps 1 and 7.
+- Steps 1 and 7 are now the wizard's own pages (tested on the cabinet), on main too. The old page inside step 7 is no longer used. Everything from 2026.12.20.27 is included.
 
 ## v2026.12.20.27
 
