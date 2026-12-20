@@ -398,6 +398,7 @@ def plan_popper(
     put("EmuLaunchDir", layout.root)
     put("DirGames", layout.tables)
     put("DirRoms", "")
+    put("KeepDisplays", "")  # nailbuster: blank for 10.9, which draws its own DMD/FullDMD underlays
     if popper_media_visual_pinball:
         put("DirMedia", popper_media_visual_pinball)
     # subfolder scan: any column that says so; keep the template's type (0/1 or 'true')
@@ -901,7 +902,7 @@ def apply_popper(
         raise OSError(f"{problem}. The backup {backup.name} was put back; nothing is changed.")
     return backup, (
         f"{'Updated' if plan.mode == 'update' else 'Added'} the '{EMU_NAME}' emulator. Backup: {backup}. "
-        "In Popper run Games Manager > Scan for new games on the new emulator."
+        "Then move your tables to it in this step (no Scan for new games: that would add every table a second time)."
     )
 
 

@@ -11175,6 +11175,7 @@ def run_self_test() -> int:
     vpx109_wizard.self_test(sys.modules[__name__])
     vpx109_audit.self_test(sys.modules[__name__])
     __import__("vpx109_audit_report").self_test()
+    __import__("vpx109_popper_move").self_test()
     print("self-test passed")
     return 0
 

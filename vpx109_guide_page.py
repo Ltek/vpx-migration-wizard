@@ -270,15 +270,15 @@ function drawMigWarn() {
   if (!box) return;
   if (!rem.length || !m.migrated) { box.innerHTML = ''; return; }
   const names = rem.slice(0, 3).map(r => r.stem).join(', ') + (rem.length > 3 ? ` and ${rem.length - 3} more` : '');
-  box.innerHTML = `<div class="notice" title="Open step 7"><strong>${m.migrated} of ${m.total} tables migrated. ${rem.length} not migrated yet:</strong> ${esc(names)}. <span class="muted">Step 7 lists why; migrate or leave out each one.</span></div>`;
+  box.innerHTML = `<div class="notice" title="Open step 5"><strong>${m.migrated} of ${m.total} tables migrated. ${rem.length} not migrated yet:</strong> ${esc(names)}. <span class="muted">Step 5 lists why; migrate or leave out each one.</span></div>`;
   box.firstChild.addEventListener('click', () => gotoStep('migrate'));
 }
 function drawPopWarn() {
   const p = S.steps.find(x => x.id === 'popper') || {}, st = p.stale || [], box = document.getElementById('popwarn');
   if (!box) return;
   if (!st.length) { box.innerHTML = ''; return; }
-  box.innerHTML = `<div class="notice" title="Open the VPX Health Check"><strong>The 10.9 emulator in Popper has ${st.length} path${st.length === 1 ? '' : 's'} to fix:</strong> ${esc(st.slice(0, 3).join('; '))}${st.length > 3 ? ` and ${st.length - 3} more` : ''}. <span class="muted">The VPX Health Check lists them and fixes the ones the wizard wrote.</span></div>`;
-  box.firstChild.addEventListener('click', () => gotoStep('settings'));
+  box.innerHTML = `<div class="notice" title="Open the PinUP Popper step"><strong>The 10.9 emulator in Popper has ${st.length} path${st.length === 1 ? '' : 's'} to fix:</strong> ${esc(st.slice(0, 3).join('; '))}${st.length > 3 ? ` and ${st.length - 3} more` : ''}. <span class="muted">The PinUP Popper step lists them and fixes the ones the wizard wrote.</span></div>`;
+  box.firstChild.addEventListener('click', () => gotoStep('popper'));
 }
 function drawSummary() {
   const p = S.paths, cfg = S.settings || {}, st = id => (S.steps.find(x => x.id === id) || {});
@@ -371,7 +371,7 @@ async function render() {
   }
   drawBar(); drawSummary(); await drawPanel();
 }
-/* ---------- native scan & migrate (steps 1 and 7): the migrator's own API ---------- */
+/* ---------- native scan & migrate (steps 1 and 5): the migrator's own API ---------- */
 const OPT_GROUPS = __OPTGROUPS__;
 let MIG = {state:null, filter:'all', q:'', sel:new Set(), loaded:false, sort:'name'};
 
@@ -460,7 +460,7 @@ async function pickPath(kind, start) {
   });
 }
 
-/* ----- options, scan and migrate (step 7) ----- */
+/* ----- options, scan and migrate (step 5) ----- */
 function optionRows(opts, locked) {
   const row = ([key, inverted, label, what]) => {
     const on = inverted ? !opts[key] : !!opts[key];
@@ -788,7 +788,7 @@ BODY.settings = async (s, el, x) => {
       ${saved.screens ? `<div class="small ok">\u2713 Saved: ${esc((DISPLAY.advice || {}).summary || '')}</div>` : '<div class="small warn">Pick your setup to finish this item.</div>'}
     </div>
     <div class="row"><button id="st-check" class="primary">Run the VPX Health Check</button></div>`;
-  x.below.innerHTML = '<div id="st-problems"></div><div id="st-popper"></div><div id="st-clean"></div><div id="st-out"></div>';
+  x.below.innerHTML = '<div id="st-problems"></div><div id="st-clean"></div><div id="st-out"></div>';
   const fitem = (s.items || []).find(i => (i.problems || []).length);
   if (fitem) {  // right under the To do list: it is the first thing to fix
     el.insertAdjacentHTML('afterbegin', '<div id="st-folders"></div>');
@@ -809,9 +809,7 @@ BODY.settings = async (s, el, x) => {
   const probs = (DISPLAY.advice || {}).problems || [];
   if (probs.length) x.below.querySelector('#st-problems').innerHTML = `<div class="decision"><h3>Display settings that do not match your screens</h3><table class="issues"><thead><tr><th>Found</th><th>What to do</th></tr></thead><tbody>${probs.map(p => `<tr><td>${esc(p.what)}</td><td>${esc(p.fix)}</td></tr>`).join('')}</tbody></table></div>`;
   drawClean(x.below.querySelector('#st-clean'), await api('/api/guide/ini-clean-scan', {}));
-  drawPopperCheck(x.below.querySelector('#st-popper'), await api('/api/guide/popper-check', {}));
   el.querySelector('#st-check').addEventListener('click', () => guard(async () => {
-    drawPopperCheck(x.below.querySelector('#st-popper'), await api('/api/guide/popper-check', {shares: true}));
     const res = await api('/api/check-vpx109-ini', {ini_path:'', paths:{vpx109_root:S.paths.vpx109_root, vpx109_pref_path:S.paths.vpx109_pref_path}});
     renderHealth(x.below.querySelector('#st-out'), res.vpx109_ini_check);
   }));
@@ -832,7 +830,9 @@ function drawPopperCheck(el, r) {
       : `<p class="ok" style="margin-top:0">\u2713 Every path points at the 10.9 install and is written correctly${S.where === 'cabinet' ? ', and the local folders are there' : ''}.</p>`}
     ${shares && shares.length ? `<table class="fixes"><thead><tr><th>Network share (Popper's Network tab)</th><th>Path now</th><th>From this PC</th></tr></thead><tbody>
       ${shares.map(x => `<tr><td>${esc(x.label)}</td><td class="kv">${esc(x.path)}</td><td>${opens(x.opens)}</td></tr>`).join('')}</tbody></table>`
-      : shares ? '' : '<p class="small muted">Run the VPX Health Check to also test that the network shares open from this PC.</p>'}</div>`;
+      : shares ? '' : '<div class="row"><button type="button" id="pc-shares" class="btn-outline">Test the network shares</button><span class="small muted">Tries to open each share in the emulator from this PC (5 seconds at most each).</span></div>'}</div>`;
+  const sh = el.querySelector('#pc-shares');
+  if (sh) sh.addEventListener('click', () => guard(async () => { drawPopperCheck(el, await api('/api/guide/popper-check', {shares: true})); }));
   const fix = el.querySelector('#pc-fix');
   if (fix) fix.addEventListener('click', () => guard(async () => {
     if (!confirm('Fix the Visual Pinball X 10.9 emulator in Popper? Popper must be closed. A backup of PUPDatabase.db is made first.')) return;
@@ -841,6 +841,51 @@ function drawPopperCheck(el, r) {
     const res = await api('/api/guide/popper-apply', {confirm: true, digest: plan.digest});
     banner(res.message, 'ok'); await render();
   }));
+}
+const MV = {plan: null, want: new Map(), text: ''};
+async function drawMove(box, keysBox, adv) {
+  const p = MV.plan = await api('/api/guide/popper-move-plan', {});
+  const k = p.keys || {};
+  keysBox.innerHTML = k.ok ? `<div class="small ok" style="margin-bottom:8px">\u2713 Popper sees VPX 10.9's keys. ${esc(k.why || '')}</div>`
+    : `<div class="notice"><strong>Popper may not see your keys while VPX 10.9 runs.</strong> ${esc(k.why || '')} VPX 10.9 reads the keyboard at a low level, so older Popper misses key presses and does not come back after a table.
+       Update <code>PinUpMenu.exe</code> to v2.0.0.24 or later (<a href="${esc(k.update_url || '')}" target="_blank" rel="noopener">download</a>, unblock the ZIP and copy it over the one in <code>${esc((k.exe || '').replace(/[\\/][^\\/]*$/, '') || 'PinUPSystem')}</code>), or set <code>RawKeyboard = 0</code> under <code>[Input]</code> in VPinballX.ini. <a href="${esc(k.page || '')}" target="_blank" rel="noopener">Popper's VPX 10.9 page</a></div>`;
+  if (!p.ok) { box.innerHTML = `<div class="decision"><h3>Tables in 10.9</h3><p class="muted small" style="margin:0">${esc(p.reason || 'Not available.')}</p></div>`; return; }
+  const games = p.games || [], c = p.counts || {};
+  MV.want = new Map(games.map(g => [g.id, g.on === '10.9']));
+  const NOTE = {ready: '', on109: '', altexe: 'warn', missing: 'muted', other: 'muted'};
+  const rows = () => games.filter(g => !MV.text || (g.display + ' ' + g.file).toLowerCase().includes(MV.text)).map(g => {
+    const can = g.status === 'ready' || g.status === 'on109';
+    return `<tr><td class="ck"><input type="checkbox" class="mvchk" data-id="${g.id}" ${MV.want.get(g.id) ? 'checked' : ''} ${can ? '' : 'disabled'} aria-label="${esc(g.display)}"></td>
+      <td><strong>${esc(g.display)}</strong><div class="small muted kv">${esc(g.file)}</div></td><td>${g.on === '10.9' ? '<span class="ok">10.9</span>' : '10.8'}</td>
+      <td class="small ${NOTE[g.status] || ''}">${esc(g.status === 'ready' || g.status === 'on109' ? '' : g.why)}</td></tr>`; }).join('') || '<tr><td colspan="4" class="muted">Nothing matches.</td></tr>';
+  const pending = () => { let a = 0, b = 0; for (const g of games) { const w = MV.want.get(g.id); if (w && g.on === '10.8') a++; if (!w && g.on === '10.9') b++; } return [a, b]; };
+  box.innerHTML = `<div class="decision"><h3>Tables in 10.9</h3>
+    <p class="small" style="margin-top:0">Ticked tables play in VPX 10.9: they move to the <strong>Visual Pinball X 10.9</strong> emulator, with their 10.9 file names. Their media, playlists, favorites and play counts move with them. Untick a table to move it back to 10.8. Tables with an Alt Launch EXE (an older VPX) stay on 10.8.</p>
+    <div class="small muted">${c.on109 || 0} in 10.9 &middot; ${c.ready || 0} ready to move &middot; ${c.altexe || 0} with an Alt Launch EXE &middot; ${c.missing || 0} not migrated yet${c.other ? ' &middot; ' + c.other + ' other' : ''}</div>
+    ${(p.playlists || []).length ? `<div class="small" style="margin-top:6px">The first move also widens ${p.playlists.map(x => '<strong>' + esc(x.name) + '</strong>').join(', ')} to both emulators: <code>${esc(p.playlists[0].new_sql)}</code>, so the playlist keeps every table.</div>` : ''}
+    <div class="row"><input type="text" id="mv-search" placeholder="Search table" value="${esc(MV.text)}" style="flex:0 1 260px">
+      <button type="button" id="mv-all" class="btn-outline">Tick all that can move</button><button type="button" id="mv-none" class="btn-outline">Untick all</button></div>
+    <div style="max-height:460px;overflow:auto"><table class="fixes"><thead><tr><th>10.9</th><th>Table</th><th>Now</th><th></th></tr></thead><tbody id="mv-rows">${rows()}</tbody></table></div>
+    <div class="row"><button type="button" id="mv-apply" class="primary">Apply</button><span class="small muted" id="mv-sum"></span></div>
+    <p class="small warn" style="margin:4px 0 0">Do not run <em>Scan for new games</em> on the 10.9 emulator afterwards: the tables are already in it, and a scan would add them a second time.</p></div>`;
+  const sum = () => { const [a, b] = pending(); box.querySelector('#mv-sum').textContent = a || b ? `${a} to move to 10.9, ${b} back to 10.8. Close Popper first; a backup of PUPDatabase.db is made.` : 'Nothing to change.'; box.querySelector('#mv-apply').disabled = !(a || b); };
+  const bind = () => box.querySelectorAll('.mvchk').forEach(cb => cb.addEventListener('change', () => { MV.want.set(Number(cb.dataset.id), cb.checked); sum(); }));
+  const redraw = () => { box.querySelector('#mv-rows').innerHTML = rows(); bind(); sum(); };
+  box.querySelector('#mv-search').addEventListener('input', e => { MV.text = e.target.value.toLowerCase(); redraw(); });
+  box.querySelector('#mv-all').addEventListener('click', () => { games.forEach(g => { if (g.status === 'ready' || g.status === 'on109') MV.want.set(g.id, true); }); redraw(); });
+  box.querySelector('#mv-none').addEventListener('click', () => { games.forEach(g => MV.want.set(g.id, false)); redraw(); });
+  const apply = (to109, to108) => guard(async () => {
+    if (!confirm(`Move ${to109.length} table(s) to 10.9 and ${to108.length} back to 10.8 in Popper? Popper must be closed. A backup of PUPDatabase.db is made first.`)) return;
+    const r = await api('/api/guide/popper-move', {to_109: to109, to_108: to108, confirm: true});
+    banner(r.message, 'ok'); await render();
+  });
+  box.querySelector('#mv-apply').addEventListener('click', () => {
+    const a = games.filter(g => MV.want.get(g.id) && g.on === '10.8').map(g => g.id), b = games.filter(g => !MV.want.get(g.id) && g.on === '10.9').map(g => g.id);
+    apply(a, b);
+  });
+  const ba = adv.querySelector('#pp-back-all');
+  if (ba) { ba.disabled = !c.on109; ba.addEventListener('click', () => apply([], games.filter(g => g.on === '10.9').map(g => g.id))); }
+  bind(); sum();
 }
 function drawClean(el, r) {
   const f = (r && r.findings) || [];
@@ -900,10 +945,13 @@ BODY.popper = async (s, el, x) => {
       <div class="row"><button id="pp-show" class="primary">Show</button></div></div>
     <div class="row"><label><input type="checkbox" id="pp-manual-done" ${s.manual_done ? 'checked' : ''}> I added the emulator by hand</label>
       <label><input type="checkbox" id="pp-skip" ${s.skip ? 'checked' : ''}> I don't use Popper</label></div>`;
-  x.below.innerHTML = '<div id="pp-out"></div>';
+  el.insertAdjacentHTML('afterbegin', '<div id="pp-keys"></div>');
+  x.below.innerHTML = '<div id="pp-out"></div><div id="pp-check"></div><div id="pp-move"></div>';
   x.always = true; x.title = 'Advanced';
-  x.adv.innerHTML = `<div class="row"><button id="pp-hide">Hide the old 10.8 emulator in Popper</button>
-      <span class="muted small">Only when you no longer launch 10.8 from Popper. Backs up the database first; sets the emulator to hidden, nothing is deleted.</span></div>
+  x.adv.innerHTML = `<div class="row"><button id="pp-back-all">Move every table back to 10.8</button>
+      <span class="muted small">Puts each moved table back on the 10.8 emulator with its old file name, and the playlists back as they were. A backup is made first.</span></div>
+    <div class="row"><button id="pp-hide">Hide the old 10.8 emulator in Popper</button>
+      <span class="muted small">Only when no table launches from it any more. Backs up the database first; sets the emulator to hidden, nothing is deleted.</span></div>
     <div class="row"><input type="text" id="pp-restore" placeholder="Backup file to restore (PUPDatabase.db.bak-...)"><button id="pp-restore-go">Restore Popper database</button></div>
     <div class="muted small">Restoring needs Popper closed; the file it replaces is kept.</div>`;
   const mode = () => el.querySelector('input[name=pm]:checked').value;
@@ -917,7 +965,7 @@ BODY.popper = async (s, el, x) => {
     const out = x.below.querySelector('#pp-out');
     if (mode() === 'manual') {
       const r = await api('/api/guide/popper-manual', {});
-      out.innerHTML = '<p>In Popper: Setup &rarr; Emulators &rarr; add:</p><table><tbody>' + Object.entries(r.values).map(([k, v]) => `<tr><td>${esc(k)}</td><td><code>${esc(v)}</code></td></tr>`).join('') + '</tbody></table><p class="muted small">Then Games Manager &rarr; Scan for new games on the new emulator.</p>';
+      out.innerHTML = '<p>In Popper: Setup &rarr; Emulators &rarr; add:</p><table><tbody>' + Object.entries(r.values).map(([k, v]) => `<tr><td>${esc(k)}</td><td><code>${esc(v)}</code></td></tr>`).join('') + '</tbody></table><p class="muted small">Name it exactly <strong>Visual Pinball X 10.9</strong>, then tick <em>I added the emulator by hand</em> and move your tables to it below. Do not run <em>Scan for new games</em> on it: that adds every table a second time.</p>';
     } else {
       popperPlan = await api('/api/guide/popper-plan', {});
       out.innerHTML = `<pre>${esc(popperPlan.text)}</pre>` + (popperPlan.can_auto ? `<div class="row"><label><input type="checkbox" id="pp-confirm"> I reviewed the before/after</label><button id="pp-apply" class="primary" disabled>Back up and write</button></div>` : '<p class="warn">Not automatic here; use the manual values.</p>');
@@ -933,6 +981,10 @@ BODY.popper = async (s, el, x) => {
     if (!confirm('Hide the 10.8 Visual Pinball emulator in Popper? Popper must be closed. A backup is made first.')) return;
     const r = await api('/api/guide/popper-hide-old', {confirm:true}); banner('Hidden: ' + r.hidden.join(', ') + '. Backup: ' + r.backup, 'ok');
   }));
+  if (S.paths.source_popper_db && !s.skip) {
+    drawPopperCheck(x.below.querySelector('#pp-check'), await api('/api/guide/popper-check', {}));
+    await drawMove(x.below.querySelector('#pp-move'), el.querySelector('#pp-keys'), x.adv);
+  }
   x.adv.querySelector('#pp-restore-go').addEventListener('click', () => guard(async () => {
     const f = x.adv.querySelector('#pp-restore').value.trim();
     if (!f || !confirm('Put this backup back as PUPDatabase.db?')) return;
@@ -987,10 +1039,10 @@ BODY.test = async (s, el, x) => {
 };
 function drawPostChecklist(el, r) {
   const items = (r && r.items) || [];
-  if (!items.length) { el.innerHTML = r && !r.scanned ? '<p class="muted small">The after-migration checklist appears here once you have scanned your tables in step 7.</p>' : ''; return; }
+  if (!items.length) { el.innerHTML = r && !r.scanned ? '<p class="muted small">The after-migration checklist appears here once you have scanned your tables in step 5.</p>' : ''; return; }
   const done = items.filter(i => i.done).length;
   el.innerHTML = `<div class="decision"><h3>After migrating: check these (${done} of ${items.length} done)</h3>
-    <p class="small muted" style="margin-top:0">From your last scan. Installing, the settings, DOF and the Popper emulator are steps 4 to 6, so they are not repeated here.</p>
+    <p class="small muted" style="margin-top:0">From your last scan. Installing, the settings and PinUP Popper are steps 4, 6 and 7, so they are not repeated here.</p>
     ${items.map(i => `<label class="opt"><input type="checkbox" class="postchk" data-id="${esc(i.id)}" ${i.done ? 'checked' : ''}> <span>${i.html}</span></label>`).join('')}</div>`;
   el.querySelectorAll('.postchk').forEach(c => c.addEventListener('change', () => guard(async () => drawPostChecklist(el, await api('/api/guide/post-tick', {id: c.dataset.id, value: c.checked})))));
 }
@@ -1106,7 +1158,7 @@ BODY.remove = async (s, el, x) => {
 };
 function drawRemoval(el, r) {
   const sec = (title, n, inner, open) => `<details ${open ? 'open' : ''}><summary><strong>${esc(title)}</strong> <span class="muted">(${n})</span></summary>${inner}</details>`;
-  const ACT = {'popper-hide-old': 'Hide the 10.8 emulator in Popper', 'ini-fix-folders': 'Fix them now'};
+  const ACT = {'goto-popper': 'Open the PinUP Popper step', 'ini-fix-folders': 'Fix them now'};
   const fixText = t => esc(t).replace(/ (\d)\. /g, '<br>$1. ').replace(/^1\. /, '1. ');
   const finds = (list, why = true) => list.map(f => `<div class="small finding"><code>${esc(f.where)}</code>: ${esc(f.detail)}${f.fix && why ? `<div class="muted">${fixText(f.fix)}</div>` : ''}${f.action && ACT[f.action] && f.action !== 'ini-fix-folders' ? `<div class="row tight"><button type="button" class="btn-green rm-act" data-a="${esc(f.action)}">${ACT[f.action]}</button></div>` : ''}</div>`).join('');
   const minor = r.minor || [];
@@ -1125,11 +1177,7 @@ function drawRemoval(el, r) {
   if (f) f.addEventListener('input', () => el.querySelector('#rm-groups').innerHTML = groupsHtml(r.only_groups, f.value.toLowerCase()));
   el.querySelectorAll('.rm-act').forEach(b => b.addEventListener('click', () => guard(async () => {
     let res;
-    if (b.dataset.a === 'popper-hide-old') {
-      if (!confirm('Hide the 10.8 Visual Pinball emulator in Popper? Popper must be closed. A backup is made first; nothing is deleted.')) return;
-      res = await api('/api/guide/popper-hide-old', {confirm: true});
-      banner('Hidden in Popper: ' + res.hidden.join(', ') + '. Backup: ' + res.backup + '. Run the check again to update this list.', 'ok');
-    } else {
+    if (b.dataset.a === 'goto-popper') { gotoStep('popper'); return; } else {
       res = await api('/api/guide/ini-fix-folders', {});
       banner((res.message || 'Done.') + ' Run the check again to update this list.', 'ok');
     }

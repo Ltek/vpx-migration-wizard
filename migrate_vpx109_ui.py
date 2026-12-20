@@ -3894,7 +3894,7 @@ def run_ui_self_test() -> int:
                 state.paths["dest_tables"] = str(wiz_root / "Tables")
             gstate = json.loads(urllib.request.urlopen(base + "/api/guide/state").read().decode("utf-8"))
             assert [st["id"] for st in gstate["steps"]] == [
-                "cabinet", "before", "layout", "install", "popper", "settings", "migrate", "test", "remove"
+                "cabinet", "before", "layout", "install", "migrate", "settings", "popper", "test", "remove"
             ], gstate["steps"]
             assert gstate["where"] == "cabinet" and all(st["items"] and st["gather"] and st["decide"] for st in gstate["steps"])
             # remote run: the steps that change the cabinet are refused over HTTP too

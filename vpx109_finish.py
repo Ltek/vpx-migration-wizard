@@ -339,9 +339,14 @@ def popper_pointers(db: Path, folders: list[Path], tables_dir: str) -> list[Find
     try:
         cur = con.execute("SELECT * FROM Emulators")
         names = [d[0] for d in cur.description]
+        try:
+            per_emu = dict(con.execute("SELECT EMUID, COUNT(*) FROM Games GROUP BY EMUID").fetchall())
+        except sqlite3.Error:
+            per_emu = {}
         for row in cur.fetchall():
             r = dict(zip(names, row))
             ename = str(r.get("EmuName") or "")
+            n_games = per_emu.get(r.get("EMUID"), 0)
             for col in ("EmuLaunchDir", "DirGames", "DirRoms"):
                 val = str(r.get(col) or "")
                 hits = _text_mentions(val, folders)
@@ -349,10 +354,11 @@ def popper_pointers(db: Path, folders: list[Path], tables_dir: str) -> list[Find
                     out.append(
                         Finding(
                             f"Popper emulator '{ename}' ({col})",
-                            f"{val} (inside {hits[0]})",
-                            "Hide this emulator in Popper before deleting 10.8 (the button below does it after a backup), "
-                            "or disable it in Popper's setup.",
-                            "popper-hide-old" if ename.strip() != pop_emu_name() else "",
+                            f"{val} (inside {hits[0]})" + (f"; {n_games} table(s) still launch from it" if n_games else ""),
+                            ("Move its tables to 10.9 in the PinUP Popper step, then hide it there (a backup first), "
+                             "or disable it in Popper's setup." if n_games else
+                             "No table launches from it any more: hide it in the PinUP Popper step, or disable it in Popper's setup."),
+                            "goto-popper" if ename.strip() != pop_emu_name() else "",
                         )
                     )
                     break
@@ -855,7 +861,7 @@ def self_test() -> None:
         con.commit()
         con.close()
         pp = popper_pointers(pdb, [bal / "VisualPinball"], str(bal / "Tables"))
-        assert [(f.where.split("'")[1], f.action) for f in pp] == [("Visual Pinball X", "popper-hide-old"), ("Visual Pinball X 10.9", "")], pp
+        assert [(f.where.split("'")[1], f.action) for f in pp] == [("Visual Pinball X", "goto-popper"), ("Visual Pinball X 10.9", "")], pp
     print("vpx109_finish self-test passed")
 
 

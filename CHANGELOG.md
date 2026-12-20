@@ -1,5 +1,17 @@
 # Changelog
 
+## v2026.12.20.42
+
+- New step order: 5 Migrate tables, 6 VPX Health Check, 7 **PinUP Popper**. The Health Check comes after migrating (its folder check sees the real tables) and before Popper (a table launched from Popper only looks right once `VPinballX.ini` does). Your progress carries over.
+- **PinUP Popper** (step 7) holds everything Popper:
+  - **Popper sees VPX 10.9's keys:** the wizard reads `PinUpMenu.exe`'s version. VPX 10.9 reads the keyboard at a low level and Popper before v2.0.0.24 misses key presses (it does not come back after a table). The step links nailbuster's update, or `RawKeyboard = 0` in `VPinballX.ini` works too.
+  - **The 10.9 emulator:** added automatically after a backup, or by hand (name it exactly `Visual Pinball X 10.9`). Its check (paths, Network shares, launch script) moved here from the Health Check, with its own **Test the network shares** button. Keep Displays On is now left blank, as nailbuster recommends for 10.9.
+  - **Tables in 10.9:** tick the tables to play in VPX 10.9 and click Apply. Each moves to the 10.9 emulator by changing two fields of its Popper game entry (the emulator and the file name, `Table\Table.vpx`), so its media, playlists, favorites and play counts move with it. Untick a table to move it back to 10.8 with its old file name. Tables with an Alt Launch EXE (an older VPX) and tables not in 10.9 yet stay on 10.8. Playlists built from a query on the 10.8 emulator are widened to both (`(EMUID=1 OR EMUID=7)`) on the first move and put back when every table is back on 10.8. Popper must be closed; the database is backed up first and checked after.
+  - **Move every table back to 10.8**, **Hide the old 10.8 emulator** and **Restore Popper database** are under Advanced.
+  - No more advice to run **Scan for new games** on the 10.9 emulator: after moving the tables it would add every one a second time.
+- Ready to remove 10.8? The 10.8 Popper emulator finding says how many tables still launch from it and opens the PinUP Popper step.
+- The yellow notice about the 10.9 emulator opens the PinUP Popper step.
+
 ## v2026.12.20.41
 
 - Popper emulator: the 10.9 launch script now works when the program is in a variable, as in Popper's usual script (`SET VPXEXE=VPinballX64.exe`, then `START "" %VPXEXE% ... -play "[GAMEFULLNAME]"`). Earlier builds turned the `SET` line into `SET "<exe>" -PrefPath "..."`, which sets nothing, so VPX did not start from Popper. Now the `SET` line gets the 10.9 program and the line that runs VPX gets `-PrefPath`.

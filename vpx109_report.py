@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VPX Migration Wizard: the scan report as a download, with the same table as the wizard's step 7.
+"""VPX Migration Wizard: the scan report as a download, with the same table as the wizard's step 5.
 
 ``build_html`` takes the table rows the wizard shows (``_serialize_plan`` in the web UI, with their
 ``notes``: user action / fixed by app / info) and writes one self-contained page: summary cards,

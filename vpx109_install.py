@@ -857,13 +857,15 @@ def popper_values(layout: lay.Vpx109Layout, inputs: InstallInputs, popper_ini: b
         "Subfolder scan": "on",
         "Media folder": media or "(your existing POPMedia\\Visual Pinball X)",
         "ROMs folder": "(blank)",
+        "Keep Displays On": "(blank)",
     }
 
 
 def format_popper_manual(layout: lay.Vpx109Layout, inputs: InstallInputs) -> str:
     out = ["", "Popper: add an emulator (Popper Setup > Emulators) with these values:"]
     out += [f"  {k + ':':<16} {v}" for k, v in popper_values(layout, inputs).items()]
-    out.append("  Then run Games Manager > Scan for new games on the new emulator.")
+    out.append("  Name it exactly 'Visual Pinball X 10.9', then move your tables to it in the wizard's PinUP Popper step")
+    out.append("  (do not run Scan for new games on it: that adds every table a second time).")
     return "\n".join(out)
 
 

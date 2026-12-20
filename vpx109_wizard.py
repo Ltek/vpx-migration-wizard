@@ -29,6 +29,7 @@ from typing import Any, Callable
 import vpx109_choose as choose
 import vpx109_displays as disp
 import vpx109_finish as fin
+import vpx109_popper_move as pmove
 import vpx109_iniclean as iniclean
 import vpx109_install as inst
 import vpx109_layout as lay
@@ -43,9 +44,9 @@ STEPS: list[tuple[str, str]] = [
     ("before", "Before you start"),
     ("layout", "Choose your layout"),
     ("install", "Install VPX 10.9"),
-    ("popper", "Popper emulator"),
-    ("settings", "VPX Health Check"),  # after Popper, so it also reviews the emulator the Popper step wrote
     ("migrate", "Migrate tables"),
+    ("settings", "VPX Health Check"),  # after Migrate (the folders exist), before Popper (a table must look right first)
+    ("popper", "PinUP Popper"),  # everything Popper: keys, the 10.9 emulator and its check, moving the games
     ("test", "Table Audit & Testing"),
     ("remove", "Ready to remove 10.8?"),
 ]
@@ -63,7 +64,7 @@ PROBLEMS: list[tuple[str, str, str]] = [
     ("controls", "Controls / physics", "(no check; use the note)"),
     ("graphics", "Graphics / performance", "(no check; use the note)"),
     ("saves", "High scores / saves", "pinmame\\nvram and user\\VPReg.stg are copied, not linked; 10.9 saves to user\\VPReg.ini and still reads VPReg.stg"),
-    ("popper", "Popper launch / exit", "the Popper emulator step; launch script -PrefPath; [Input] RawKeyboard"),
+    ("popper", "Popper launch / exit", "the PinUP Popper step: which emulator the table is on, its launch script, PinUpMenu.exe v2.0.0.24 or [Input] RawKeyboard = 0"),
     ("other", "Other", "(use the note)"),
 ]
 PROBLEM_IDS = {p[0] for p in PROBLEMS}
@@ -115,10 +116,14 @@ STEP_GUIDE: dict[str, dict[str, list[str]]] = {
         "decide": ["Which recommended fixes to apply (the safe ones are ticked; a backup is made first)."],
     },
     "popper": {
-        "gather": ["The location of PUPDatabase.db (found in step 1)."],
+        "gather": [
+            "The location of PUPDatabase.db (found in step 1).",
+            "PinUpMenu.exe v2.0.0.24 or later: older Popper misses key presses while VPX 10.9 runs.",
+        ],
         "decide": [
-            "Add the emulator by hand, let the tool do it after a backup, or not use Popper.",
-            "Hide the old 10.8 emulator once you no longer launch 10.8 from Popper.",
+            "Add the 10.9 emulator after a backup, or by hand.",
+            "Which tables play in 10.9: they move to the 10.9 emulator with their media, playlists and play counts. Tables with an Alt Launch EXE stay on 10.8.",
+            "Hide the 10.8 emulator once no table launches from it.",
         ],
     },
     "migrate": {
@@ -155,6 +160,7 @@ CABINET_ONLY_ACTIONS = {
     "/api/guide/install-execute": "Installing VPX 10.9",
     "/api/guide/popper-apply": "Changing Popper's database",
     "/api/guide/popper-hide-old": "Hiding the old Popper emulator",
+    "/api/guide/popper-move": "Moving tables between Popper emulators",
     "/api/guide/popper-restore": "Restoring Popper's database",
     "/api/guide/audit-run": "Auditing tables (it starts VPX 10.9)",
     "/api/fix-vpx109-ini": "Changing VPinballX.ini",
@@ -530,6 +536,26 @@ def popper_row(db: str) -> dict[str, str] | None:
         con.close()
 
 
+_KEYS_CACHE: dict[tuple[str, int, str, int], dict[str, Any]] = {}
+
+
+def popper_keys(db: str, ini: Path | None) -> dict[str, Any]:
+    """``vpx109_popper_move.keys_check``, cached on the two files' times (it reads PinUpMenu.exe)."""
+
+    def stamp(p: Path | None) -> int:
+        try:
+            return p.stat().st_mtime_ns if p is not None and p.is_file() else 0
+        except OSError:
+            return 0
+
+    exe = Path(db).parent / "PinUpMenu.exe" if db else None
+    key = (str(exe), stamp(exe), str(ini), stamp(ini))
+    if key not in _KEYS_CACHE:
+        _KEYS_CACHE.clear()
+        _KEYS_CACHE[key] = pmove.keys_check(db, ini)
+    return _KEYS_CACHE[key]
+
+
 def popper_check(paths: dict[str, str], ticks: dict[str, Any], share_check: Any = None, *, local: bool = False) -> dict[str, Any] | None:
     """The Health Check of the 10.9 emulator(s) in Popper, or ``None`` (no Popper, or not readable).
 
@@ -587,7 +613,7 @@ def ini_folder_problems(ini: Path | None, tables: str) -> list[str]:
     if gone:
         out.append("[Frontend] TableFolders lists folders that do not exist: " + ", ".join(gone) + ".")
     ld = disp._get(cp, "RecentDir", "LoadDir")
-    # the 10.9 Tables folder itself may not exist yet (step 7 creates it): that is fine
+    # the 10.9 Tables folder itself may not exist yet (step 5 creates it): that is fine
     if ld and not Path(ld).is_dir() and not lay.same_path(ld, tables):
         out.append(f"[RecentDir] LoadDir points at {ld}, which does not exist.")
     before, after, changed = recent_tables_plan(cp, tables)
@@ -787,7 +813,6 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
 
             pending = sum(1 for fx in chk.fixes if fx.needs_fix and wanted(fx))
             pending += len(ini_folder_problems(ini, layout.tables))
-            pending += len((popper_check(paths, ticks, local=where_runs(data) == "cabinet") or {}).get("problems") or [])
         except Exception:  # noqa: BLE001 - a broken file must not break the guide
             pending = 0
         out.append(
@@ -801,10 +826,14 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
     if ticks.get("popper_skip", {}).get("done"):
         out.append(_step("popper", "done", "Skipped: not using Popper."))
     elif (pc := popper_check(paths, ticks, local=where_runs(data) == "cabinet")) and pc.get("found"):
-        stale = [("" if p.get("emulator", pop.EMU_NAME) == pop.EMU_NAME else f"{p['emulator']}: ") + f"{p['label']} {p['now'] or '(empty)'}"
+        def _short(v: str) -> str:
+            v = str(v or "")
+            return "(empty)" if not v.strip() else "" if ("\n" in v or len(v) > 80) else v
+
+        stale = [(("" if p.get("emulator", pop.EMU_NAME) == pop.EMU_NAME else f"{p['emulator']}: ") + f"{p['label']} {_short(p['now'])}").strip()
                  for p in pc.get("problems") or []]
         if stale:
-            out.append(_step("popper", "attention", f"The 10.9 emulator in Popper has {len(stale)} path{'' if len(stale) == 1 else 's'} to fix ({'; '.join(stale)}). The VPX Health Check lists them; Automatic here fixes the ones it wrote.", stale=stale))
+            out.append(_step("popper", "attention", f"The 10.9 emulator in Popper has {len(stale)} path{'' if len(stale) == 1 else 's'} to fix ({'; '.join(stale)}). The check below lists them; Fix the 10.9 emulator fixes the ones the wizard wrote.", stale=stale))
         elif popper_row(db) is not None:
             out.append(_step("popper", "done", f"'{pop.EMU_NAME}' is in Popper's database."))
         else:
@@ -898,15 +927,23 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
             {"text": "Settings file exists", "hint": "The install creates it. Start VPX 10.9 once and finish (or dismiss) its own setup wizard.", "done": bool(ini and ini.is_file())},
             {"text": "Folders in VPinballX.ini point at your 10.9 Tables folder", "hint": "They still point at an old folder: click Fix the folders just below (a backup is made first).", "done": bool(ini and ini.is_file()) and not ini_folder_problems(ini, layout.tables), "problems": ini_folder_problems(ini, layout.tables)},
             {"text": "Settings file has no repeated or unused settings", "hint": "Clean it up below: a dated backup is made first, and nothing changes in how VPX behaves.", "done": bool(ini and ini.is_file()) and not _ini_findings(ini)},
-            *([{"text": "The 10.9 emulator in Popper points at the 10.9 install", "hint": "Fields that still name the 10.8 install are listed below (written by builds before 2026.12.20.33).", "done": not pc["problems"]}]
-              if (pc := popper_check(paths, ticks, local=where_runs(data) == "cabinet")) and pc.get("found") else []),
             {"text": "Health Check has nothing left to fix", "hint": "Run the Health Check and apply the fixes it ticks for you.", "done": done},
         ]
     if sid == "popper":
         db = paths.get("source_popper_db", "")
+        skip = bool(ticks.get("popper_skip", {}).get("done"))
+        sdir = layout.settings_dir
+        keys = popper_keys(db, sdir / lay.INI_NAME if sdir is not None else None) if db and not skip else {"ok": skip}
+        pc = popper_check(paths, ticks, local=where_runs(data) == "cabinet") if not skip else None
+        emu_ok = skip or bool(ticks.get("popper_manual", {}).get("done")) or bool(pc and pc.get("found") and not pc.get("problems"))
+        mp = pmove.move_plan(Path(db), layout) if db and not skip and Path(db).is_file() else {"ok": False}
+        cnt = mp.get("counts") or {}
+        moved = skip or bool(ticks.get("popper_moved", {}).get("done")) or (mp.get("ok") and cnt.get("on109", 0) > 0 and cnt.get("ready", 0) == 0)
         return [
-            {"text": "Popper database found, or Popper not used", "hint": "Found in step 1.", "done": bool(db) or bool(ticks.get("popper_skip", {}).get("done"))},
-            {"text": "Emulator added, or Popper not used", "hint": "Manual: you type the values into Popper. Automatic: the wizard writes one row after a backup.", "done": done},
+            {"text": "Popper database found, or Popper not used", "hint": "Found in step 1. No Popper? Tick 'I don't use Popper' below.", "done": bool(db) or skip},
+            {"text": "Popper sees VPX 10.9's keys", "hint": keys.get("why", "") + " Update PinUpMenu.exe to v2.0.0.24 or later (link below), or set RawKeyboard = 0.", "done": bool(keys.get("ok"))},
+            {"text": "10.9 emulator added and every path checks out", "hint": "Add it below (Automatic, or by hand as 'Visual Pinball X 10.9'), then fix what the check lists.", "done": emu_ok},
+            {"text": "Tables moved to the 10.9 emulator", "hint": "Tick the tables to play in 10.9 below and click Apply. Their media, playlists and play counts move with them.", "done": bool(moved)},
         ]
     if sid == "migrate":
         return [
@@ -917,7 +954,7 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
         ]
     if sid == "test":
         return [
-            {"text": "Tables migrated", "hint": "Step 7.", "done": bool(step.get("tested_any")) or done},
+            {"text": "Tables migrated", "hint": "Step 5.", "done": bool(step.get("tested_any")) or done},
             {"text": "Every table marked Pass or Fail", "hint": "Play each table in 10.9, then mark Pass or Fail below.", "done": done},
         ]
     if sid == "remove":
@@ -934,7 +971,7 @@ POST_COVERED = {"install-109": 4, "configure-109": 5, "configure-scoreview": 5, 
 
 
 def post_checklist(state: Any) -> dict[str, Any]:
-    """The original page's post-migration checklist for the last scan, without what steps 4-6 cover."""
+    """The original page's post-migration checklist for the last scan, without what steps 4, 6 and 7 cover."""
 
     import sys
 
@@ -1035,7 +1072,7 @@ def source_scan_notes(state: Any) -> list[dict[str, Any]]:
 
 
 def restore_mig_options(state: Any, data: dict[str, Any]) -> None:
-    """Once per start: step 7's Migration type and Advanced Options as the user last left them."""
+    """Once per start: step 5's Migration type and Advanced Options as the user last left them."""
 
     opts = getattr(state, "options", None)
     if getattr(state, "_mig_restored", False) or not isinstance(opts, dict):
@@ -1322,7 +1359,7 @@ def handle_get(state: Any, path: str, query: dict[str, list[str]]) -> tuple[int,
 
         ui = _sys.modules.get("migrate_vpx109_ui")
         if ui is None or not getattr(state, "last_plans", None):
-            return 404, {"error": "Scan the tables first (step 7)."}, "json"
+            return 404, {"error": "Scan the tables first (step 5)."}, "json"
         full = state.get_state_payload(include_tables=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M")
         if path.endswith(".html"):
@@ -1604,6 +1641,34 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         job.start("install", work)
         return {"started": True}
 
+    if path == "/api/guide/popper-move-plan":
+        db = state.paths.get("source_popper_db", "")
+        if not db or not Path(db).is_file():
+            return {"ok": False, "reason": "PUPDatabase.db was not found (step 1).", "games": []}
+        sd = load_status(state)
+        saved = sd.get("settings", {}).get("popper_move") or {}
+        layout = lay.layout_from_paths(state.paths)
+        res = pmove.move_plan(Path(db), layout, saved.get("originals") or {})
+        sdir = layout.settings_dir
+        res["keys"] = popper_keys(db, sdir / lay.INI_NAME if sdir is not None else None)
+        return res
+    if path == "/api/guide/popper-move":
+        db = state.paths.get("source_popper_db", "")
+        if not db or not Path(db).is_file():
+            raise ValueError("PUPDatabase.db was not found.")
+        if not body.get("confirm"):
+            raise ValueError("Confirm first: this changes which emulator starts the tables (after a backup).")
+        ids = lambda k: [int(x) for x in (body.get(k) or []) if str(x).lstrip("-").isdigit()]  # noqa: E731
+        sd = load_status(state)
+        saved = sd.setdefault("settings", {}).get("popper_move") or {}
+        res = pmove.apply_move(Path(db), lay.layout_from_paths(state.paths), ids("to_109"), ids("to_108"),
+                               originals=saved.get("originals") or {}, saved_playlists=saved.get("playlists") or {})
+        sd = load_status(state)
+        sd.setdefault("settings", {})["popper_move"] = {"originals": res["originals"], "playlists": res["playlists_saved"]}
+        sd["steps"]["popper_moved"] = {"done": bool(res["originals"]) or bool(res["moved_109"]), "at": _now()}
+        save_status(core, state, sd)
+        return res
+
     if path == "/api/guide/popper-check":
         sd = load_status(state)
         res = popper_check(state.paths, sd["steps"], share_check=pop.share_reachable if body.get("shares") else None,
@@ -1727,7 +1792,7 @@ def audit_after_migration(state: Any, stems: list[str]) -> str:
         if not load_status(state).get("settings", {}).get("audit_after") or not stems:
             return ""
         handle_post(state, "/api/guide/audit-run", {"stems": list(stems)})
-        return f"Auditing {len(stems)} table(s) in the background (Migration guide, step 7)."
+        return f"Auditing {len(stems)} table(s) in the background (Migration guide, step 5)."
     except (ValueError, OSError) as exc:
         return f"Audit after migration skipped: {exc}"
 
@@ -1988,7 +2053,7 @@ def self_test(core: Any) -> None:
             raise AssertionError("a bad Popper mode was saved")
         except ValueError:
             pass
-        # step 7's choices survive a restart
+        # step 5's choices survive a restart
         assert same_release("10.9.0-7328-abc1234", "", "10.9.0 Beta Rev. 7328") is True
         assert same_release("10.9.0-7400-abc1234", "", "10.9.0 Beta Rev. 7328") is False
         assert same_release("10.9.0-7328-abc1234", "10.9.0-7328-abc1234", "") is True
@@ -2270,8 +2335,41 @@ def self_test(core: Any) -> None:
             assert any(x.startswith("Launch EXE Folder") for x in pp["stale"]) and any(x.startswith("Games Folder") for x in pp["stale"]), pp["stale"]
             pc5 = handle_post(st5, "/api/guide/popper-check", {})
             assert pc5["found"] and {p["column"] for p in pc5["problems"]} == {"EmuLaunchDir", "DirGames"} and "shares" not in pc5
-            sitem = next((i for i in {x["id"]: x for x in state_payload(core, st5)["steps"]}["settings"]["items"] if "emulator in Popper" in i["text"]), None)
+            sts5 = {x["id"]: x for x in state_payload(core, st5)["steps"]}
+            assert not any("emulator" in i["text"] for i in sts5["settings"]["items"]), "the Health Check is VPinballX.ini only"
+            sitem = next((i for i in sts5["popper"]["items"] if "every path checks out" in i["text"]), None)
             assert sitem is not None and not sitem["done"], sitem
+            kitem = next(i for i in sts5["popper"]["items"] if "keys" in i["text"])
+            assert not kitem["done"] and "PinUpMenu.exe" in kitem["hint"], kitem
+            mp5 = handle_post(st5, "/api/guide/popper-move-plan", {})
+            assert not mp5["ok"] and "10.8" in mp5["reason"] and "keys" in mp5, mp5  # this test database has no 10.8 emulator
+            # with a 10.8 emulator and a migrated table: move it to 10.9 and back through the wizard
+            con = sqlite3.connect(db5)
+            con.execute("INSERT INTO Emulators (EmuName, EmuLaunchDir, DirGames) VALUES ('Visual Pinball X', ?, ?)", (str(old_root), str(old_root / "Tables")))
+            con.execute("CREATE TABLE Games (GameID INTEGER PRIMARY KEY, EMUID INTEGER, GameName TEXT, GameDisplay TEXT, GameFileName TEXT, ALTEXE TEXT)")
+            old_emu = con.execute("SELECT EMUID FROM Emulators WHERE EmuName = 'Visual Pinball X'").fetchone()[0]
+            con.execute("INSERT INTO Games VALUES (50, ?, 'KISS', 'KISS (Stern 2015)', 'KISS.vpx', NULL)", (old_emu,))
+            con.execute("CREATE TABLE PlayLists (PlayListID INTEGER PRIMARY KEY, PlayName TEXT, PlayListSQL TEXT)")
+            con.commit()
+            con.close()
+            kiss = Path(lay.layout_from_paths(st5.paths).tables) / "KISS"
+            kiss.mkdir(parents=True, exist_ok=True)
+            (kiss / "KISS.vpx").write_bytes(b"V")
+            mp6 = handle_post(st5, "/api/guide/popper-move-plan", {})
+            assert mp6["ok"] and [g["status"] for g in mp6["games"]] == ["ready"], mp6
+            try:
+                handle_post(st5, "/api/guide/popper-move", {"to_109": [50]})
+                raise AssertionError("moving needs a confirm")
+            except ValueError:
+                pass
+            mv6 = handle_post(st5, "/api/guide/popper-move", {"to_109": [50], "confirm": True})
+            assert mv6["moved_109"] == [50] and load_status(st5)["settings"]["popper_move"]["originals"] == {"50": "KISS.vpx"}
+            assert next(i for i in {x["id"]: x for x in state_payload(core, st5)["steps"]}["popper"]["items"] if "moved" in i["text"])["done"]
+            bk6 = handle_post(st5, "/api/guide/popper-move", {"to_108": [50], "confirm": True})
+            assert bk6["moved_108"] == [50] and load_status(st5)["settings"]["popper_move"]["originals"] == {}
+            con = sqlite3.connect(db5)
+            assert con.execute("SELECT EMUID, GameFileName FROM Games WHERE GameID = 50").fetchone() == (old_emu, "KISS.vpx")
+            con.close()
             assert popper_row(str(db5))["DirGames"] == str(old_root / "Tables") and popper_row("") is None
 
             # a moved install without the marker file is still found, shows "changed" even with no history,
@@ -2298,7 +2396,7 @@ def self_test(core: Any) -> None:
 
             os.environ["APPDATA"] = str(base / "AppData")
 
-            # after-migration checklist: from the original page's builder, minus what steps 4-6 cover
+            # after-migration checklist: from the original page's builder, minus what steps 4, 6 and 7 cover
             import sys as _sys
             import types as _types
 

@@ -16,7 +16,7 @@
 
 > Based on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT). The table scanner, the
 > per-table migration and the reports are his work, and his history is kept in this repository. The wizard, the
-> install, the Popper step, the Health Check, the test checklist and audit, and the "ready to remove 10.8?" check
+> install, the Health Check, the Popper step, the test checklist and audit, and the "ready to remove 10.8?" check
 > are added here.
 
 ---
@@ -29,7 +29,7 @@
 - 🩺 **VPX Health Check** for your screen setup (1 to 4 screens, real DMD or not), with fixes marked Recommended, Optional or Not needed, and a clean-up of old settings
 - 🎰 **Migrates every table into its own folder** the 10.9 way: ROMs, saves, high scores, backglass, PuP packs, colorization, DMD positions and Popper media
 - 🔗 **Hardlinks** when 10.8 and 10.9 are on one NTFS drive: 176 tables take almost no extra space
-- 🖥️ **Popper emulator** values shown, or added for you after a backup
+- 🖥️ **PinUP Popper** step: the 10.9 emulator added for you after a backup, and the tables you tick moved to it with their media, playlists and play counts (no rescan, no duplicates). Tables with an Alt Launch EXE stay on 10.8
 - ✅ **Test checklist** for every table: played in 10.9, Pass / Fail, problem boxes with hints, notes, VPX 10.9's own audit, and every audit log in one ZIP for an AI to analyze
 - 🧹 **Ready to remove 10.8?** A read-only check that says what still depends on 10.8 and what is safe to delete
 
@@ -68,18 +68,18 @@ The screenshots show a made-up 12-table cabinet.
   </tr>
   <tr>
     <td align="center" valign="top" width="50%">
-      <a href="docs/screenshots/05-popper-emulator.png"><img src="docs/screenshots/05-popper-emulator.png" width="100%" alt="Step 5: the values for Popper's 10.9 emulator, or added for you"></a><br><sub>Step 5: the values for Popper's 10.9 emulator, or added for you</sub>
+      <a href="docs/screenshots/05-scan-results.png"><img src="docs/screenshots/05-scan-results.png" width="100%" alt="Step 5: scan results, one row per table, with what each one needs"></a><br><sub>Step 5: scan results, one row per table, with what each one needs</sub>
     </td>
     <td align="center" valign="top" width="50%">
-      <a href="docs/screenshots/06-health-check.png"><img src="docs/screenshots/06-health-check.png" width="100%" alt="Step 6: VPX Health Check, with your screens read from Windows and Popper"></a><br><sub>Step 6: VPX Health Check, with your screens read from Windows and Popper</sub>
+      <a href="docs/screenshots/05-migrate-tables.png"><img src="docs/screenshots/05-migrate-tables.png" width="100%" alt="Step 5: after migrating, the tables not migrated yet and why"></a><br><sub>Step 5: after migrating, the tables not migrated yet and why</sub>
     </td>
   </tr>
   <tr>
     <td align="center" valign="top" width="50%">
-      <a href="docs/screenshots/07-scan-results.png"><img src="docs/screenshots/07-scan-results.png" width="100%" alt="Step 7: scan results, one row per table, with what each one needs"></a><br><sub>Step 7: scan results, one row per table, with what each one needs</sub>
+      <a href="docs/screenshots/06-health-check.png"><img src="docs/screenshots/06-health-check.png" width="100%" alt="Step 6: VPX Health Check, with your screens read from Windows and Popper"></a><br><sub>Step 6: VPX Health Check, with your screens read from Windows and Popper</sub>
     </td>
     <td align="center" valign="top" width="50%">
-      <a href="docs/screenshots/07-migrate-tables.png"><img src="docs/screenshots/07-migrate-tables.png" width="100%" alt="Step 7: after migrating, the tables not migrated yet and why"></a><br><sub>Step 7: after migrating, the tables not migrated yet and why</sub>
+      <a href="docs/screenshots/07-pinup-popper.png"><img src="docs/screenshots/07-pinup-popper.png" width="100%" alt="Step 7: PinUP Popper: the 10.9 emulator, added for you or by hand"></a><br><sub>Step 7: PinUP Popper: the 10.9 emulator, added for you or by hand</sub>
     </td>
   </tr>
   <tr>
@@ -124,9 +124,9 @@ Most of it is hands-off:
 | 2 | **Before you start** | Backup reminder; checks that VPX and Popper are closed. |
 | 3 | **Choose your layout** | **Default** (VPX's own) or **Unified** (program, settings and tables under one folder). |
 | 4 | **Install VPX 10.9** | Unpacks the release ZIP into your layout; can download it from GitHub and checks its SHA-256. |
-| 5 | **Popper emulator** | Shows the values to enter, or adds the 10.9 emulator itself after backing up the database. |
-| 6 | **VPX Health Check** | Reads your screens from Windows and Popper, then checks `VPinballX.ini` for that setup and fixes it (with a backup). Also checks every path in Popper's 10.9 emulator. |
-| 7 | **Migrate tables** | Scans every 10.8 table, shows what each needs, and migrates them (Hardlink, Copy or Move). |
+| 5 | **Migrate tables** | Scans every 10.8 table, shows what each needs, and migrates them (Hardlink, Copy or Move). |
+| 6 | **VPX Health Check** | Reads your screens from Windows and Popper, then checks `VPinballX.ini` for that setup and fixes it (with a backup). |
+| 7 | **PinUP Popper** | Everything Popper: checks that Popper can see VPX 10.9's keys, adds the 10.9 emulator and checks every path in it, and moves the tables you tick to it, with their media, playlists and play counts. |
 | 8 | **Table Audit & Testing** | The checklist for each table, the after-migration checklist, the audit, and the audit report grouped by cause. |
 | 9 | **Ready to remove 10.8?** | The read-only check of what still depends on 10.8. |
 
@@ -168,7 +168,7 @@ lists each missing table with the reason. A table you don't want in 10.9 can be 
 |---|---|
 | A **Windows** cabinet with **VPX 10.8** (or older) | the tables to migrate |
 | The **VPX 10.9** release ZIP (`VPinballX-10.9.*-windows-x64-Release.zip`, BGFX x64) | step 4 can download it for you |
-| optional: **PinUP Popper** | the emulator step, Popper media, and the tables Popper hides |
+| optional: **PinUP Popper** | the PinUP Popper step, Popper media, and the tables Popper hides |
 | optional: **DirectOutput** | checked, never changed |
 | Space on the drive | almost none with Hardlink; a second copy of every table with Copy |
 
@@ -316,10 +316,11 @@ python migrate_vpx109.py --check-10.8-removal
 ## 📝 Notes
 
 - **Safe by default:** scanning only reads, nothing is written until you migrate, and 10.8, DirectOutput and (unless
-  you let step 5 do it) `PUPDatabase.db` are never changed. `VPinballX.ini` and Popper's database get a backup before every change.
+  you let step 7 do it) `PUPDatabase.db` are never changed. `VPinballX.ini` and Popper's database get a backup before every change.
 - **Close VPX and Popper** before installing, changing settings, the Popper step or the audit. The wizard checks.
-- **Not verified on every cabinet yet:** the audit's timing per table and the Popper emulator update against every
-  Popper version. Try one table first.
+- **Not verified on every cabinet yet:** the audit's timing per table, and the Popper emulator update and the table move
+  against every Popper version. Move one table first and launch it from Popper. Do not run Popper's **Scan for new
+  games** on the 10.9 emulator after moving tables: they are already in it, and a scan adds them a second time.
 - VPX 10.9 creates `%APPDATA%\VPinballX\10.9` at every start, even with `-PrefPath`. That's harmless.
 
 ## Credits

@@ -347,7 +347,7 @@ def handle_post(
         raise ValueError("Unknown request.")
     layout = lay.layout_from_paths(state.paths)
     if not layout.root or not (Path(layout.root) / lay.EXE_NAME).is_file():
-        raise ValueError("Install VPX 10.9 first (step 3): the audit runs the installed VPX.")
+        raise ValueError("Install VPX 10.9 first (step 4): the audit runs the installed VPX.")
     blockers = inst.running_blockers()
     if blockers:
         raise ValueError("Close " + ", ".join(blockers) + " first: the audit must not run next to VPX or Popper.")
