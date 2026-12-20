@@ -592,7 +592,9 @@ const KIND_LABEL = {unified:'Unified', default:'Default'};
 let LAYOUT = {vals:null, kind:'', timer:null, saveTimer:null};
 BODY.layout = async (s, el, x) => {
   const det = await api('/api/guide/layout-detect', {});
-  const chosen = S.layout && S.layout.kind ? S.layout : null;
+  // the layout chosen in the wizard, else the one the saved settings describe (an install made before the wizard)
+  const chosen = S.layout && S.layout.kind ? S.layout
+    : (S.paths.vpx109_root ? {kind: S.layout_kind === 'default' ? 'default' : 'unified', root: S.paths.vpx109_root, tables: S.paths.dest_tables || ''} : null);
   if (!LAYOUT.vals) {
     LAYOUT.vals = {unified:{root:det.unified.root, tables:det.unified.tables}, default:{root:det.default.root, tables:det.default.tables}};
     if (chosen) LAYOUT.vals[chosen.kind] = {root:chosen.root, tables:chosen.tables};

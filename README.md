@@ -37,6 +37,7 @@
 
 ## 📚 Table of Contents
 
+- [Screenshots](#-screenshots)
 - [Quick install (5 minutes)](#-quick-install-5-minutes)
 - [The 9 steps](#-the-9-steps)
 - [It handles the hard parts](#-it-handles-the-hard-parts)
@@ -49,6 +50,47 @@
 - [Command line](#-command-line)
 - [Notes](#-notes)
 - [Credits](#credits)
+
+---
+
+## 📸 Screenshots
+
+The screenshots show a made-up 12-table cabinet.
+
+<table>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/01-find-the-cabinet.png"><img src="docs/screenshots/01-find-the-cabinet.png" width="100%" alt="Step 1: where the wizard runs and the 10.8 folders it found by itself"></a><br><sub>Step 1: where the wizard runs and the 10.8 folders it found by itself</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/03-choose-layout.png"><img src="docs/screenshots/03-choose-layout.png" width="100%" alt="Step 3: Default or Unified layout, with the folder checked"></a><br><sub>Step 3: Default or Unified layout, with the folder checked</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/05-health-check.png"><img src="docs/screenshots/05-health-check.png" width="100%" alt="Step 5: VPX Health Check, with your screens read from Windows and Popper"></a><br><sub>Step 5: VPX Health Check, with your screens read from Windows and Popper</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/06-popper-emulator.png"><img src="docs/screenshots/06-popper-emulator.png" width="100%" alt="Step 6: the values for Popper's 10.9 emulator, or added for you"></a><br><sub>Step 6: the values for Popper's 10.9 emulator, or added for you</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/07-scan-results.png"><img src="docs/screenshots/07-scan-results.png" width="100%" alt="Step 7: scan results, one row per table, with what each one needs"></a><br><sub>Step 7: scan results, one row per table, with what each one needs</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/07-migrate-tables.png"><img src="docs/screenshots/07-migrate-tables.png" width="100%" alt="Step 7: after migrating, the tables not migrated yet and why"></a><br><sub>Step 7: after migrating, the tables not migrated yet and why</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/08-test-in-10.9.png"><img src="docs/screenshots/08-test-in-10.9.png" width="100%" alt="Step 8: Pass / Fail per table, problem boxes, and the audit sorted by what to check"></a><br><sub>Step 8: Pass / Fail per table, problem boxes, and the audit sorted by what to check</sub>
+    </td>
+    <td align="center" valign="top" width="50%">
+      <a href="docs/screenshots/09-ready-to-remove.png"><img src="docs/screenshots/09-ready-to-remove.png" width="100%" alt="Step 9: the read-only check of what still depends on 10.8"></a><br><sub>Step 9: the read-only check of what still depends on 10.8</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 

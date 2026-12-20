@@ -520,7 +520,7 @@ def run_popper_cli(core: Any, args: Any, *, assume_yes: bool = False, input_fn: 
         print(f"Restored {db} from {restore}. The file it replaced is kept as {keep}.")
         return 0
     layout = lay.layout_from_args(args)
-    media = lay.join_path(paths["source_popper_media"], "Visual Pinball X") if paths.get("source_popper_media") else ""
+    media = inst.emulator_media_dir(paths.get("source_popper_media", ""))
     plan = plan_popper(db, layout, media)
     print(format_before_after(plan))
     if not plan.can_auto:

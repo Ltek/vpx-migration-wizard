@@ -5,5 +5,5 @@ never resets; build 17 followed ``1.0.7-ltek.16``).  ``UPSTREAM`` is the sharkus
 release this build is based on.  Kept here, not in ``migrate_vpx109.py``, so upstream merges stay clean.
 """
 
-VERSION = "2026.12.20.31"
+VERSION = "2026.12.20.32"
 UPSTREAM = "1.0.7"

@@ -837,8 +837,19 @@ def run_install_cli(core: Any, args: Any) -> int:
 # --------------------------------------------------------------------------- Popper (manual values)
 
 
+def emulator_media_dir(popper_media: str) -> str:
+    """The Visual Pinball emulator's media folder. The cabinet folders hold ``POPMedia\\Visual Pinball X``
+    (what Auto-Discover finds); a bare ``POPMedia`` folder gets ``Visual Pinball X`` added."""
+
+    p = str(popper_media or "").strip().rstrip("\\/")
+    if not p:
+        return ""
+    last = re.split(r"[\\/]", p)[-1]
+    return lay.join_path(p, "Visual Pinball X") if last.casefold() == "popmedia" else p
+
+
 def popper_values(layout: lay.Vpx109Layout, inputs: InstallInputs, popper_ini: bool = False) -> dict[str, str]:
-    media = lay.join_path(inputs.popper_media, "Visual Pinball X") if inputs.popper_media else ""
+    media = emulator_media_dir(inputs.popper_media)
     return {
         "Emulator name": "Visual Pinball X 10.9",
         "Launch": layout.launch_line(popper_ini=popper_ini),
@@ -1189,6 +1200,8 @@ def _run_checks(core: Any, base: Path) -> None:
     vals = popper_values(lay.layout_from_values(str(root), ""), inp)
     assert vals["Games folder"].endswith("Tables") and "-PrefPath" in vals["Launch"]
     assert "Visual Pinball X" in vals["Media folder"]
+    assert emulator_media_dir(r"C:\vPinball\PinUPSystem\POPMedia\Visual Pinball X") == r"C:\vPinball\PinUPSystem\POPMedia\Visual Pinball X"
+    assert emulator_media_dir(r"C:\PinUPSystem\POPMedia").endswith("POPMedia\\Visual Pinball X") and emulator_media_dir("") == ""
 
     # ---- default layout: program anywhere, settings in AppData, tables where the user says
     prog = base / "progs" / "VPX109"

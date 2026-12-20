@@ -1,5 +1,11 @@
 # Changelog
 
+## v2026.12.20.32
+
+- Popper emulator: the **Media folder** value no longer has `Visual Pinball X` twice (`...\POPMedia\Visual Pinball X\Visual Pinball X`) when the cabinet folders already point at the emulator's media folder, which is what Auto-Discover finds. The command line's Popper step had the same fix.
+- Choose your layout: a layout that comes from the saved settings (VPX 10.9 installed before the wizard) is now shown as chosen, with its folder.
+- README: screenshots of the steps.
+
 ## v2026.12.20.31
 
 - Audit: findings are now sorted into **to check** (may break or misbehave: script errors, sounds that can't be played, a table that loaded empty or failed its checksum), **may stutter** (very fast timers, `Execute` in the script, 4 GiB or more of GPU memory) and **notes** that are safe to ignore on a cabinet (stereo table sounds, storage formats, desktop and VR only). The step 8 filters are now "Audit: to check" and "Audit: may stutter", and each table's findings list the ones to check first. Tables audited before are sorted again from their logs. On a 176-table cabinet this went from 150 tables "with errors" to 48 to check.
