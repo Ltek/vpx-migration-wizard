@@ -872,7 +872,6 @@ BODY.popper = async (s, el, x) => {
 BODY.migrate = async (s, el, x) => {
   const remote = S.where !== 'cabinet';
   el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose your layout in step 3)')}</code>.</div>
-
     ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the cabinet.</div>' : ''}
     ${(s.notes || []).length ? `<div class="decision"><h3>Found in your 10.8 Tables folder</h3>
       <table class="issues"><thead><tr><th>What was found</th><th>What it could cause</th><th>What to do</th></tr></thead><tbody>

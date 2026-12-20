@@ -1,5 +1,12 @@
 # Changelog
 
+## v2026.12.20.26 (branch native-steps, for testing)
+
+- Same as 2026.12.20.25 on main, plus the native step 7: **Migration type** (Hardlink / Copy / Move) can now be chosen before a scan too (the choice was lost before), and the hardlink note sits under it as plain information.
+
+## v2026.12.20.25
+
+- Migrate tables: the To do list has **Scan the tables** before **All tables migrated**. The "Copy, hardlink or move" box is now **Migration type**, and the hardlink note is plain information text instead of a highlighted warning.
 ## v2026.12.20.24 (branch native-steps, for testing)
 
 - Same as 2026.12.20.23 on main, plus the native steps: in step 7 the options are under a collapsible **Advanced Options** in two columns (**Exceptions**, **Extras**), and **Download HTML and CSV reports** saves both to your Downloads folder with the same table as the page.
