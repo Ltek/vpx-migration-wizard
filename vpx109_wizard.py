@@ -1221,6 +1221,30 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         res = fix_ini_folders(core, ini, layout.tables)
         res["problems"] = ini_folder_problems(ini, layout.tables)
         return res
+    if path == "/api/guide/set-paths":
+        # the wizard's own folder fields (step 1): only the 10.8 source folders, saved in the config too
+        keys = {k for k, _l, _k in core.PATH_CONFIG_KEYS}
+        given = body.get("paths") or {}
+        if not isinstance(given, dict):
+            raise ValueError("paths must be an object.")
+        _need_idle(state)
+        with state.lock:
+            for k, v in given.items():
+                if k in keys:
+                    state.paths[k] = str(v or "").strip().strip('"')[:400]
+                    getattr(state, "provenance", {})[k] = "set by you" if state.paths[k] else "not set"
+        try:
+            cfg = Path(state.config_path)
+            text = cfg.read_text(encoding="utf-8") if cfg.is_file() else ""
+            keep = {k: state.paths.get(k, "") for k in keys}
+            core._atomic_write_bytes(cfg, core.merge_ini_section(text, "paths", keep).encode("utf-8"))
+        except OSError:
+            pass
+        import sys as _sys
+
+        ui = _sys.modules.get("migrate_vpx109_ui")
+        meta = ui._describe_paths(state.paths, getattr(state, "provenance", {})) if ui is not None else {}
+        return {"paths": dict(state.paths), "path_meta": meta}
     if path == "/api/guide/post-checklist":
         return post_checklist(state)
     if path == "/api/guide/post-tick":

@@ -99,6 +99,34 @@ PAGE = r"""<!doctype html>
   table.fixes tr.dim td { opacity:.6; }
   table.fixes td.ck { width:36px; text-align:center; }
   table.fixes .kv { font-family:ui-monospace,Consolas,monospace; font-size:12.5px; white-space:nowrap; }
+  .fgrid { display:grid; grid-template-columns:repeat(auto-fit,minmax(380px,1fr)); gap:10px; margin-top:10px; }
+  .fcard { border:1px solid var(--border); border-radius:8px; padding:9px 11px; background:var(--card); }
+  .fhead { display:flex; justify-content:space-between; gap:8px; margin-bottom:6px; font-size:14px; }
+  .frow { display:flex; gap:6px; } .frow input { flex:1; min-width:0; }
+  details.fmore > summary { cursor:pointer; color:var(--accent); margin-top:10px; font-size:14px; }
+  .opts .opt .hint, .mode .hint { display:block; font-size:13px; color:var(--muted); font-weight:400; margin-top:2px; }
+  .opt.dim { opacity:.55; }
+  .modes { display:grid; grid-template-columns:repeat(auto-fit,minmax(240px,1fr)); gap:10px; }
+  .mode { text-align:left; padding:10px 12px; border:2px solid var(--border); border-radius:10px; background:var(--card); color:var(--text); cursor:pointer; font:inherit; }
+  .mode.sel { border-color:var(--accent); background:#162033; }
+  .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; margin-bottom:10px; }
+  .card { border:1px solid var(--border); border-radius:8px; padding:8px 10px; background:var(--card); }
+  .card .num { font-size:20px; font-weight:700; } .card .lbl { font-size:12.5px; color:var(--muted); }
+  .tscroll { max-height:70vh; overflow:auto; border:1px solid var(--border); border-radius:8px; }
+  table.results th { position:sticky; top:0; background:var(--card); z-index:1; cursor:default; }
+  table.results td { font-size:13.5px; }
+  table.results tr.dim td { opacity:.6; }
+  td.nowrap { white-space:nowrap; } code.nw { word-break:keep-all; white-space:nowrap; }
+  .note { font-size:13px; padding:4px 7px; border-radius:5px; margin-bottom:4px; border:1px solid var(--border); }
+  .note .ntag { font-size:10px; font-weight:700; letter-spacing:.04em; padding:1px 5px; border-radius:3px; margin-right:6px; }
+  .n-user { border-color:rgba(248,81,73,.45); background:rgba(248,81,73,.10); } .n-user .ntag { background:rgba(248,81,73,.3); color:#ffa198; }
+  .n-fixed { border-color:rgba(63,185,80,.40); background:rgba(63,185,80,.10); } .n-fixed .ntag { background:rgba(63,185,80,.28); color:#7ee787; }
+  .n-info .ntag { background:rgba(88,166,255,.22); color:#8cc4ff; }
+  .n-miss { border-color:rgba(255,155,113,.35); background:rgba(255,155,113,.08); color:#ffb190; }
+  dialog.fsdlg { background:var(--card); color:var(--text); border:1px solid var(--border); border-radius:10px; width:min(640px,92vw); }
+  dialog.fsdlg::backdrop { background:rgba(0,0,0,.55); }
+  .fslist { max-height:50vh; overflow:auto; border:1px solid var(--border); border-radius:6px; margin:8px 0; }
+  .fsitem { padding:5px 9px; cursor:pointer; font-size:14px; } .fsitem:hover { background:#1d2a3f; }
   .notice.changed { border-color:var(--err) !important; background:#3b1519 !important; }
   .notice { padding:10px 12px; border-radius:8px; border:1px solid var(--warn); background:#2d2610; margin:10px 0; }
   .nav { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:12px; padding:10px 0; border-top:1px solid var(--border); border-bottom:1px solid var(--border); }
@@ -309,6 +337,220 @@ function fitFrame(f) {
   frameTimer = setInterval(() => { fit(); refreshQuietly(); }, 3000);
 }
 
+/* ---------- native scan & migrate (steps 1 and 7): the migrator's own API ---------- */
+const OPT_GROUPS = __OPTGROUPS__;
+let MIG = {state:null, filter:'all', q:'', sel:new Set(), loaded:false, sort:'name'};
+
+async function migState() { MIG.state = await api('/api/state'); return MIG.state; }
+function legacyJob(onDone) {
+  const bar = document.getElementById('jobbar'), msg = document.getElementById('jobmsg'), prog = document.getElementById('jobprog');
+  bar.style.display = 'block';
+  clearInterval(jobTimer);
+  const cancel = document.getElementById('jobcancel');
+  cancel.onclick = () => api('/api/cancel', {}).catch(() => {});
+  const tick = async () => {
+    let j; try { j = await api('/api/job'); } catch (e) { return; }
+    const job = j.job || {};
+    msg.textContent = (job.message || '') + (job.current_item ? ' \u00b7 ' + job.current_item : '');
+    prog.value = job.total ? Math.round(100 * job.current / job.total) : 0;
+    prog.style.display = job.total ? 'inline-block' : 'none';
+    if (job.status !== 'running') {
+      clearInterval(jobTimer); bar.style.display = 'none';
+      cancel.onclick = () => api('/api/guide/job-cancel', {});
+      if (job.status === 'error') banner(job.error || job.message || 'The job failed.', 'err');
+      else if (job.status === 'cancelled') banner('Cancelled.', 'err');
+      if (onDone) await onDone(job);
+    }
+  };
+  jobTimer = setInterval(tick, 700); tick();
+}
+
+/* ----- folders (step 1) ----- */
+async function drawFolders(el) {
+  const st = await migState();
+  const meta = st.path_meta || {};
+  const keys = Object.keys(meta);
+  const card = k => {
+    const m = meta[k], v = (st.paths || {})[k] || '';
+    const dot = m.exists ? 'ok' : (v ? 'err' : 'muted');
+    const status = m.exists ? (m.summary || 'found') : (v ? 'not found' : 'not set');
+    return `<div class="fcard"><div class="fhead"><strong>${esc(m.label)}</strong><span class="small ${dot}">\u25CF ${esc(status)}</span></div>
+      <div class="frow"><input type="text" data-key="${esc(k)}" value="${esc(v)}" placeholder="${m.kind === 'file' ? 'File' : 'Folder'} on this PC">
+        <button type="button" class="small-btn fbrowse" data-key="${esc(k)}" data-kind="${esc(m.kind)}">Browse\u2026</button></div></div>`;
+  };
+  el.innerHTML = `<div class="decision"><h3>Cabinet folders</h3>
+      <div class="row"><button id="f-disc" class="primary">Auto-Discover</button>
+        <label class="small">Backup drive or folder <span class="muted">(optional; leave empty on the cabinet)</span></label>
+        <input type="text" id="f-root" value="${esc(st.scan_root || '')}" style="flex:0 1 260px;min-width:160px"></div>
+      <div class="fgrid">${keys.filter(k => meta[k].primary).map(card).join('')}</div>
+      <details class="fmore"><summary>More folders (music, user, scripts, POV, ROMs, NVRAM, AltSound, AltColor, VPMAlias ...)</summary>
+        <div class="fgrid">${keys.filter(k => !meta[k].primary).map(card).join('')}</div></details></div>`;
+  el.querySelector('#f-disc').addEventListener('click', () => guard(async () => {
+    const r = await api('/api/discover', {scan_root: el.querySelector('#f-root').value.trim()});
+    MIG.state = Object.assign(MIG.state || {}, r); MIG.state.path_meta = r.path_meta;
+    banner('Auto-Discover finished. Check each folder.', 'ok'); await render();
+  }));
+  el.querySelectorAll('input[data-key]').forEach(inp => inp.addEventListener('change', () => guard(async () => {
+    const r = await api('/api/guide/set-paths', {paths: {[inp.dataset.key]: inp.value}});
+    MIG.state.paths = r.paths; MIG.state.path_meta = r.path_meta; await render();
+  })));
+  el.querySelectorAll('.fbrowse').forEach(b => b.addEventListener('click', () => guard(async () => {
+    const inp = el.querySelector(`input[data-key="${b.dataset.key}"]`);
+    const picked = await pickPath(b.dataset.kind, inp.value);
+    if (picked) { inp.value = picked; inp.dispatchEvent(new Event('change')); }
+  })));
+}
+
+/* a simple folder browser on the cabinet (works from another PC too) */
+async function pickPath(kind, start) {
+  return new Promise(resolve => {
+    const dlg = document.createElement('dialog'); dlg.className = 'fsdlg';
+    let cur = start || '';
+    const draw = async () => {
+      let r; try { r = await api('/api/fs-list', {path: cur, kind}); } catch (e) { r = {error: e.message, entries: []}; }
+      cur = r.path || cur;
+      dlg.innerHTML = `<h3>${kind === 'file' ? 'Choose a file' : 'Choose a folder'}</h3>
+        <div class="small"><code>${esc(cur || 'This PC')}</code></div>${r.error ? `<div class="err small">${esc(r.error)}</div>` : ''}
+        <div class="fslist">${r.parent !== undefined && cur ? `<div class="fsitem" data-p="${esc(r.parent || '')}" data-d="1">\u2191 ..</div>` : ''}
+          ${(r.entries || []).map(e => `<div class="fsitem" data-p="${esc(e.path)}" data-d="${e.is_dir ? 1 : 0}">${e.is_dir ? '\uD83D\uDCC1' : '\uD83D\uDCC4'} ${esc(e.name)}</div>`).join('')}</div>
+        <div class="row">${kind !== 'file' ? '<button id="fs-use" class="primary">Use this folder</button>' : ''}<button id="fs-cancel">Cancel</button></div>`;
+      dlg.querySelectorAll('.fsitem').forEach(it => it.addEventListener('click', () => {
+        if (it.dataset.d === '1') { cur = it.dataset.p; draw(); }
+        else { dlg.close(); dlg.remove(); resolve(it.dataset.p); }
+      }));
+      const use = dlg.querySelector('#fs-use'); if (use) use.addEventListener('click', () => { dlg.close(); dlg.remove(); resolve(cur); });
+      dlg.querySelector('#fs-cancel').addEventListener('click', () => { dlg.close(); dlg.remove(); resolve(''); });
+    };
+    document.body.appendChild(dlg); dlg.showModal(); draw();
+    dlg.addEventListener('cancel', () => { dlg.remove(); resolve(''); });
+  });
+}
+
+/* ----- options, scan and migrate (step 7) ----- */
+function optionRows(opts, locked) {
+  const row = ([key, inverted, label, what]) => {
+    const on = inverted ? !opts[key] : !!opts[key];
+    const dis = locked || (key === 'skip_menu_media' && !opts.copy_media) || (key === 'force_dmd_ini' && !(opts.migrate_dmd_positions || opts.generate_nix));
+    return `<label class="opt ${dis ? 'dim' : ''}"><input type="checkbox" class="migopt" data-key="${key}" data-inv="${inverted ? 1 : 0}" ${on ? 'checked' : ''} ${dis ? 'disabled' : ''}>
+      <span><strong>${esc(label)}</strong><span class="hint">${esc(what)}</span></span></label>`;
+  };
+  return `<h4 class="sub">Migration Option Exceptions</h4><p class="small muted" style="margin-top:0">Leave these unticked to migrate everything the VPX 10.9 way. Tick one only to keep something out.</p>
+    <div class="opts">${OPT_GROUPS.exceptions.map(row).join('')}</div>
+    <h4 class="sub">Extras</h4><p class="small muted" style="margin-top:0">Off unless you want them.</p>
+    <div class="opts">${OPT_GROUPS.extras.map(row).join('')}</div>
+    <div class="row"><label class="small">Renamed (parked) backglasses</label>
+      <select id="mo-parked" ${locked ? 'disabled' : ''}><option value="auto">Find them automatically</option><option value="none">Ignore them</option></select>
+      ${(opts.migrate_dmd_positions || opts.generate_nix) ? `<label class="small">DMD screen position X,Y <span class="muted">(optional; found automatically on the cabinet)</span></label><input type="text" id="mo-origin" value="${esc(opts.dmd_origin || '')}" style="flex:0 1 160px;min-width:110px" ${locked ? 'disabled' : ''}>` : ''}</div>`;
+}
+function readOptions(root, opts) {
+  const o = Object.assign({}, opts);
+  root.querySelectorAll('.migopt').forEach(c => { o[c.dataset.key] = c.dataset.inv === '1' ? !c.checked : c.checked; });
+  const pk = root.querySelector('#mo-parked'); if (pk) o.parked_b2s = pk.value;
+  const og = root.querySelector('#mo-origin'); if (og) o.dmd_origin = og.value.trim();
+  return o;
+}
+const MODES = [
+  ['hardlink', 'Hardlink', 'Saves space: files that do not change are shared with 10.8 (one NTFS drive). Settings and saves are copied.'],
+  ['copy', 'Copy', 'A full second copy. Uses the most space; 10.8 stays completely untouched.'],
+  ['move', 'Move', 'Moves files only one table uses out of 10.8. Shared files, high scores, Popper media and PuP packs are copied.'],
+];
+
+async function drawMigrate(s, el, x) {
+  const st = await migState();
+  const opts = st.options || {};
+  const tables = st.tables || [];
+  const scanned = tables.length > 0 || !!st.scan_summary;
+  const sum = st.scan_summary || {};
+  const mode = opts.mode || 'copy';
+  el.insertAdjacentHTML('beforeend', `
+    <div class="decision"><h3>Migration options</h3><div id="mig-opts">${optionRows(opts, scanned)}</div>
+      ${scanned ? '<div class="small muted">These are locked to the last scan. Click Scan again to change them.</div>' : ''}</div>
+    <div class="decision"><h3>Copy, hardlink or move</h3><div class="modes">${MODES.map(([k, l, d]) => `<button type="button" class="mode ${mode === k ? 'sel' : ''}" data-mode="${k}"><strong>${l}</strong><span class="hint">${esc(d)}</span></button>`).join('')}</div>
+      ${sum.hardlink_issue && mode === 'hardlink' ? `<div class="err small">${esc(sum.hardlink_issue)}</div>` : ''}</div>
+    <div class="row"><button id="mig-scan" class="primary">${scanned ? 'Scan again' : 'Scan the tables'}</button>
+      ${scanned ? '<button id="mig-reset">Clear the scan</button>' : ''}
+      <span class="small muted">Scanning only reads; nothing is copied until you migrate.</span></div>`);
+  const bindOpts = () => {
+    const pk = el.querySelector('#mo-parked'); if (pk) pk.value = opts.parked_b2s === 'none' ? 'none' : 'auto';
+    el.querySelectorAll('.migopt, #mo-parked, #mo-origin').forEach(c => { c.onchange = () => {
+      Object.assign(opts, readOptions(el, opts));
+      el.querySelector('#mig-opts').innerHTML = optionRows(opts, scanned); bindOpts();
+    }; });
+  };
+  bindOpts();
+  el.querySelectorAll('.mode').forEach(b => b.addEventListener('click', () => guard(async () => {
+    opts.mode = b.dataset.mode;
+    if (scanned) await api('/api/set-mode', {mode: b.dataset.mode});
+    await render();
+  })));
+  el.querySelector('#mig-scan').addEventListener('click', () => guard(async () => {
+    const o = readOptions(el, opts);
+    await api('/api/scan', {paths: st.paths, options: o, media_only: false});
+    MIG.sel = new Set(); MIG.loaded = false;
+    legacyJob(async () => { await render(); });
+  }));
+  const rs = el.querySelector('#mig-reset');
+  if (rs) rs.addEventListener('click', () => guard(async () => { await api('/api/reset-scan', {}); MIG.sel = new Set(); await render(); }));
+  if (scanned) drawResults(x.below, st);
+}
+
+function drawResults(el, st) {
+  const tables = st.tables || [];
+  if (!MIG.loaded) { MIG.sel = new Set(tables.filter(t => t.selected && !t.migrated).map(t => t.stem)); MIG.loaded = true; }
+  const sum = st.scan_summary || {};
+  const has = (t, tag) => (t.tags || []).includes(tag);
+  const cnt = tag => tables.filter(t => has(t, tag)).length;
+  const F = [['all', 'All', tables.length], ['pending', 'Not migrated', cnt('pending')], ['migrated', 'Migrated', cnt('migrated')],
+    ['action-needed', 'User action needed', cnt('action-needed')], ['missing-rom', 'Missing ROM', cnt('missing-rom')],
+    ['missing-b2s', 'No backglass or PuP', cnt('missing-b2s')], ['errors', 'Errors', cnt('errors')]];
+  const shown = tables.filter(t => (MIG.filter === 'all' || has(t, MIG.filter)) && (!MIG.q || [t.stem, t.rom, t.pup_pack].join(' ').toLowerCase().includes(MIG.q)));
+  shown.sort((a, b) => MIG.sort === 'size' ? (b.size_bytes || 0) - (a.size_bytes || 0) : a.stem.localeCompare(b.stem, undefined, {sensitivity:'base'}));
+  const selBytes = tables.filter(t => MIG.sel.has(t.stem)).reduce((n, t) => n + (t.new_disk_bytes || 0), 0);
+  const notes = (t, kind) => (t.notes || []).filter(n => n.kind === kind);
+  const line = (n, cls, tag) => `<div class="note ${cls}" title="${esc(n.full)}"><span class="ntag">${tag}</span>${esc(n.short)}</div>`;
+  el.innerHTML = `<div class="decision"><h3>Scan results</h3>
+    <div class="cards">${[['Tables', tables.length], ['Selected', MIG.sel.size], ['New disk space for the selected', fmt(selBytes)], ['User action needed', cnt('action-needed')], ['Missing ROM', cnt('missing-rom')], ['Already migrated', cnt('migrated')]].map(([l, v]) => `<div class="card"><div class="num">${esc(v)}</div><div class="lbl">${esc(l)}</div></div>`).join('')}</div>
+    <div class="row"><input type="text" id="r-q" placeholder="Search table, ROM or PuP pack" value="${esc(MIG.q)}" style="flex:0 1 280px">
+      <select id="r-sort"><option value="name">Sort by name</option><option value="size">Sort by size</option></select>
+      <button id="r-sel">Select shown</button><button id="r-desel">Deselect shown</button><button id="r-clean">Select tables with no user action</button></div>
+    <div class="pills">${F.map(([k, l, n]) => `<button class="pill ${MIG.filter === k ? 'active' : ''}" data-f="${k}">${l} (${n})</button>`).join('')}</div>
+    <div class="tscroll"><table class="results"><thead><tr><th></th><th>Table</th><th>Size</th><th>ROM</th><th>PuP pack</th><th>Action</th><th>Table info</th><th>Missing</th></tr></thead><tbody>
+    ${shown.map(t => {
+      const ec = t.exec_counts || {};
+      const done = (ec.copied || 0) + (ec.moved || 0) + (ec.hardlinked || 0) + (ec.created || 0);
+      const badge = ec.failed ? `<span class="stchip st-changed">failed ${ec.failed}</span>` : t.migrated || done ? '<span class="stchip st-done">migrated</span>' : t.partial_new ? `<span class="stchip st-todo">+${t.partial_new} new</span>` : '';
+      const rom = t.rom ? `<code class="nw">${esc(t.rom)}</code>${t.parent_roms.length ? `<div class="small muted">needs ${t.parent_roms.map(esc).join(', ')}</div>` : ''}` : `<span class="muted">${t.rom_source === 'non-ROM (Original/EM)' ? 'no ROM (original / EM)' : 'none'}</span>`;
+      const act = notes(t, 'user').map(n => line(n, 'n-user', 'USER ACTION NEEDED')).concat(notes(t, 'fixed').map(n => line(n, 'n-fixed', 'FIXED BY APP'))).join('');
+      return `<tr class="${t.migrated ? 'dim' : ''}"><td><input type="checkbox" class="r-chk" data-s="${esc(t.stem)}" ${MIG.sel.has(t.stem) ? 'checked' : ''} ${t.migrated ? 'disabled title="Already in 10.9"' : ''}></td>
+        <td><strong>${esc(t.stem)}</strong> ${badge}<details class="small"><summary>${t.transfer_count} files</summary><ul class="files">${t.transfers.map(tr => `<li><span class="tag">${esc(tr.action)}</span> <code>${esc(tr.rel)}</code>${tr.size ? ` <span class="muted">${esc(tr.size)}</span>` : ''}${tr.status ? ` <span class="muted">[${esc(tr.status)}]</span>` : ''}</li>`).join('')}</ul></details></td>
+        <td class="nowrap">${esc(t.size)}${t.new_disk_bytes !== t.size_bytes ? `<div class="small muted">new ${esc(t.new_disk)}</div>` : ''}</td>
+        <td>${rom}</td><td>${t.pup_pack ? `<code class="nw">${esc(t.pup_pack)}</code>` : '<span class="muted">-</span>'}</td>
+        <td>${act || '<span class="muted">-</span>'}</td>
+        <td>${notes(t, 'info').map(n => line(n, 'n-info', 'INFO')).join('') || '<span class="muted">-</span>'}</td>
+        <td>${(t.missing || []).map(m => `<div class="note n-miss">${esc(m)}</div>`).join('') || '<span class="muted">-</span>'}</td></tr>`;
+    }).join('') || '<tr><td colspan="8" class="muted">Nothing matches.</td></tr>'}</tbody></table></div>
+    <div class="row"><button id="r-go" class="primary" ${MIG.sel.size ? '' : 'disabled'}>Migrate ${MIG.sel.size} selected table${MIG.sel.size === 1 ? '' : 's'}</button>
+      <button id="r-export">Save HTML and CSV reports</button>
+      <span class="small muted">${esc(sum.mode_label || '')} into <code>${esc(sum.dest_tables || '')}</code></span></div></div>`;
+  const redraw = () => drawResults(el, st);
+  el.querySelector('#r-sort').value = MIG.sort;
+  el.querySelector('#r-sort').addEventListener('change', e => { MIG.sort = e.target.value; redraw(); });
+  const q = el.querySelector('#r-q');
+  q.addEventListener('input', () => { MIG.q = q.value.toLowerCase(); redraw(); const n = el.querySelector('#r-q'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); });
+  el.querySelectorAll('.pill[data-f]').forEach(b => b.addEventListener('click', () => { MIG.filter = b.dataset.f; redraw(); }));
+  el.querySelectorAll('.r-chk').forEach(c => c.addEventListener('change', () => { c.checked ? MIG.sel.add(c.dataset.s) : MIG.sel.delete(c.dataset.s); redraw(); }));
+  const pick = on => shown.filter(t => !t.migrated).forEach(t => on ? MIG.sel.add(t.stem) : MIG.sel.delete(t.stem));
+  el.querySelector('#r-sel').addEventListener('click', () => { pick(true); redraw(); });
+  el.querySelector('#r-desel').addEventListener('click', () => { pick(false); redraw(); });
+  el.querySelector('#r-clean').addEventListener('click', () => { MIG.sel = new Set(tables.filter(t => !t.migrated && !has(t, 'action-needed') && !has(t, 'errors')).map(t => t.stem)); redraw(); });
+  el.querySelector('#r-export').addEventListener('click', () => guard(async () => { const r = await api('/api/export', {stems: [...MIG.sel]}); banner('Reports saved: ' + [r.html_path, r.csv_path].filter(Boolean).join(' and '), 'ok'); }));
+  el.querySelector('#r-go').addEventListener('click', () => guard(async () => {
+    if (!confirm(`Migrate ${MIG.sel.size} table(s) now (${st.options.mode || 'copy'})? Your 10.8 tables stay where they are.`)) return;
+    await api('/api/execute', {stems: [...MIG.sel]});
+    legacyJob(async job => { MIG.loaded = false; if (job.status === 'done') banner(job.message || 'Migration finished.', 'ok'); await render(); });
+  }));
+}
+
 /* ---------- step bodies: (step, main, {main, below, adv}) ---------- */
 const BODY = {};
 BODY.before = async (s, el, x) => {
@@ -327,7 +569,7 @@ BODY.cabinet = async (s, el, x) => {
       </div></div>
     <div class="row"><label><input type="checkbox" id="cab-nopop" ${s.items[2] && s.items[2].done && !S.paths.source_popper_db ? 'checked' : ''}> I don't use PinUP Popper</label></div>`;
   if (s.discover_note) el.insertAdjacentHTML('afterbegin', `<div class="notice">${esc(s.discover_note)}</div>`);
-  x.below.innerHTML = `<iframe class="legacy" id="legacy-frame" title="Cabinet folders" src="/legacy?embed=1&section=paths"></iframe>`;
+  x.below.innerHTML = '<div id="folders"></div>';
   x.adv.innerHTML = w === 'remote' || w === 'backup' ? `<p>Enter the cabinet's drive as the backup drive or folder in the folders box. Fill in the two drive fields so the Popper values use the cabinet's own paths (for example <code>Z:\\</code> here is <code>C:\\</code> on the cabinet). Hardlinks do not work across a share: use Copy. Do not change Popper's database over the network while Popper runs.</p>` : '';
   const setting = (key, value) => guard(async () => { await api('/api/guide/setting', {key, value}); await render(); });
   el.querySelectorAll('input[name=where]').forEach(r => r.addEventListener('change', () => setting('where', r.value)));
@@ -336,7 +578,7 @@ BODY.cabinet = async (s, el, x) => {
     const inp = el.querySelector('#' + id);
     inp.addEventListener('change', () => guard(async () => { await api('/api/guide/setting', {key, value:inp.value}); }));
   }
-  fitFrame(x.below.querySelector('#legacy-frame'));
+  await drawFolders(x.below.querySelector('#folders'));
 };
 const KIND_LABEL = {unified:'Unified', default:'Default'};
 let LAYOUT = {vals:null, kind:'', timer:null, saveTimer:null};
@@ -628,7 +870,7 @@ BODY.migrate = async (s, el, x) => {
       <table class="issues"><thead><tr><th>What was found</th><th>What it could cause</th><th>What to do</th></tr></thead><tbody>
       ${s.notes.map(n => `<tr><td><strong>${esc(n.issue)}</strong>${n.items && n.items.length ? `<details><summary class="small">Show ${n.items.length}${n.more ? '+' : ''}</summary><ul class="files">${n.items.map(i => `<li><code>${esc(i)}</code></li>`).join('')}${n.more ? `<li class="muted">and ${n.more} more</li>` : ''}</ul></details>` : ''}</td>
         <td>${esc(n.risk)}</td><td>${esc(n.fix)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
-  x.below.innerHTML = `<iframe class="legacy" id="legacy-frame" title="Scan and migrate" src="/legacy?embed=1&section=migrate"></iframe>`;
+  x.below.innerHTML = '';
   x.title = 'TABLE INFO DETAILS';
   x.adv.innerHTML = `<p>After a scan, each table row shows:</p><ul>
       <li><span class="stchip st-changed">USER ACTION NEEDED</span> something you have to do or check yourself (download a file, check a setting in VPX 10.9, replace a table).</li>
@@ -636,7 +878,7 @@ BODY.migrate = async (s, el, x) => {
       <li><strong>Table info</strong>: for your information only.</li>
       <li><strong>Missing</strong>: files the table needs but the wizard could not find. A missing backglass is only listed when the table also has no PuP pack (most tables have one or the other).</li></ul>
     <p class="small muted">Hover over a line to see the full note. The checklist of what to do after migrating is in step 8.</p>`;
-  fitFrame(x.below.querySelector('#legacy-frame'));
+  await drawMigrate(s, el, x);
 };
 
 /* ---------- table checklist ---------- */
@@ -974,5 +1216,7 @@ def render_guide_html(csrf_token: str) -> str:
 
     import vpx109_version
 
-    page = PAGE.replace("__CSRF__", json.dumps(csrf_token)[1:-1]).replace("__VERSION__", "v" + vpx109_version.VERSION)
+    groups = {g: [[i[4:], inv, label, what] for i, inv, label, what in rows] for g, rows in OPTION_GROUPS.items()}
+    page = (PAGE.replace("__CSRF__", json.dumps(csrf_token)[1:-1]).replace("__VERSION__", "v" + vpx109_version.VERSION)
+            .replace("__OPTGROUPS__", json.dumps(groups)))
     return vpx109_autostop.with_heartbeat(page)

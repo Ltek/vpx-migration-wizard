@@ -3709,7 +3709,7 @@ def run_ui_self_test() -> int:
             # 1. HTML loads and embeds CSRF token
             with urllib.request.urlopen(base + "/") as resp:
                 page = resp.read().decode("utf-8")
-                assert "VPX Migration Wizard" in page and 'id="bar"' in page and "/legacy" in page
+                assert "VPX Migration Wizard" in page and 'id="bar"' in page and "/legacy" not in page and "/api/scan" in page
                 assert state.csrf_token in page
 
             # 2. POST without CSRF must return 403

@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.20.23 (branch native-steps, for testing)
+
+- Steps 1 and 7 are now the wizard's own pages instead of the original page shown in a frame. Step 1: cabinet folders as cards (status, Browse with a folder browser that also works from another PC, Auto-Discover with an optional backup drive, more folders folded). Step 7: Migration options (exceptions and extras), Copy / Hardlink / Move as three cards, Scan, then the scan results in the wizard's own table (summary cards, search, sort, filters, select shown / clean only, Action / Table info / Missing columns, the files of each table folded) and Migrate selected / Save reports. Both call the migrator's own scan and migrate code, so the results are the same.
+- The original page is no longer linked from the wizard (it stays at `/legacy` for now, as a fallback while this is tested).
+
 ## v2026.12.20.22
 
 - Move never takes Popper's files away: Popper media (PinUPSystem\POPMedia) and PuP packs (PinUPSystem\PUPVideos) are copied, not moved, so Popper keeps working and VPX 10.9's own frontend also has the media. With Hardlink they are linked as before (no extra space). The Move card and the "Skip Popper media" text say so.
