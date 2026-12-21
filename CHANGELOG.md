@@ -1,5 +1,13 @@
 # Changelog
 
+## v2026.12.21.55
+
+- VPX 10.9 build 7447 (the 10.9.0 Release Candidate, 2026-12-21) is the minimum the wizard now asks for:
+  - **Install VPX 10.9** has a new To do item, **VPX 10.9 is build 7447 (Release Candidate) or newer**: older builds (Beta 1 / 2) keep the step on To do, with what the update fixes. The build is read from the wizard's install marker, or from VPX's own `vpinball.log`.
+  - The release box is easier to read: **Installed version** and **Latest on GitHub** (each with its build number) on their own lines, then **New version available** with a green **Download it for me**, or **No newer version** with a grey one.
+  - **Update Popper Install** (PinUP Popper step): build 7447 removed VPX's low-level keyboard mode, so Popper sees the keys with an older `PinUpMenu.exe` too. On 7447 or newer the item is done and the section shows **Recommended** while `PinUpMenu.exe` is older than v2.0.0.24. The `RawKeyboard = 0` advice is gone (7447 no longer has that setting); on older builds the other way out is now updating VPX.
+  - VPX Health Check: the **Disable Raw Keyboard Input** fix is no longer offered on 7447 or newer. New box **DMD brightness from an earlier beta**: 7447 reworked DMD and segment brightness, so values saved by Beta 1 / 2 may look far too bright; it lists them and **Backup & Clear them** lets VPX use its new defaults.
+
 ## v2026.12.21.54
 
 - Set-once choices lock and fold up, like the screens and windows in the Health Check: **Where is the wizard running?** and **vPin folders** (step 1) and **Your layout** (step 3). They stay open while you work on them and lock when you leave the step, or when you click **Lock**. Folded, each shows the choice (where it runs; how many folders were found and the 10.8 Tables folder; the layout and its folder). **Unlock to change** opens one again; unlocking the layout after VPX 10.9 is installed asks first, since a new layout points the wizard at a different VPX folder.

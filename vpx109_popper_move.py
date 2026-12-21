@@ -25,6 +25,7 @@ import vpx109_layout as lay
 import vpx109_popper as pop
 
 MIN_PINUPMENU = (2, 0, 0, 24)
+RC_BUILD = 7447  # VPX 10.9.0 Release Candidate: the raw keyboard input mode was removed (keyboard hooks work again)
 PINUPMENU_UPDATE = "https://nailbuster.com/pinupdates/PinUpMenu_v2_24.zip"
 NAILBUSTER_PAGE = "https://www.nailbuster.com/wikipinup/doku.php?id=vpinball109"
 
@@ -46,11 +47,13 @@ def exe_version(path: Path) -> tuple[int, int, int, int] | None:
     return (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)
 
 
-def keys_check(popper_db: str, settings_ini: Path | None) -> dict[str, Any]:
-    """Can Popper see key presses while VPX 10.9 runs?  ``{ok, version, exe, raw_keyboard_off, why}``.
+def keys_check(popper_db: str, settings_ini: Path | None, vpx_build: int | None = None) -> dict[str, Any]:
+    """Can Popper see key presses while VPX 10.9 runs?  ``{ok, version, exe, raw_keyboard_off, why, recommended, vpx_build}``.
 
-    VPX 10.9 reads the keyboard at a low level; PinUpMenu.exe before v2.0.0.24 then misses keys
-    (Popper does not come back after a table).  ``RawKeyboard = 0`` in [Input] is the other way out.
+    VPX 10.9 before build 7447 reads the keyboard at a low level; PinUpMenu.exe before v2.0.0.24 then
+    misses keys (Popper does not come back after a table), and ``RawKeyboard = 0`` in [Input] is the other
+    way out.  Build 7447 (the Release Candidate) removed that mode, so the update is only recommended there
+    (``recommended``), and ``RawKeyboard`` no longer exists.
     """
 
     exe = Path(popper_db).parent / "PinUpMenu.exe" if popper_db else None
@@ -67,6 +70,14 @@ def keys_check(popper_db: str, settings_ini: Path | None) -> dict[str, Any]:
                 if k.strip().casefold() == "rawkeyboard":
                     raw_off = v.strip() == "0"
     vtext = ".".join(str(x) for x in ver) if ver else ""
+    new_vpx = vpx_build is not None and vpx_build >= RC_BUILD
+    if new_vpx:
+        up = ver is not None and ver >= MIN_PINUPMENU
+        why = (f"VPX 10.9 build {vpx_build} no longer reads the keyboard at a low level, so Popper sees the keys"
+               + (f" (PinUpMenu.exe v{vtext})." if up else ". Updating PinUpMenu.exe to v2.0.0.24 is still recommended"
+                  + (f" (you have v{vtext})." if vtext else ".")))
+        return {"ok": True, "recommended": not up, "version": vtext, "exe": str(exe or ""), "raw_keyboard_off": raw_off,
+                "why": why, "vpx_build": vpx_build, "update_url": PINUPMENU_UPDATE, "page": NAILBUSTER_PAGE}
     if ver is not None and ver >= MIN_PINUPMENU:
         ok, why = True, f"PinUpMenu.exe is v{vtext}."
     elif raw_off:
@@ -75,8 +86,8 @@ def keys_check(popper_db: str, settings_ini: Path | None) -> dict[str, Any]:
         ok, why = False, f"PinUpMenu.exe is v{vtext}; v2.0.0.24 or later is needed for VPX 10.9's keys."
     else:
         ok, why = False, "The wizard could not read PinUpMenu.exe's version" + ("" if exe is None or exe.is_file() else f" ({exe} not found)") + "."
-    return {"ok": ok, "version": vtext, "exe": str(exe or ""), "raw_keyboard_off": raw_off, "why": why,
-            "update_url": PINUPMENU_UPDATE, "page": NAILBUSTER_PAGE}
+    return {"ok": ok, "recommended": False, "version": vtext, "exe": str(exe or ""), "raw_keyboard_off": raw_off, "why": why,
+            "vpx_build": vpx_build, "update_url": PINUPMENU_UPDATE, "page": NAILBUSTER_PAGE}
 
 
 # --------------------------------------------------------------------------- plan
@@ -379,6 +390,10 @@ def self_test() -> None:
         exe.write_bytes(b"MZ" + struct.pack("<4I", 0xFEEF04BD, 0x10000, 2 << 16, 24))
         assert keys_check(str(db), None)["ok"]
         assert not keys_check(str(base / "none" / "PUPDatabase.db"), None)["ok"]
+        exe.write_bytes(b"MZ" + struct.pack("<4I", 0xFEEF04BD, 0x10000, 2 << 16, 22))
+        k2 = keys_check(str(db), None, 7447)
+        assert k2["ok"] and k2["recommended"] and "7447" in k2["why"], k2  # the Release Candidate: only recommended
+        assert not keys_check(str(db), None, 7328)["ok"]
     print("vpx109_popper_move self-test passed")
 
 

@@ -18,6 +18,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
 import threading
 import time
@@ -65,7 +66,7 @@ PROBLEMS: list[tuple[str, str, str]] = [
     ("controls", "Controls / physics", "(no check; use the note)"),
     ("graphics", "Graphics / performance", "(no check; use the note)"),
     ("saves", "High scores / saves", "pinmame\\nvram and user\\VPReg.stg are copied, not linked; 10.9 saves to user\\VPReg.ini and still reads VPReg.stg"),
-    ("popper", "Popper launch / exit", "the PinUP Popper step: which emulator the table is on, its launch script, PinUpMenu.exe v2.0.0.24 or [Input] RawKeyboard = 0"),
+    ("popper", "Popper launch / exit", "the PinUP Popper step: which emulator the table is on, its launch script, PinUpMenu.exe v2.0.0.24 (or VPX 10.9 build 7447 or newer)"),
     ("other", "Other", "(use the note)"),
 ]
 PROBLEM_IDS = {p[0] for p in PROBLEMS}
@@ -158,6 +159,7 @@ WHERE_CHOICES = ("cabinet", "remote", "backup")
 CABINET_ONLY_STEPS = ("install", "settings", "popper")
 # Write actions refused unless the tool runs on the cabinet.
 CABINET_ONLY_ACTIONS = {
+    "/api/guide/dmd-brightness-reset": "Clearing DMD brightness values",
     "/api/guide/install-execute": "Installing VPX 10.9",
     "/api/guide/popper-apply": "Changing Popper's database",
     "/api/guide/popper-hide-old": "Hiding the old Popper emulator",
@@ -542,7 +544,7 @@ def popper_row(db: str) -> dict[str, str] | None:
 _KEYS_CACHE: dict[tuple[str, int, str, int], dict[str, Any]] = {}
 
 
-def popper_keys(db: str, ini: Path | None) -> dict[str, Any]:
+def popper_keys(db: str, ini: Path | None, build: int | None = None) -> dict[str, Any]:
     """``vpx109_popper_move.keys_check``, cached on the two files' times (it reads PinUpMenu.exe)."""
 
     def stamp(p: Path | None) -> int:
@@ -552,10 +554,10 @@ def popper_keys(db: str, ini: Path | None) -> dict[str, Any]:
             return 0
 
     exe = Path(db).parent / "PinUpMenu.exe" if db else None
-    key = (str(exe), stamp(exe), str(ini), stamp(ini))
+    key = (str(exe), stamp(exe), str(ini), stamp(ini), build)
     if key not in _KEYS_CACHE:
         _KEYS_CACHE.clear()
-        _KEYS_CACHE[key] = pmove.keys_check(db, ini)
+        _KEYS_CACHE[key] = pmove.keys_check(db, ini, build)
     return _KEYS_CACHE[key]
 
 
@@ -892,6 +894,16 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
 TRACKED_STEPS = ("cabinet", "layout", "install", "settings", "popper")
 
 
+def _build_hint(paths: dict[str, str], exe: bool) -> str:
+    if not exe:
+        return "Install it first."
+    b = vpx_build_number(paths)
+    if b is None:
+        return "The wizard cannot tell which build is installed: start VPX 10.9 once (it writes its build to vpinball.log), or install the newest release above."
+    return (f"Build {b} is installed. Build {pmove.RC_BUILD} fixes Popper's keys (no more low-level keyboard mode), stops the "
+            "backglass and DMD windows stalling the playfield, and brings the new DMD look. Download the newest release above and install it.")
+
+
 def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str, Any]) -> list[dict[str, Any]]:
     """The "To do" checklist of a step: what the tool can see is done."""
 
@@ -921,6 +933,8 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
             {"text": "Layout chosen (step 3)", "hint": "Change it in step 3.", "done": bool(layout.root)},
             {"text": "Release zip chosen", "hint": "Let the wizard download it, or enter the file you downloaded.", "done": bool(ticks.get("install_zip", {}).get("path")) or exe},
             {"text": "VPX 10.9 installed", "hint": "Click Review Plan, tick \"Plan Reviewed & Approved\", then Install.", "done": exe},
+            {"text": f"VPX 10.9 is build {pmove.RC_BUILD} (Release Candidate) or newer", "hint": _build_hint(paths, exe),
+             "done": exe and (vpx_build_number(paths) or 0) >= pmove.RC_BUILD},
         ]
     if sid == "settings":
         sdir = layout.settings_dir
@@ -936,7 +950,7 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
         db = paths.get("source_popper_db", "")
         skip = bool(ticks.get("popper_skip", {}).get("done"))
         sdir = layout.settings_dir
-        keys = popper_keys(db, sdir / lay.INI_NAME if sdir is not None else None) if db and not skip else {"ok": skip}
+        keys = popper_keys(db, sdir / lay.INI_NAME if sdir is not None else None, vpx_build_number(paths)) if db and not skip else {"ok": skip}
         pc = popper_check(paths, ticks, local=where_runs(data) == "cabinet") if not skip else None
         emu_ok = skip or bool(ticks.get("popper_manual", {}).get("done")) or bool(pc and pc.get("found") and not pc.get("problems"))
         mp = pmove.move_plan(Path(db), layout) if db and not skip and Path(db).is_file() else {"ok": False}
@@ -946,7 +960,7 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
         more = int(cnt.get("ready", 0) or 0) if (mp.get("ok") and not skip) else 0
         return [
             {"text": "Popper database found, or Popper not used", "hint": "Found in step 1. No Popper? Tick 'I don't use Popper' below.", "done": bool(db) or skip},
-            {"text": "Popper sees VPX 10.9's keys", "hint": keys.get("why", "") + " Update PinUpMenu.exe to v2.0.0.24 or later (link below), or set RawKeyboard = 0.", "done": bool(keys.get("ok"))},
+            {"text": "Popper sees VPX 10.9's keys", "hint": keys.get("why", "") + (" Update PinUpMenu.exe to v2.0.0.24 or later (link below), or update VPX 10.9 to build 7447 or newer (step 4)." if not keys.get("ok") else ""), "done": bool(keys.get("ok"))},
             {"text": "10.9 emulator added and every path checks out", "hint": "Add it below (Automatic, or by hand as 'Visual Pinball X 10.9'), then fix what the check lists.", "done": emu_ok},
             {"text": "Tables moved to the 10.9 emulator", "hint": "Tick the tables to play in 10.9 below and click Backup & Apply. Their media, playlists and play counts move with them.", "done": bool(moved), "more": more},
         ]
@@ -1190,9 +1204,51 @@ def installed_build(state: Any) -> str:
     """The VPX 10.9 build VPX itself logged last (``10.9.0 Beta Rev. 7328``), for an install the wizard
     did not make (no marker).  '' when there is no log."""
 
+    return _logged_build(state.paths)
+
+
+def vpx_build_number(paths: dict[str, str]) -> int | None:
+    """The installed VPX 10.9 build number (7447), from the wizard's install marker or VPX's own log."""
+
+    layout = lay.layout_from_paths(paths)
+    if not layout.root or not (Path(layout.root) / lay.EXE_NAME).is_file():
+        return None
+    marker = str(inst.read_marker(Path(layout.root)).get("version") or "")
+    m = re.match(r"^\d+\.\d+\.\d+-(\d+)", marker) or re.search(r"\bRev\.\s*(\d+)", marker)
+    if not m:
+        m = re.search(r"\bRev\.\s*(\d+)", _logged_build(paths))
+    return int(m.group(1)) if m else None
+
+
+def beta_brightness(ini: Path | None) -> list[str]:
+    """``[DMD]`` / ``[Alpha]`` brightness values saved in the ini (``DMD Profile1DotBrightness = 40``).
+
+    VPX 10.9 build 7447 reworked DMD and segment brightness: values saved by Beta 1 / 2 may look far too
+    bright (scale DMD by about 1/25, segments by about 1/2, or clear them)."""
+
+    if ini is None or not ini.is_file():
+        return []
+    out: list[str] = []
+    section = ""
+    try:
+        lines = ini.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    for raw in lines:
+        line = raw.strip()
+        if line.startswith("[") and line.endswith("]"):
+            section = line[1:-1].strip()
+        elif section.casefold() in {"dmd", "alpha"} and "=" in line and not line.startswith((";", "#")):
+            k, v = (x.strip() for x in line.split("=", 1))
+            if k.casefold().endswith("brightness") and v:
+                out.append(f"[{section}] {k} = {v}")
+    return out
+
+
+def _logged_build(paths: dict[str, str]) -> str:
     import vpx109_audit as aud
 
-    layout = lay.layout_from_paths(state.paths)
+    layout = lay.layout_from_paths(paths)
     if not layout.root or not (Path(layout.root) / lay.EXE_NAME).is_file():
         return ""
     logs = [d / aud.LOG_NAME for d in (layout.settings_dir, Path(layout.root)) if d is not None]
@@ -1283,6 +1339,10 @@ def state_payload(core: Any, state: Any) -> dict[str, Any]:
         "status_file": " and ".join(str(x) for x in status_paths(state)),
         "zip_path": _existing_file(data.get("steps", {}).get("install_zip", {}).get("path", "")),
         "installed_version": _installed_version(state),
+        "vpx_build": vpx_build_number(state.paths),
+        "rc_build": pmove.RC_BUILD,
+        "beta_brightness": beta_brightness((lay.layout_from_paths(state.paths).settings_dir or Path("/nonexistent")) / lay.INI_NAME)
+        if (vpx_build_number(state.paths) or 0) >= pmove.RC_BUILD else [],
         "settings": data.get("settings", {}),
         "where": where_runs(data),
         "layout": data.get("layout") or {},
@@ -1658,12 +1718,36 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
 
         job.start("wizard-update", up_work)
         return {"started": True, "asset": info.get("asset")}
+    if path == "/api/guide/dmd-brightness-reset":
+        require_cabinet(state, path)
+        if inst.running_blockers():
+            raise ValueError("Close VPX first.")
+        ini = settings_ini(state)
+        found = beta_brightness(ini)
+        if ini is None or not found:
+            return {"message": "No DMD or segment brightness values to clear."}
+        text = ini.read_bytes().decode("utf-8", errors="surrogateescape")
+        bak = ini.with_name(f"{ini.name}.bak-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+        shutil.copy2(ini, bak)
+        for sec in ("DMD", "Alpha"):
+            keys = {x.split("] ", 1)[1].split(" = ", 1)[0]: "" for x in found if x.startswith(f"[{sec}]")}
+            if keys:
+                text = core.merge_ini_section(text, sec, keys)
+        tmp = ini.with_name(ini.name + ".tmp")
+        tmp.write_bytes(text.encode("utf-8", errors="surrogateescape"))
+        tmp.replace(ini)
+        return {"message": f"Cleared {len(found)} brightness value(s) in {ini.name}: VPX 10.9 uses its new defaults. Backup: {bak.name}."}
     if path == "/api/guide/release-info":
         info = inst.fetch_release(str(body.get("version") or ""))
         if "error" not in info:
             have, built = _installed_version(state), installed_build(state)
             info["installed"] = have if have and have != "installed" else built
             info["same"] = same_release(info.get("version", ""), have, built)
+            rb = re.match(r"^\d+\.\d+\.\d+-(\d+)", str(info.get("version", "")))
+            info["release_build"] = int(rb.group(1)) if rb else None
+            info["installed_build"] = vpx_build_number(state.paths)
+            ib = info["installed_build"]
+            info["newer"] = (info["release_build"] > ib) if (info["release_build"] and ib) else (None if info["same"] is None else not info["same"])
         return info
     if path == "/api/guide/download":
         info = inst.fetch_release(str(body.get("version") or ""))
@@ -1742,7 +1826,7 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         layout = lay.layout_from_paths(state.paths)
         res = pmove.move_plan(Path(db), layout, saved.get("originals") or {})
         sdir = layout.settings_dir
-        res["keys"] = popper_keys(db, sdir / lay.INI_NAME if sdir is not None else None)
+        res["keys"] = popper_keys(db, sdir / lay.INI_NAME if sdir is not None else None, vpx_build_number(state.paths))
         return res
     if path == "/api/guide/popper-move":
         db = state.paths.get("source_popper_db", "")
@@ -2403,13 +2487,21 @@ def self_test(core: Any) -> None:
             old_root, new_root = mv / "vPinball", mv / "vPinball" / "VPX109"
             (old_root / "Settings" / "10.9").mkdir(parents=True)
             (old_root / lay.EXE_NAME).write_bytes(b"x")
-            (old_root / inst.MARKER_NAME).write_text('{"version": "10.9.0-1"}', encoding="utf-8")
+            (old_root / inst.MARKER_NAME).write_text('{"version": "10.9.0-7447-53174468b"}', encoding="utf-8")
             (old_root / "Tables").mkdir()
             ini5 = old_root / "Settings" / "10.9" / lay.INI_NAME
             ini5.write_bytes(f"[Frontend]\r\nTableFolders = {old_root / 'Tables'}\r\n[RecentDir]\r\nLoadDir = {old_root / 'Tables'}\r\n".encode())
             handle_post(st5, "/api/guide/layout-set", {"kind": "unified", "root": str(old_root)})
             p5 = {x["id"]: x for x in state_payload(core, st5)["steps"]}
             assert p5["install"]["state"] == "done", p5["install"]
+            assert vpx_build_number(st5.paths) == 7447
+            (old_root / inst.MARKER_NAME).write_text('{"version": "10.9.0-7328-01908a0fb"}', encoding="utf-8")
+            p5b = {x["id"]: x for x in state_payload(core, st5)["steps"]}
+            assert p5b["install"]["state"] in ("todo", "changed") and "Build 7328 is installed" in p5b["install"]["items"][-1]["hint"], p5b["install"]
+            (old_root / inst.MARKER_NAME).write_text('{"version": "10.9.0-7447-53174468b"}', encoding="utf-8")
+            bri = base / "bri.ini"
+            bri.write_text("[DMD]\nProfile1DotBrightness = \nProfile2Brightness = 40\n[Alpha]\nProfile1Brightness = 2\n[Player]\nBrightness = 1\n", encoding="utf-8")
+            assert beta_brightness(bri) == ["[DMD] Profile2Brightness = 40", "[Alpha] Profile1Brightness = 2"], beta_brightness(bri)
             # the user moves everything into VPX109 by hand
             new_root.mkdir()
             for name in (lay.EXE_NAME, inst.MARKER_NAME, "Settings", "Tables"):
@@ -2470,7 +2562,7 @@ def self_test(core: Any) -> None:
             sitem = next((i for i in sts5["popper"]["items"] if "every path checks out" in i["text"]), None)
             assert sitem is not None and not sitem["done"], sitem
             kitem = next(i for i in sts5["popper"]["items"] if "keys" in i["text"])
-            assert not kitem["done"] and "PinUpMenu.exe" in kitem["hint"], kitem
+            assert kitem["done"] and "still recommended" in kitem["hint"], kitem  # build 7447: the PinUpMenu update is only recommended
             mp5 = handle_post(st5, "/api/guide/popper-move-plan", {})
             assert not mp5["ok"] and "10.8" in mp5["reason"] and "keys" in mp5, mp5  # this test database has no 10.8 emulator
             # with a 10.8 emulator and a migrated table: move it to 10.9 and back through the wizard

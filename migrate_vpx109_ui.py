@@ -1284,6 +1284,7 @@ class MigratorAppState:
                 off_cabinet=is_backup,
             )
             check.warnings = vpx109_layout.health_warnings(wiz, ini_path)
+            check.fixes = vpx109_layout.current_fixes(wiz, check.fixes)
             self.last_vpx109_ini_check = check
             return {"vpx109_ini_check": self._ini_payload(check)}
 

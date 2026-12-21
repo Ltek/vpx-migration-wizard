@@ -173,6 +173,15 @@ PAGE = r"""<!doctype html>
   button.btn-outline { background:transparent; border-color:var(--accent); color:var(--accent); }
   button.btn-outline:hover { background:#1f3a5f; }
   button.dl-same { background:transparent; color:var(--muted, #8b949e); border-color:var(--border); }
+  .relgrid { display:grid; grid-template-columns:max-content 1fr; gap:10px 20px; align-items:baseline; font-size:16px; }
+  .relgrid .k { color:var(--muted, #8b949e); font-size:14px; }
+  .relgrid .v { font-weight:600; }
+  .relgrid .sub { font-weight:400; font-size:13px; color:var(--muted, #8b949e); margin-left:8px; }
+  .relstat { display:flex; align-items:center; gap:14px; flex-wrap:wrap; margin-top:14px; padding-top:12px; border-top:1px solid var(--border); }
+  .relstat .st { font-size:17px; font-weight:700; }
+  .relstat .st.new { color:var(--warn); } .relstat .st.none { color:var(--ok); }
+  button.dl-go { background:var(--ok); border-color:var(--ok); color:#0d1117; font-weight:700; font-size:15px; padding:8px 18px; }
+  button.dl-idle { background:#30363d; border-color:#30363d; color:#8b949e; font-size:15px; padding:8px 18px; }
   button:disabled { opacity:.45; cursor:default; }
   .pill { border-radius:20px; padding:3px 10px; font-size:13px; }
   .pill.active { background:#1f6feb; border-color:#1f6feb; }
@@ -231,7 +240,7 @@ let jobTimer = null;
 let removalResult = null;
 let installPlan = null;
 let popperPlan = null;
-const CABINET_WRITES = new Set(['st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
+const CABINET_WRITES = new Set(['br-clear', 'st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
 const WHERE = {cabinet:'On the vPin', remote:'On a remote PC (mapped drive)', backup:'Backup copy'};
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -792,10 +801,18 @@ BODY.install = async (s, el, x) => {
   api('/api/guide/release-info', {}).then(r => {
     const box = el.querySelector('#rel-box'); if (!box) return;
     if (r.error) { box.innerHTML = `<span class="warn">${esc(r.error)}</span> <a href="https://github.com/vpinball/vpinball/releases" target="_blank" rel="noopener">Open the releases page</a>`; return; }
-    const have = r.installed || (S.installed_version !== 'installed' ? S.installed_version : ''), same = r.same === true;
-    box.innerHTML = `<div class="row tight"><span>Newest on GitHub: <strong>${esc(r.name || r.tag)}</strong> ${r.prerelease ? '<span class="badge b-attention">beta</span>' : ''} <span class="muted small">${esc(r.published)} &middot; ${fmt(r.size)}</span>
-        ${same ? '<span class="ok small">\u2713 You have this version.</span>' : r.same === false && have ? `<span class="warn small">You have ${esc(have)}: this is an update.</span>` : ''}</span>
-        <span class="spacer"></span><button id="rel-dl" class="${same ? 'dl-same' : 'dl-new'}" title="${same ? 'You have the newest build; this downloads it again' : 'Download the newest build from GitHub'}">Download it for me</button> <a href="${esc(r.page)}" target="_blank" rel="noopener" class="small">Release page</a></div>`;
+    const have = r.installed || (S.installed_version !== 'installed' ? S.installed_version : '');
+    const newer = r.newer === true || (r.newer == null && r.same === false && !!have) || !have;
+    const ib = r.installed_build, rb = r.release_build, rc = S.rc_build || 7447;
+    const stat = !have ? ['new', 'Not installed yet'] : newer ? ['new', 'New version available'] : ['none', '\u2713 No newer version'];
+    box.innerHTML = `<div class="relgrid">
+        <span class="k">Installed version</span><span class="v">${have ? esc(have) : '<span class="muted">none</span>'}${ib ? `<span class="sub">build ${ib}</span>` : ''}</span>
+        <span class="k">Latest on GitHub</span><span class="v">${esc(r.name || r.tag)} ${r.prerelease ? '<span class="badge b-attention">beta</span>' : ''}<span class="sub">${rb ? 'build ' + rb + ' &middot; ' : ''}${esc(r.published)} &middot; ${fmt(r.size)}</span></span>
+      </div>
+      ${ib && ib < rc ? `<p class="warn" style="margin:12px 0 0">Build ${ib} is older than ${rc} (the Release Candidate). ${rc} fixes Popper's keys (no more low-level keyboard mode), stops the backglass and DMD windows stalling the playfield, and brings the new DMD look. Update to it.</p>` : ''}
+      <div class="relstat"><span class="st ${stat[0]}">${stat[1]}</span>
+        <button id="rel-dl" class="${newer ? 'dl-go' : 'dl-idle'}" title="${newer ? 'Download the newest build from GitHub' : 'You have the newest build; this downloads it again'}">Download it for me</button>
+        <a href="${esc(r.page)}" target="_blank" rel="noopener">Release page</a></div>`;
     box.querySelector('#rel-dl').addEventListener('click', () => guard(async () => { await api('/api/guide/download', {}); watchJob(async () => { installPlan = null; await render(); }); }));
   }).catch(() => {});
 };
@@ -849,7 +866,7 @@ BODY.settings = async (s, el, x) => {
     </div>`)
     + `
     <div class="row"><button id="st-check" class="primary">Run the VPX Health Check</button></div>`;
-  x.below.innerHTML = '<div id="st-problems"></div><div id="st-place"></div><div id="st-nix"></div><div id="st-clean"></div><div id="st-out"></div>';
+  x.below.innerHTML = '<div id="st-bright"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-nix"></div><div id="st-clean"></div><div id="st-out"></div>';
   const fitem = (s.items || []).find(i => (i.problems || []).length);
   if (fitem) {  // right under the To do list: it is the first thing to fix
     el.insertAdjacentHTML('afterbegin', '<div id="st-folders"></div>');
@@ -876,6 +893,14 @@ BODY.settings = async (s, el, x) => {
   if (realBox) realBox.addEventListener('change', () => { if (el.querySelector('input[name=scr]:checked')) save(); });
   const ul = el.querySelector('#scr-unlock'); if (ul) ul.addEventListener('click', () => lockUi('unlock:screens', true));
   const lk = el.querySelector('#scr-lock'); if (lk) lk.addEventListener('click', () => lockUi('unlock:screens', false));
+  if ((S.beta_brightness || []).length) {
+    const bb = x.below.querySelector('#st-bright');
+    bb.innerHTML = `<div class="decision" style="border-color:var(--warn)"><h3>DMD brightness from an earlier beta <span class="stchip st-todo" style="vertical-align:middle">Check</span></h3>
+      <p class="small" style="margin:0">VPX 10.9 build ${S.vpx_build} reworked DMD and segment brightness. Values saved by Beta 1 or 2 may now look far too bright: if they do, clear them (VPX then uses its new defaults), or scale DMD brightness by about 1/25 and segment brightness by about 1/2 in F12.</p>
+      <ul class="small kv" style="margin:6px 0 0">${S.beta_brightness.map(v => `<li>${esc(v)}</li>`).join('')}</ul>
+      <div class="row"><button type="button" id="br-clear" class="btn-outline">Backup &amp; Clear them</button><span class="small muted">Close VPX first. Leave them if your DMD looks right.</span></div></div>`;
+    bb.querySelector('#br-clear').addEventListener('click', () => guard(async () => { const r = await api('/api/guide/dmd-brightness-reset', {}); banner(r.message, 'ok'); await render(); }));
+  }
   const probs = (DISPLAY.advice || {}).problems || [];
   if (probs.length) x.below.querySelector('#st-problems').innerHTML = `<div class="decision"><h3>Display settings that do not match your screens</h3><table class="issues"><thead><tr><th>Found</th><th>What to do</th></tr></thead><tbody>${probs.map(p => `<tr><td>${esc(p.what)}</td><td>${esc(p.fix)}</td></tr>`).join('')}</tbody></table></div>`;
   if (saved.screens >= 2) drawPlace(x.below.querySelector('#st-place'), await api('/api/guide/display-place-plan', {}).catch(e => ({ok: false, reason: e.message})));
@@ -925,12 +950,17 @@ function drawPopperCheck(el, r) {
 function drawKeys(el, k) {
   k = k || {};
   const folder = (k.exe || '').replace(/[\\/][^\\/]*$/, '') || 'PinUPSystem';
-  el.innerHTML = `<div class="decision"${k.ok ? '' : ' style="border-color:var(--warn)"'}><h3>Update Popper Install ${k.ok ? '<span class="stchip st-done" style="vertical-align:middle">Done</span>' : '<span class="stchip st-todo" style="vertical-align:middle">To do</span>'}</h3>
-    <p class="small" style="margin:0">VPX 10.9 reads the keyboard at a low level. Popper's <code>PinUpMenu.exe</code> before v2.0.0.24 then misses key presses, and Popper does not come back after you leave a table.
-      ${k.ok ? `<span class="ok">\u2713 ${esc(k.why || '')}</span>` : `<strong class="warn">${esc(k.why || '')}</strong>`}</p>
-    ${k.ok ? '' : `<ol class="small" style="margin:6px 0 0;padding-left:20px"><li>Close Popper.</li>
+  const nb = k.vpx_build && k.vpx_build >= (S.rc_build || 7447);
+  const chip = !k.ok ? '<span class="stchip st-todo" style="vertical-align:middle">To do</span>'
+    : k.recommended ? '<span class="stchip st-todo" style="vertical-align:middle" title="Done: Popper works, but the update is still recommended">Recommended</span>'
+    : '<span class="stchip st-done" style="vertical-align:middle">Done</span>';
+  el.innerHTML = `<div class="decision"${k.ok && !k.recommended ? '' : ' style="border-color:var(--warn)"'}><h3>Update Popper Install ${chip}</h3>
+    <p class="small" style="margin:0">${nb ? ''
+      : `VPX 10.9 before build ${S.rc_build || 7447} reads the keyboard at a low level. Popper's <code>PinUpMenu.exe</code> before v2.0.0.24 then misses key presses, and Popper does not come back after you leave a table.`}
+      ${k.ok && !k.recommended ? `<span class="ok">\u2713 ${esc(k.why || '')}</span>` : `<strong class="warn">${esc(k.why || '')}</strong>`}</p>
+    ${k.ok && !k.recommended ? '' : `<ol class="small" style="margin:6px 0 0;padding-left:20px"><li>Close Popper.</li>
       <li>Download <a href="${esc(k.update_url || '')}" target="_blank" rel="noopener">PinUpMenu v2.0.0.24</a> from nailbuster, unblock the ZIP (right-click, Properties, Unblock), and copy <code>PinUpMenu.exe</code> over the one in <code>${esc(folder)}</code>.</li>
-      <li>Or, instead: set <code>RawKeyboard = 0</code> under <code>[Input]</code> in VPinballX.ini (VPX then leaves the keyboard to Popper, with slightly more key latency).</li></ol>
+      ${nb ? '' : `<li>Or update VPX 10.9 to build ${S.rc_build || 7447} or newer (step 4), which no longer reads the keyboard at a low level.</li>`}</ol>
       <p class="small muted" style="margin:4px 0 0">From nailbuster's <a href="${esc(k.page || '')}" target="_blank" rel="noopener">Popper and VPX 10.9 page</a>.</p>`}</div>`;
 }
 const MV = {plan: null, want: new Map(), text: ''};

@@ -21,6 +21,7 @@ The kind is stored in the existing ``pref_path`` setting: the value ``APPDATA`` 
 from __future__ import annotations
 
 import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -277,6 +278,45 @@ def ini_outside_pref_note(chosen: Path | None, layout: Vpx109Layout) -> str:
         f"This file is not the one VPX reads. With the launcher VPX uses {layout.ini}. "
         "Apply the fixes and save the fixed file there, or fix that file directly."
     )
+
+
+RC_BUILD = 7447  # VPX 10.9.0 Release Candidate: no more raw keyboard input mode ([Input] RawKeyboard is gone)
+
+
+def installed_build(layout: Vpx109Layout) -> int | None:
+    """The VPX 10.9 build in this layout (7447), from the wizard's install marker or VPX's own log."""
+
+    import json
+
+    root = Path(layout.root) if layout.root else None
+    if root is None or not (root / EXE_NAME).is_file():
+        return None
+    try:
+        ver = str(json.loads((root / "vpx-wizard-install.json").read_text(encoding="utf-8")).get("version") or "")
+    except (OSError, ValueError):
+        ver = ""
+    m = re.match(r"^\d+\.\d+\.\d+-(\d+)", ver) or re.search(r"\bRev\.\s*(\d+)", ver)
+    if m:
+        return int(m.group(1))
+    for d in (layout.settings_dir, root):
+        log = d / "vpinball.log" if d is not None else None
+        try:
+            head = log.open(encoding="utf-8", errors="replace").read(4096) if log is not None and log.is_file() else ""
+        except OSError:
+            head = ""
+        m = re.search(r"Starting VPX - v10\.9[^\n]*?Rev\.\s*(\d+)", head)
+        if m:
+            return int(m.group(1))
+    return None
+
+
+def current_fixes(layout: Vpx109Layout, fixes: list[Any]) -> list[Any]:
+    """Drop Health Check fixes the installed build no longer has: ``RawKeyboard`` from build 7447 on."""
+
+    b = installed_build(layout)
+    if b is not None and b >= RC_BUILD:
+        return [f for f in fixes if getattr(f, "fix_id", getattr(f, "id", "")) != "raw_keyboard"]
+    return fixes
 
 
 def health_warnings(layout: Vpx109Layout, chosen: Path | None) -> list[str]:
@@ -548,6 +588,16 @@ def self_test() -> None:
 
     lay = layout_from_values("C:\\vPinball", "")
     assert lay.pref_path == "C:\\vPinball\\Settings\\10.9"
+    # Health Check fixes the installed build no longer has: RawKeyboard went away in build 7447
+    with tempfile.TemporaryDirectory() as td:
+        r = Path(td); (r / EXE_NAME).write_bytes(b"x")
+        lt = layout_from_values(str(r), "")
+        class _F:
+            def __init__(self, i): self.id = i
+        (r / "vpx-wizard-install.json").write_text('{"version": "10.9.0-7328-01908a0fb"}', encoding="utf-8")
+        assert installed_build(lt) == 7328 and [f.id for f in current_fixes(lt, [_F("raw_keyboard"), _F("x")])] == ["raw_keyboard", "x"]
+        (r / "vpx-wizard-install.json").write_text('{"version": "10.9.0-7447-53174468b"}', encoding="utf-8")
+        assert installed_build(lt) == 7447 and [f.id for f in current_fixes(lt, [_F("raw_keyboard"), _F("x")])] == ["x"]
     assert lay.exe == "C:\\vPinball\\VPinballX_BGFX64.exe"
     assert lay.tables == "C:\\vPinball\\Tables"
     assert lay.ini == "C:\\vPinball\\Settings\\10.9\\VPinballX.ini"

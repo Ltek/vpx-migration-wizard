@@ -7402,6 +7402,7 @@ class Cabinet:
         )
         if vpx109_ini_res is not None:
             vpx109_ini_res.warnings = vpx109_layout.health_warnings(wiz_layout, detected_vpx109_ini)
+            vpx109_ini_res.fixes = vpx109_layout.current_fixes(wiz_layout, vpx109_ini_res.fixes)
         cabinet = cls(
             vpx_root=layout.vpx_root,
             vpinmame=layout.vpinmame,
