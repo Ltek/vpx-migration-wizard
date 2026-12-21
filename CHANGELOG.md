@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.21.52
+
+- VPX Health Check, **DMD positions from dmddevice.ini (10.8)**: filter chips (All, Migrated, Check on screen, Global position, 3-screen B2S, Not migrated, each with its count; empty ones are hidden).
+- **ScoreView layouts (.nix): Review & repair**: **Export CSV** and **Export HTML** download one report with both lists, the `.nix` / B2S findings and every table's DMD position result, with the details and reasons.
+
 ## v2026.12.21.51
 
 - **DMD positions from dmddevice.ini (10.8)** showed 0 for everything once tables were migrated: it only counted tables still ticked for migration, and the scan unticks tables already in the 10.9 folder. It now counts every scanned table, and checks each table's 10.9 `.ini` on disk: a position the scan planned but never wrote (the `.ini` was already there) shows as **not migrated**, with what to switch on in step 5 to write it. A table that has a dmddevice.ini section but got no note (its PuP pack draws on the ScoreView, or it makes its own `.nix` layout) is listed with that reason.

@@ -1354,6 +1354,26 @@ def _need_idle(state: Any) -> None:
             raise ValueError("A scan or migration is running; wait for it to finish.")
 
 
+def nix_review(core: Any, state: Any, tables: Path) -> dict[str, Any]:
+    """The ScoreView layouts review plus the DMD positions report (step 4)."""
+
+    rev = nixr.review(tables, settings_ini(state))
+    info: dict[str, Any] = {}
+    dkeys: set[str] = set()
+    try:
+        vm = (state.paths.get("source_vpinmame") or "").strip()
+        if vm and Path(vm).is_dir():
+            g_ov, per_rom = core.load_dmddevice_overrides(Path(vm))
+            info = {"per_rom": len(per_rom), "global": bool(g_ov)}
+            dkeys = set(per_rom)
+    except Exception:  # noqa: BLE001 - a report line only
+        info = {}
+    rev["dmd"] = nixr.dmd_report(getattr(state, "last_plans", None) or [],
+                                 bool((getattr(state, "options", None) or {}).get("migrate_dmd_positions")), info,
+                                 keys=dkeys, section_matches=core.ini_section_matches)
+    return rev
+
+
 def handle_get(state: Any, path: str, query: dict[str, list[str]]) -> tuple[int, Any, str]:
     """``(status, payload, kind)``; kind is ``json`` or ``csv``."""
 
@@ -1400,6 +1420,17 @@ def handle_get(state: Any, path: str, query: dict[str, list[str]]) -> tuple[int,
             return 404, {"error": "No audit logs yet: audit some tables first."}, "json"
         stamp = datetime.now().strftime("%Y%m%d-%H%M")
         return 200, (blob, "application/zip", f"vpx109-audit-logs-{stamp}.zip"), "download"
+    if path in {"/api/guide/scoreview-report.csv", "/api/guide/scoreview-report.html"}:
+        import vpx109_version as ver
+
+        tables = Path(state.paths.get("dest_tables") or "")
+        if not tables.is_dir():
+            return 404, {"error": "No 10.9 Tables folder yet: migrate your tables first (step 5)."}, "json"
+        rev = nix_review(core, state, tables)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        if path.endswith(".html"):
+            return 200, (nixr.report_html(rev, ver.VERSION).encode("utf-8"), "text/html; charset=utf-8", f"vpx109-scoreview-dmd-report-{stamp}.html"), "download"
+        return 200, (nixr.report_csv(rev), "text/csv; charset=utf-8", f"vpx109-scoreview-dmd-report-{stamp}.csv"), "download"
     if path == "/api/guide/export.csv":
         return 200, export_csv(state), "csv"
     if path in {"/api/guide/heartbeat", "/api/guide/bye"}:
@@ -1595,21 +1626,7 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if not tables.is_dir():
             raise ValueError("No 10.9 Tables folder yet: migrate your tables first (step 5).")
         if path.endswith("review"):
-            rev = nixr.review(tables, settings_ini(state))
-            info: dict[str, Any] = {}
-            dkeys: set[str] = set()
-            try:
-                vm = (state.paths.get("source_vpinmame") or "").strip()
-                if vm and Path(vm).is_dir():
-                    g_ov, per_rom = core.load_dmddevice_overrides(Path(vm))
-                    info = {"per_rom": len(per_rom), "global": bool(g_ov)}
-                    dkeys = set(per_rom)
-            except Exception:  # noqa: BLE001 - a report line only
-                info = {}
-            rev["dmd"] = nixr.dmd_report(getattr(state, "last_plans", None) or [],
-                                         bool((getattr(state, "options", None) or {}).get("migrate_dmd_positions")), info,
-                                         keys=dkeys, section_matches=core.ini_section_matches)
-            return rev
+            return nix_review(core, state, tables)
         if inst.running_blockers():
             raise ValueError("Close VPX first.")
         ids = [str(x) for x in (body.get("ids") or [])]

@@ -466,6 +466,66 @@ def dmd_report(plans: list[Any], option_on: bool, in_file: dict[str, Any] | None
     return {"scanned": bool(plans), "option_on": option_on, "in_file": in_file or {}, "rows": rows, "counts": counts}
 
 
+NIX_LABEL = {"ok": "fine", "warning": "shows part of it", "problem": "VPX ignores it", "unused": "never loaded"}
+DMD_LABEL = {"migrated": "migrated", "check": "migrated, check the screen", "global": "covered by the global position",
+             "kept": "kept on purpose (3-screen B2S)", "b2s": "3-screen B2S", "not": "not migrated"}
+
+
+def _report_rows(rev: dict[str, Any]) -> list[list[str]]:
+    rows: list[list[str]] = []
+    for i in rev.get("items") or []:
+        res = "B2S DMD squeezed" if i["kind"] == "b2s" else NIX_LABEL.get(i["status"], i["status"])
+        det = " ".join([*i["problems"], *i["notes"]] + ([f"Repair: {i['fix_text']}"] if i.get("fix") else []))
+        rows.append(["ScoreView layout", i["table"], "", Path(i["file"]).name, res, det])
+    for r in (rev.get("dmd") or {}).get("rows") or []:
+        rows.append(["DMD position", r["table"], r["rom"], "dmddevice.ini", DMD_LABEL.get(r["status"], r["status"]), r["text"]])
+    return rows
+
+
+REPORT_HEAD = ["Section", "Table", "ROM", "File", "Result", "Details"]
+
+
+def report_csv(rev: dict[str, Any]) -> bytes:
+    """The ScoreView layouts review and the DMD positions report as one CSV (Excel-friendly UTF-8)."""
+
+    import csv
+    import io
+
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(REPORT_HEAD)
+    w.writerows(_report_rows(rev))
+    return out.getvalue().encode("utf-8-sig")
+
+
+def report_html(rev: dict[str, Any], version: str = "") -> str:
+    """The same as a standalone HTML page."""
+
+    from html import escape as e
+
+    made = datetime.now().strftime("%Y-%m-%d %H:%M")
+    rows = _report_rows(rev)
+    d = rev.get("dmd") or {}
+    c, f = d.get("counts") or {}, d.get("in_file") or {}
+
+    def table(sec: str) -> str:
+        body = "".join("<tr>" + "".join(f"<td>{e(x)}</td>" for x in r[1:]) + "</tr>" for r in rows if r[0] == sec)
+        return (f"<table><thead><tr>{''.join(f'<th>{e(h)}</th>' for h in REPORT_HEAD[1:])}</tr></thead><tbody>{body}</tbody></table>"
+                if body else "<p class=m>Nothing to list.</p>")
+
+    nix = [i for i in rev.get("items") or [] if i["kind"] == "nix"]
+    b2s = sum(1 for i in rev.get("items") or [] if i["kind"] == "b2s")
+    dmd_line = (f"dmddevice.ini has {f.get('per_rom', '?')} per-table position(s)" + (" and a global one" if f.get("global") else "") + ". "
+                + ", ".join(f"{c.get(k, 0)} {DMD_LABEL[k]}" for k in DMD_LABEL)) if d.get("scanned") else "No scan results: scan the tables in step 5 first."
+    return f"""<!doctype html><html><head><meta charset="utf-8"><title>ScoreView and DMD report</title>
+<style>body{{font:14px system-ui,sans-serif;margin:24px;color:#111}}table{{border-collapse:collapse;width:100%;margin:8px 0 20px}}
+th,td{{border:1px solid #ccc;padding:4px 8px;text-align:left;vertical-align:top}}th{{background:#f2f2f2}}.m{{color:#666}}</style></head><body>
+<h1>ScoreView layouts and DMD positions</h1><p class=m>VPX Migration Wizard {e(version)} &middot; {e(made)} &middot; {e(str(rev.get('tables', '')))}</p>
+<h2>ScoreView layouts (.nix)</h2><p>{len(nix)} .nix layout file(s), {b2s} table(s) whose B2S draws the DMD screen itself.</p>{table("ScoreView layout")}
+<h2>DMD positions from dmddevice.ini (10.8)</h2><p>{e(dmd_line)}</p>{table("DMD position")}
+</body></html>"""
+
+
 # --------------------------------------------------------------------------- self test
 
 
@@ -478,6 +538,9 @@ def self_test(core: Any) -> None:
                      _P("B", ["DmdDevice.ini has per-ROM override (1,2); needs origin"]), _P("C", ["other"])], False)
     assert [r["status"] for r in dr["rows"]] == ["migrated", "not"] and "off in step 5" in dr["rows"][1]["text"], dr
     assert dmd_report([], True)["scanned"] is False
+    rv = {"items": [{"kind": "b2s", "table": "T", "file": "/x/T.ini", "status": "warning", "problems": ["p"], "notes": [], "fix": "f", "fix_text": "do"}], "dmd": dr, "tables": "/x"}
+    assert report_csv(rv).decode("utf-8-sig").splitlines()[0] == "Section,Table,ROM,File,Result,Details" and len(report_csv(rv).decode().splitlines()) == 4
+    assert "B2S DMD squeezed" in report_html(rv, "v") and "not migrated" in report_html(rv)
     d2 = dmd_report([_P("D", [], rom="goonies"), _P("E", [], rom="zzz")], True, keys={"goonies"})
     assert len(d2["rows"]) == 1 and d2["rows"][0]["status"] == "not" and "[goonies]" in d2["rows"][0]["text"], d2  # deselected (migrated) tables count
     gen = core.render_nix_layout(1920, 1200, "./medias/(Nixie) KISS.png", (64, 700, 1792, 448), table_stem="KISS")
