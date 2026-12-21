@@ -794,15 +794,20 @@ BODY.settings = async (s, el, x) => {
   const out = (DISPLAY.vpx || {}).outputs || {};
   const outputsHtml = `<p class="small" style="margin-top:0">VPX 10.9 has three extra outputs next to the playfield: Backglass, ScoreView (the DMD) and Topper. Each is Disabled, Floating (its own window) or Embedded in the playfield. Now in your VPinballX.ini: ${['Backglass', 'ScoreView', 'Topper'].map(k => `${k} <strong>${esc((out[k] || {}).mode_name || 'not set')}</strong>`).join(', ')}.</p>
       <p class="small">Several plugins can draw on each output (Nixie for DMDs, B2S, PinUp Player, VPX's frontend). VPX tries them from the highest priority down and shows the first one that has something to draw. A real DMD is driven by the DMDUtil plugin and is not a Windows screen.</p>`;
-  el.innerHTML = `<div class="decision"><h3>Your vPin's screens ${saved.screens ? '<span class="stchip st-done" style="vertical-align:middle">Done</span>' : '<span class="stchip st-todo" style="vertical-align:middle">To do</span>'}</h3>
+  const scrLocked = !!saved.screens && !(S.ui || {})['unlock:screens'];
+  const scrSum = `${esc((DISPLAY.setups || {})[String(saved.screens)] || '')}${saved.real_dmd ? ', with a real DMD' : ''}`;
+  el.innerHTML = (scrLocked ? `<div class="decision"><h3>Your vPin's screens <span class="stchip st-done" style="vertical-align:middle">Done</span> <span class="small muted" title="Locked">&#x1F512;</span></h3>
+      <div class="row tight" style="margin:0"><span><strong>${saved.screens} screen${saved.screens > 1 ? 's' : ''}:</strong> ${scrSum}</span><button type="button" id="scr-unlock" class="btn-outline">&#x1F513; Unlock to change</button></div></div>`
+    : `<div class="decision"><h3>Your vPin's screens ${saved.screens ? '<span class="stchip st-done" style="vertical-align:middle">Done</span>' : '<span class="stchip st-todo" style="vertical-align:middle">To do</span>'}${saved.screens ? ' <button type="button" id="scr-lock" class="btn-outline" style="margin-left:8px">&#x1F512; Lock</button>' : ''}</h3>
       ${outputsHtml}
       ${mons.length ? `<table class="fixes"><thead><tr><th>Screen</th><th>Size</th><th>Position</th><th>Popper uses it for</th><th>Name in VPX 10.9</th></tr></thead><tbody>${mons.map((m, i) => `<tr><td>${i + 1}${m.primary ? ' <span class="muted small">(main)</span>' : ''}</td><td>${m.width} &times; ${m.height}</td><td class="kv">${m.left}, ${m.top}</td><td>${esc(m.role || '-')}</td><td class="kv">${m.vpx_id ? esc(m.vpx_id) : '<span class="muted">-</span>'}</td></tr>`).join('')}</tbody></table>
         <div class="small muted">Found by ${esc(DISPLAY.source)}.${DISPLAY.real_dmd.length ? ' Real DMD switched on: ' + esc(DISPLAY.real_dmd.join(', ')) + '.' : ''}</div>`
         : '<p class="muted small">The wizard could not read the screens here (it reads them from Windows or Popper on the vPin). Pick your setup below.</p>'}
-      <div class="opts" style="margin-top:8px">${Object.entries(DISPLAY.setups).map(([k, label]) => `<label class="opt"><input type="radio" name="scr" value="${k}" ${String(pick) === k ? 'checked' : ''}> <strong>${esc(label)}</strong>${String(DISPLAY.suggested) === k ? ' <span class="rec">Detected</span>' : ''}</label>`).join('')}</div>
       <div class="row"><label><input type="checkbox" id="scr-real" ${real ? 'checked' : ''}> I have a real DMD (ZeDMD, PIN2DMD, PinDMD3 or Pixelcade), not a DMD screen</label></div>
+      <div class="opts" style="margin-top:8px">${Object.entries(DISPLAY.setups).map(([k, label]) => `<label class="opt"><input type="radio" name="scr" value="${k}" ${String(pick) === k ? 'checked' : ''}> <strong>${esc(label)}</strong>${String(DISPLAY.suggested) === k ? ' <span class="rec">Detected</span>' : ''}</label>`).join('')}</div>
       ${saved.screens ? `<div class="small ok">\u2713 Saved: ${esc((DISPLAY.advice || {}).summary || '')}</div>` : '<div class="small warn">Pick your setup to finish this item.</div>'}
-    </div>
+    </div>`)
+    + `
     <div class="row"><button id="st-check" class="primary">Run the VPX Health Check</button></div>`;
   x.below.innerHTML = '<div id="st-problems"></div><div id="st-place"></div><div id="st-nix"></div><div id="st-clean"></div><div id="st-out"></div>';
   const fitem = (s.items || []).find(i => (i.problems || []).length);
@@ -825,8 +830,12 @@ BODY.settings = async (s, el, x) => {
     await api('/api/guide/display-set', {screens: Number(r.value), real_dmd: el.querySelector('#scr-real').checked});
     await render();
   });
+  const lockUi = (id, unlocked) => guard(async () => { await api('/api/guide/open', {id, open: unlocked}); S.ui = S.ui || {}; S.ui[id] = unlocked; await render(); });
   el.querySelectorAll('input[name=scr]').forEach(r => r.addEventListener('change', save));
-  el.querySelector('#scr-real').addEventListener('change', () => { if (el.querySelector('input[name=scr]:checked')) save(); });
+  const realBox = el.querySelector('#scr-real');
+  if (realBox) realBox.addEventListener('change', () => { if (el.querySelector('input[name=scr]:checked')) save(); });
+  const ul = el.querySelector('#scr-unlock'); if (ul) ul.addEventListener('click', () => lockUi('unlock:screens', true));
+  const lk = el.querySelector('#scr-lock'); if (lk) lk.addEventListener('click', () => lockUi('unlock:screens', false));
   const probs = (DISPLAY.advice || {}).problems || [];
   if (probs.length) x.below.querySelector('#st-problems').innerHTML = `<div class="decision"><h3>Display settings that do not match your screens</h3><table class="issues"><thead><tr><th>Found</th><th>What to do</th></tr></thead><tbody>${probs.map(p => `<tr><td>${esc(p.what)}</td><td>${esc(p.fix)}</td></tr>`).join('')}</tbody></table></div>`;
   if (saved.screens >= 2) drawPlace(x.below.querySelector('#st-place'), await api('/api/guide/display-place-plan', {}).catch(e => ({ok: false, reason: e.message})));
@@ -929,7 +938,14 @@ async function drawMove(box, keysBox, adv) {
 function drawPlace(el, p) {
   if (!p) { el.innerHTML = ''; return; }
   const todo = p.ok && Object.keys(p.updates || {}).length;
-  el.innerHTML = `<div class="decision"${todo ? ' style="border-color:var(--warn)"' : ''}><h3>Place the windows ${p.ok ? (todo ? '<span class="stchip st-todo" style="vertical-align:middle">To do</span>' : '<span class="stchip st-done" style="vertical-align:middle">Done</span>') : ''}</h3>
+  const plLocked = p.ok && !todo && !(S.ui || {})['unlock:place'];
+  if (plLocked) {
+    el.innerHTML = `<div class="decision"><h3>Place the windows <span class="stchip st-done" style="vertical-align:middle">Done</span> <span class="small muted" title="Locked">&#x1F512;</span></h3>
+      <div class="row tight" style="margin:0"><span class="small">${p.assign.map(a => `<strong>${esc(a.output)}</strong> on <code>${esc(a.monitor)}</code>`).join(' &middot; ')}</span><button type="button" id="pl-unlock" class="btn-outline">&#x1F513; Unlock to change</button></div></div>`;
+    el.querySelector('#pl-unlock').addEventListener('click', () => guard(async () => { await api('/api/guide/open', {id: 'unlock:place', open: true}); S.ui = S.ui || {}; S.ui['unlock:place'] = true; drawPlace(el, p); }));
+    return;
+  }
+  el.innerHTML = `<div class="decision"${todo ? ' style="border-color:var(--warn)"' : ''}><h3>Place the windows ${p.ok ? (todo ? '<span class="stchip st-todo" style="vertical-align:middle">To do</span>' : '<span class="stchip st-done" style="vertical-align:middle">Done</span> <button type="button" id="pl-lock" class="btn-outline" style="margin-left:8px">&#x1F512; Lock</button>') : ''}</h3>
     ${!p.ok ? `<p class="small muted" style="margin:0">${esc(p.reason || '')}</p>`
       : `<p class="small" style="margin-top:0">${todo ? 'VPX 10.9 draws the backglass and the DMD itself, each in its own window on its own monitor. These monitors are not set yet:' : '\u2713 Each window is on its own monitor:'}</p>
       <table class="fixes"><thead><tr><th>Output</th><th>Monitor (as VPX 10.9 names it)</th><th>Size</th></tr></thead><tbody>
@@ -940,7 +956,9 @@ function drawPlace(el, p) {
       <details><summary class="small">The lines for VPinballX.ini</summary><pre>${esc(p.lines)}</pre></details>
       ${todo ? `<div class="row"><button type="button" id="pl-go" class="primary">Backup &amp; Place the windows</button><span class="small muted">Sets each output to Floating on its monitor${p.fulldmd ? ' (the DMD in its window, the others borderless fullscreen)' : ', borderless fullscreen'}, in <code>${esc(p.ini)}</code>. A dated backup is made first. Close VPX first.</span></div>` : ''}`}</div>`;
   const go = el.querySelector('#pl-go');
-  if (go) go.addEventListener('click', () => guard(async () => { const r = await api('/api/guide/display-place', {}); banner(r.message, 'ok'); await render(); }));
+  if (go) go.addEventListener('click', () => guard(async () => { const r = await api('/api/guide/display-place', {}); await api('/api/guide/open', {id: 'unlock:place', open: false}); S.ui = S.ui || {}; S.ui['unlock:place'] = false; banner(r.message, 'ok'); await render(); }));
+  const lk = el.querySelector('#pl-lock');
+  if (lk) lk.addEventListener('click', () => guard(async () => { await api('/api/guide/open', {id: 'unlock:place', open: false}); S.ui = S.ui || {}; S.ui['unlock:place'] = false; drawPlace(el, p); }));
 }
 let DMDF = 'all';
 function dmdHtml(d) {
@@ -953,6 +971,7 @@ function dmdHtml(d) {
     : `${f.per_rom !== undefined ? `dmddevice.ini has ${f.per_rom} per-table position(s)${f.global ? ' and a global one' : ''}. ` : ''}${c.migrated || 0} migrated, ${c.check || 0} to check on screen, ${c.global || 0} covered by the global position, ${((c.kept || 0) + (c.b2s || 0))} 3-screen B2S, ${c.not || 0} not migrated.${d.option_on ? '' : ' <strong>Migrate DMD positions is off</strong> (step 5): positions are not carried over until you switch it on and migrate again.'}`;
   return `<div class="decision"${todo ? ' style="border-color:var(--warn)"' : ''}><h3>DMD positions from dmddevice.ini (10.8) ${chip}</h3>
     <p class="small" style="margin:0">${head}</p>
+    ${d.scanned ? `<div class="row tight" style="margin:6px 0"><a class="btnlink" href="/api/guide/scoreview-report.csv" download><button type="button" class="btn-outline" title="Every table's DMD position result (and the ScoreView layouts) in one CSV file">Export CSV</button></a><a class="btnlink" href="/api/guide/scoreview-report.html" download><button type="button" class="btn-outline" title="The same as an HTML page">Export HTML</button></a><span class="small muted">One report with the DMD positions and the ScoreView layouts.</span></div>` : ''}
     ${(d.rows || []).length ? `<div class="pills">${[['all', 'All', d.rows.length], ['migrated', 'Migrated', c.migrated || 0], ['check', 'Check on screen', c.check || 0], ['global', 'Global position', c.global || 0], ['b2s', '3-screen B2S', (c.kept || 0) + (c.b2s || 0)], ['not', 'Not migrated', c.not || 0]].filter(([k, , n]) => k === 'all' || n).map(([k, lab, n]) => `<button type="button" class="pill dmdf ${DMDF === k ? 'active' : ''}" data-f="${k}">${lab} (${n})</button>`).join('')}</div>` : ''}
     ${(d.rows || []).length ? `<div style="max-height:320px;overflow:auto"><table class="fixes"><thead><tr><th>Table</th><th>ROM</th><th>Result</th></tr></thead><tbody>${d.rows.filter(x => DMDF === 'all' || x.status === DMDF || (DMDF === 'b2s' && x.status === 'kept')).map(x => `<tr><td><strong>${esc(x.table)}</strong></td><td class="kv small">${esc(x.rom)}</td><td class="small"><span class="${L[x.status][0]}">${L[x.status][1]}</span><div class="muted">${esc(x.text)}</div></td></tr>`).join('')}</tbody></table></div>` : (d.scanned ? '<p class="small muted">No table has its own DMD position in dmddevice.ini, so there was nothing to carry over.</p>' : '')}</div>`;
 }

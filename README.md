@@ -65,7 +65,7 @@ The screenshots below show a made-up 12-table vPin.
 <table>
   <tr>
     <td align="center" valign="top" width="50%">
-      <a href="docs/screenshots/01-find-the-cabinet.png"><img src="docs/screenshots/01-find-the-cabinet.png" width="100%" alt="Step 1: where the wizard runs and the 10.8 folders it found by itself"></a><br><sub>Step 1: where the wizard runs and the 10.8 folders it found by itself</sub>
+      <a href="docs/screenshots/01-find-the-vpin.png"><img src="docs/screenshots/01-find-the-vpin.png" width="100%" alt="Step 1: where the wizard runs and the 10.8 folders it found by itself"></a><br><sub>Step 1: where the wizard runs and the 10.8 folders it found by itself</sub>
     </td>
     <td align="center" valign="top" width="50%">
       <a href="docs/screenshots/03-choose-layout.png"><img src="docs/screenshots/03-choose-layout.png" width="100%" alt="Step 3: Default or Unified layout, with the folder checked"></a><br><sub>Step 3: Default or Unified layout, with the folder checked</sub>
@@ -76,15 +76,15 @@ The screenshots below show a made-up 12-table vPin.
       <a href="docs/screenshots/05-scan-results.png"><img src="docs/screenshots/05-scan-results.png" width="100%" alt="Step 5: scan results, one row per table, with what each one needs"></a><br><sub>Step 5: scan results, one row per table, with what each one needs</sub>
     </td>
     <td align="center" valign="top" width="50%">
-      <a href="docs/screenshots/05-migrate-tables.png"><img src="docs/screenshots/05-migrate-tables.png" width="100%" alt="Step 5: after migrating, the tables not migrated yet and why"></a><br><sub>Step 5: after migrating, the tables not migrated yet and why</sub>
+      <a href="docs/screenshots/05-migrate-tables.png"><img src="docs/screenshots/05-migrate-tables.png" width="100%" alt="Step 5: after migrating, each table's notes: fixed by the app, or to check yourself"></a><br><sub>Step 5: after migrating, each table's notes: fixed by the app, or to check yourself</sub>
     </td>
   </tr>
   <tr>
     <td align="center" valign="top" width="50%">
-      <a href="docs/screenshots/06-health-check.png"><img src="docs/screenshots/06-health-check.png" width="100%" alt="Step 6: VPX Health Check, with your screens read from Windows and Popper"></a><br><sub>Step 6: VPX Health Check, with your screens read from Windows and Popper</sub>
+      <a href="docs/screenshots/06-health-check.png"><img src="docs/screenshots/06-health-check.png" width="100%" alt="Step 6: VPX Health Check: your screens (locked once set), ScoreView layouts and DMD positions"></a><br><sub>Step 6: VPX Health Check: your screens (locked once set), ScoreView layouts and DMD positions</sub>
     </td>
     <td align="center" valign="top" width="50%">
-      <a href="docs/screenshots/07-pinup-popper.png"><img src="docs/screenshots/07-pinup-popper.png" width="100%" alt="Step 7: PinUP Popper: the 10.9 emulator, added for you or by hand"></a><br><sub>Step 7: PinUP Popper: the 10.9 emulator, added for you or by hand</sub>
+      <a href="docs/screenshots/07-pinup-popper.png"><img src="docs/screenshots/07-pinup-popper.png" width="100%" alt="Step 7: PinUP Popper: tables moved to the 10.9 emulator, with MORE while some are left"></a><br><sub>Step 7: PinUP Popper: tables moved to the 10.9 emulator, with MORE while some are left</sub>
     </td>
   </tr>
   <tr>

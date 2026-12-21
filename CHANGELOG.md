@@ -1,5 +1,13 @@
 # Changelog
 
+## v2026.12.21.53
+
+- VPX Health Check:
+  - **Your vPin's screens** locks and folds up once your setup is saved, showing only the choice (for example **3 screens:** playfield, backglass and DMD). **Unlock to change** opens it again; **Lock** folds it back. The real DMD box is now above the setups, so it is set before the choice locks.
+  - **Place the windows** does the same once every window is on its monitor, and shows each output's monitor when folded. Placing the windows locks it.
+  - **DMD positions from dmddevice.ini (10.8)** has its own **Export CSV** / **Export HTML** buttons (the same report as under ScoreView layouts).
+- README: new screenshots of every step.
+
 ## v2026.12.21.52
 
 - VPX Health Check, **DMD positions from dmddevice.ini (10.8)**: filter chips (All, Migrated, Check on screen, Global position, 3-screen B2S, Not migrated, each with its count; empty ones are hidden).
