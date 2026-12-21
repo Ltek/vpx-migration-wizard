@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>Move your Visual Pinball X 10.8 vPin to VPX 10.9, one step at a time, without breaking 10.8</strong><br>
+  <strong>Move your Visual Pinball X 10.8 vPin to VPX 10.9, in a few mins, without breaking 10.8</strong><br>
   A browser wizard for Windows vPins (cabinet or desktop), with or without PinUP Popper: install 10.9, migrate every table, test them, and know when 10.8 can go.
 </p>
 
@@ -13,11 +13,6 @@
   <a href="https://github.com/Ltek/vpx-migration-wizard/tree/release-files"><strong>⬇️ Download the Windows portable ZIP</strong></a>
   · no Python needed
 </p>
-
-> Based on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT). The table scanner, the
-> per-table migration and the reports are his work, and his history is kept in this repository. The wizard, the
-> install, the Health Check, the Popper step, the test checklist and audit, and the "ready to remove 10.8?" check
-> are added here.
 
 <p align="center">
   <a href="docs/screenshots/wizard-overview.jpg"><img src="docs/screenshots/wizard-overview.jpg" width="100%" alt="The wizard: the 9 steps across the top, each with its Done, To do or MORE chip, and step 1 with the folders it found"></a>
