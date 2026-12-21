@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.21.54
+
+- Set-once choices lock and fold up, like the screens and windows in the Health Check: **Where is the wizard running?** and **vPin folders** (step 1) and **Your layout** (step 3). They stay open while you work on them and lock when you leave the step, or when you click **Lock**. Folded, each shows the choice (where it runs; how many folders were found and the 10.8 Tables folder; the layout and its folder). **Unlock to change** opens one again; unlocking the layout after VPX 10.9 is installed asks first, since a new layout points the wizard at a different VPX folder.
+
 ## v2026.12.21.53
 
 - VPX Health Check:

@@ -299,6 +299,8 @@ function drawSummary() {
     item('Popper', st('popper').state === 'done' ? st('popper').summary : '') + item('Audit after migration', cfg.audit_after ? 'on' : 'off');
 }
 async function gotoStep(id) {
+  const leaving = CUR && CUR !== id && LOCK_ON_LEAVE[CUR] ? LOCK_ON_LEAVE[CUR](curStep() || {}) : [];
+  for (const [sec, done] of leaving) if (done && !isLocked(sec)) await saveLock(sec, true).catch(() => {});
   CUR = id;
   api('/api/guide/current', {id}).catch(() => {});
   drawBar(); await drawPanel();
@@ -429,7 +431,16 @@ async function drawFolders(el) {
       <div class="frow"><input type="text" data-key="${esc(k)}" value="${esc(v)}" placeholder="${m.kind === 'file' ? 'File' : 'Folder'} on this PC">
         <button type="button" class="small-btn fbrowse" data-key="${esc(k)}" data-kind="${esc(m.kind)}">Browse\u2026</button></div></div>`;
   };
-  el.innerHTML = `<div class="decision"><h3>vPin folders</h3>
+  const fsStep = S.steps.find(z => z.id === 'cabinet') || {};
+  const foldersDone = (fsStep.items || []).slice(1).every(i => i.done) && keys.some(k => meta[k].exists);
+  if (foldersDone && isLocked('folders')) {
+    const found = keys.filter(k => meta[k].exists && !(noPop && POPPER_KEYS.includes(k))).length;
+    const tbl = meta.source_tables && meta.source_tables.exists ? ` &middot; 10.8 tables: <code>${esc((st.paths || {}).source_tables || '')}</code>${meta.source_tables.summary ? ' (' + esc(meta.source_tables.summary) + ')' : ''}` : '';
+    el.innerHTML = lockedBox('folders', 'vPin folders', `<strong>${found} folder${found === 1 ? '' : 's'} found</strong>${tbl}${noPop ? ' &middot; PinUP Popper not used' : ''}`);
+    bindLocks(el);
+    return;
+  }
+  el.innerHTML = `<div class="decision"><h3>vPin folders${foldersDone ? lockBtn('folders') : ''}</h3>
       <div class="row"><button id="f-disc" class="primary">Auto-Discover</button>
         <label class="small">Backup drive or folder <span class="muted">(optional; leave empty on the vPin)</span></label>
         <input type="text" id="f-root" value="${esc(st.scan_root || '')}" style="flex:0 1 260px;min-width:160px"></div>
@@ -437,6 +448,7 @@ async function drawFolders(el) {
       <div class="fgrid">${keys.filter(k => meta[k].primary).map(card).join('')}</div>
       <details class="fmore"><summary>More folders (music, user, scripts, POV, ROMs, NVRAM, AltSound, AltColor, VPMAlias ...)</summary>
         <div class="fgrid">${keys.filter(k => !meta[k].primary).map(card).join('')}</div></details></div>`;
+  bindLocks(el);
   el.querySelector('#cab-nopop').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_skip', value:e.target.checked}); await render(); }));
   el.querySelector('#f-disc').addEventListener('click', () => guard(async () => {
     const r = await api('/api/discover', {scan_root: el.querySelector('#f-root').value.trim()});
@@ -618,10 +630,28 @@ BODY.before = async (s, el, x) => {
     <div class="row"><label class="big"><input type="checkbox" id="tick-backup" ${s.backup ? 'checked' : ''}> I have a full backup of the vPin</label></div>`;
   el.querySelector('#tick-backup').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'backup', value:e.target.checked}); await render(); }));
 };
+/* Lock and fold a set-once section: isLocked(id) is true when it is done and the user has not unlocked it */
+// They stay open while you work on them, and lock when you leave the step (or click Lock).
+const isLocked = id => !!(S.ui || {})['lock:' + id];
+const saveLock = async (id, locked) => { await api('/api/guide/open', {id: 'lock:' + id, open: locked}); S.ui = S.ui || {}; S.ui['lock:' + id] = locked; };
+const setLock = (id, locked) => guard(async () => { await saveLock(id, locked); await render(); });
+const LOCK_ON_LEAVE = {  // step -> its set-once sections, each locked on leaving the step when it is done
+  cabinet: st => [['where', !!st.where_chosen], ['folders', !!(st.items && st.items[1] && st.items[1].done)]],
+  layout: () => [['layout', !!(S.layout && S.layout.kind)]],
+};
+const lockedBox = (id, title, summary, warn) => `<div class="decision"><h3>${title} <span class="stchip st-done" style="vertical-align:middle">Done</span> <span class="small muted" title="Locked">&#x1F512;</span></h3>
+  <div class="row tight" style="margin:0"><span>${summary}</span><button type="button" class="btn-outline lk-open" data-lk="${id}" ${warn ? `data-warn="${esc(warn)}"` : ''}>&#x1F513; Unlock to change</button></div></div>`;
+const lockBtn = id => ` <button type="button" class="btn-outline small-btn lk-close" data-lk="${id}" style="margin-left:8px;vertical-align:middle">&#x1F512; Lock</button>`;
+const bindLocks = root => {
+  root.querySelectorAll('.lk-open').forEach(b => b.addEventListener('click', () => { if (b.dataset.warn && !confirm(b.dataset.warn)) return; setLock(b.dataset.lk, false); }));
+  root.querySelectorAll('.lk-close').forEach(b => b.addEventListener('click', () => setLock(b.dataset.lk, true)));
+};
 BODY.cabinet = async (s, el, x) => {
   const cfg = S.settings || {}, w = s.where_chosen ? S.where : '';
   const opt = (v, title, sub) => `<label class="opt ${w === v ? 'sel' : ''}"><input type="radio" name="where" value="${v}" ${w === v ? 'checked' : ''}> <strong>${title}</strong><span class="muted small"> ${sub}</span></label>`;
-  el.innerHTML = `<div class="decision"><h3>Where is the wizard running?</h3>
+  const whereLocked = !!w && isLocked('where');
+  const whereSum = `<strong>${{cabinet: 'On the vPin', remote: 'On a remote PC', backup: 'On a backup copy'}[w] || ''}</strong>${w !== 'cabinet' && (cfg.remote_local || cfg.remote_cabinet) ? ` <span class="small muted">(${esc(cfg.remote_local || '?')} here is ${esc(cfg.remote_cabinet || '?')} on the vPin)</span>` : ''}`;
+  el.innerHTML = whereLocked ? lockedBox('where', 'Where is the wizard running?', whereSum) : `<div class="decision"><h3>Where is the wizard running?${w ? lockBtn('where') : ''}</h3>
       <div class="opts">${opt('cabinet', 'On the vPin', 'every step works')}${opt('remote', 'On a remote PC', 'the vPin on a mapped drive or share')}${opt('backup', 'On a backup copy', 'of the vPin')}</div>
       <div id="remote-map" style="display:${w === 'remote' || w === 'backup' ? 'block' : 'none'}">
         <div class="lrow"><span class="lab">Drive as seen here</span><input type="text" id="rm-local" placeholder="Z:\\" value="${esc(cfg.remote_local || '')}"></div>
@@ -631,10 +661,11 @@ BODY.cabinet = async (s, el, x) => {
   x.below.innerHTML = '<div id="folders"></div>';
   x.adv.innerHTML = w === 'remote' || w === 'backup' ? `<p>Enter the vPin's drive as the backup drive or folder in the folders box. Fill in the two drive fields so the Popper values use the vPin's own paths (for example <code>Z:\\</code> here is <code>C:\\</code> on the vPin). Hardlinks do not work across a share: use Copy. Do not change Popper's database over the network while Popper runs.</p>` : '';
   const setting = (key, value) => guard(async () => { await api('/api/guide/setting', {key, value}); await render(); });
+  bindLocks(el);
   el.querySelectorAll('input[name=where]').forEach(r => r.addEventListener('change', () => setting('where', r.value)));
   for (const [id, key] of [['rm-local', 'remote_local'], ['rm-cab', 'remote_cabinet']]) {
     const inp = el.querySelector('#' + id);
-    inp.addEventListener('change', () => guard(async () => { await api('/api/guide/setting', {key, value:inp.value}); }));
+    if (inp) inp.addEventListener('change', () => guard(async () => { await api('/api/guide/setting', {key, value:inp.value}); }));
   }
   await drawFolders(x.below.querySelector('#folders'));
 };
@@ -651,7 +682,15 @@ BODY.layout = async (s, el, x) => {
     LAYOUT.kind = chosen ? chosen.kind : '';
   }
   const rec = k => k === det.recommended ? '<span class="rec">Suggested</span>' : '';
-  el.innerHTML = `<div class="cards2">
+  const laySaved = S.layout && S.layout.kind ? S.layout : null;
+  if (laySaved && isLocked('layout')) {
+    const warn = S.installed_version ? 'VPX 10.9 is already installed in ' + laySaved.root + '. Changing the layout now points the wizard at a different VPX folder: it does not move the install. Unlock anyway?' : '';
+    el.innerHTML = lockedBox('layout', 'Your layout', `<strong>${KIND_LABEL[laySaved.kind]}</strong>: program in <code>${esc(laySaved.root)}</code>${laySaved.kind === 'default' && laySaved.tables ? `, tables in <code>${esc(laySaved.tables)}</code>` : ''}`, warn);
+    bindLocks(el);
+    x.adv.innerHTML = `<div class="decision"><h3>What the wizard found on this PC</h3><ul style="margin:0;padding-left:18px">${det.facts.map(f => `<li>${esc(f)}</li>`).join('')}</ul></div>`;
+    return;
+  }
+  el.innerHTML = `${laySaved ? `<div class="row tight" style="margin:0 0 6px"><span class="small muted">Layout saved.</span>${lockBtn('layout')}</div>` : ''}<div class="cards2">
       <button type="button" class="lcard" data-kind="default"><span class="lh"><span class="radio"></span><h4>Default</h4>${rec('default')}</span>
         <span class="muted small">VPX's own layout. Program in its own folder, settings in <code>%APPDATA%\\VPinballX\\10.9</code>, tables in a folder you pick.</span></button>
       <button type="button" class="lcard" data-kind="unified"><span class="lh"><span class="radio"></span><h4>Unified</h4>${rec('unified')}</span>
@@ -701,6 +740,7 @@ BODY.layout = async (s, el, x) => {
     }
   };
   const schedule = save => { clearTimeout(LAYOUT.timer); LAYOUT.timer = setTimeout(() => guard(() => check(save)), save ? 0 : 350); };
+  bindLocks(el);
   el.querySelectorAll('.lcard').forEach(c => c.addEventListener('click', () => { LAYOUT.kind = c.dataset.kind; paintKind(); drawFields(); guard(() => check(true)); }));
   paintKind(); drawFields(); await check(false);
 };
