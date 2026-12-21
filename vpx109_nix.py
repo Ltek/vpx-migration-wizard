@@ -399,40 +399,69 @@ def repair(tables: Path, ids: list[str], app_ini: Path | None, merge_ini_section
     return {"done": done, "skipped": skipped, "backups": backups, "message": msg}
 
 
-def dmd_report(plans: list[Any], option_on: bool, in_file: dict[str, Any] | None = None) -> dict[str, Any]:
-    """What happened to each table's 10.8 DMD position (``VPinMAME/DmdDevice.ini``), read from the scan's notes.
+def dmd_report(plans: list[Any], option_on: bool, in_file: dict[str, Any] | None = None, *,
+               keys: set[str] | None = None, section_matches: Callable[..., bool] | None = None) -> dict[str, Any]:
+    """What happened to each table's 10.8 DMD position (``VPinMAME/DmdDevice.ini``), from the last scan.
 
-    ``{scanned, option_on, in_file, rows, counts}``; each row ``{table, rom, status, text}`` with ``status``
-    ``migrated`` (written to the table's ini), ``check`` (written, but check the screen), ``global`` (same as the
-    global position), ``kept`` (skipped on purpose), ``b2s`` (3-screen B2S priority set) or ``not`` (not migrated).
+    Every scanned table counts, migrated ones too (the scan deselects tables already in the 10.9 folder).
+    ``keys`` are dmddevice.ini's per-table section names (casefolded): a table that matches one but got no
+    note is listed with the likely reason.  ``section_matches(path, section, settings)`` checks the table's
+    10.9 ``.ini`` on disk, so a position the scan planned but that was never written (the ``.ini`` already
+    existed) shows as not migrated.
+
+    ``{scanned, option_on, in_file, rows, counts}``; each row ``{table, rom, status, text}``, ``status`` one of
+    ``migrated``, ``check``, ``global``, ``kept``, ``b2s``, ``not``.
     """
 
+    keys = keys or set()
+    upd = "switch on Update existing 10.9 .ini / .nix files in step 5, then Scan and Migrate again"
     rows: list[dict[str, str]] = []
     for plan in plans:
-        if not getattr(plan, "selected", True):
-            continue
+        rom = getattr(plan, "rom", "") or ""
+        found: list[tuple[str, str]] = []
         for w in plan.warnings:
             low = w.lower()
             if w.startswith("migrated DmdDevice.ini"):
-                st, text = "migrated", w[len("migrated "):]
+                found.append(("migrated", w[len("migrated "):]))
             elif "override needs display check: wrote" in w:
-                st, text = "check", w
+                found.append(("check", w))
             elif "matches global [virtualdmd]" in w:
-                st, text = "global", "Same position as the global [virtualdmd] entry, so the global ScoreView settings already cover it."
+                found.append(("global", "Same position as the global [virtualdmd] entry, so the global ScoreView settings already cover it."))
             elif w.startswith("kept ScoreView on 3rd screen"):
-                st, text = "kept", "Skipped on purpose: this B2S table draws its DMD on the third screen and VPX has one ScoreView window. Priority.B2S = 40 keeps the B2S scores visible."
+                found.append(("kept", "Skipped on purpose: this B2S table draws its DMD on the third screen and VPX has one ScoreView window. Priority.B2S = 40 keeps the B2S scores visible."))
             elif w.startswith("detected 3-screen B2S DMD"):
-                st, text = "b2s", "3-screen B2S DMD: Priority.B2S = 40 set in the table's ini."
+                found.append(("b2s", "3-screen B2S DMD: Priority.B2S = 40 set in the table's ini."))
             elif "dmddevice.ini" in low and ("per-rom override" in low or "needs display check" in low):
-                st = "not"
                 head, _, note = w.partition("; ")
-                if not option_on:
-                    text = f"Not migrated: Migrate DMD positions is off in step 5. {head}."
-                else:
-                    text = f"Not migrated. {note or head}."
-            else:
+                found.append(("not", f"Not migrated: Migrate DMD positions is off in step 5. {head}." if not option_on else f"Not migrated. {note or head}."))
+        if not found:
+            cands = [c for c in (rom, getattr(plan, "base_rom", None), getattr(plan, "pup_pack", None), plan.stem) if c]
+            hit = next((c for c in cands if c.casefold() in keys), None)
+            if hit is None:
                 continue
-            rows.append({"table": plan.stem, "rom": getattr(plan, "rom", "") or "", "status": st, "text": text})
+            if not option_on:
+                why = "Migrate DMD positions is off in step 5."
+            elif getattr(plan, "pup_dir", None) is not None:
+                why = "Its PuP pack draws on the ScoreView (screens.pup), so VPX shows PuP there and the DMD position is not used."
+            else:
+                why = "The table makes its own FullDMD layout (.nix), which places the DMD."
+            found.append(("not", f"Not migrated: dmddevice.ini has [{hit}]. {why}"))
+        # what the scan planned, against the table's 10.9 .ini on disk
+        if section_matches is not None and any(st in ("migrated", "check", "kept", "b2s") for st, _ in found):
+            for tr in getattr(plan, "transfers", []):
+                if tr.kind != "ini":
+                    continue
+                for sec, vals, _c in tr.merge_sections:
+                    if sec.casefold() != "scoreview" or not vals:
+                        continue
+                    dest = Path(tr.dest)
+                    if dest.is_file() and not section_matches(dest, "ScoreView", vals) and getattr(tr, "status", "") != "updated":
+                        found = [("not", f"Not written: {dest.name} already existed in the 10.9 folder, so the migration left it as it was. To write it, {upd}.")
+                                 if st in ("migrated", "check", "kept", "b2s") else (st, t) for st, t in found]
+                    elif not dest.is_file() and getattr(tr, "status", "") == "":
+                        found = [(st, t + " (planned: Migrate to write it)") if st in ("migrated", "check") else (st, t) for st, t in found]
+        for st, text in found:
+            rows.append({"table": plan.stem, "rom": rom, "status": st, "text": text})
     counts = {k: sum(1 for r in rows if r["status"] == k) for k in ("migrated", "check", "global", "kept", "b2s", "not")}
     return {"scanned": bool(plans), "option_on": option_on, "in_file": in_file or {}, "rows": rows, "counts": counts}
 
@@ -444,11 +473,13 @@ def self_test(core: Any) -> None:
     import tempfile
 
     class _P:
-        def __init__(self, stem, warnings): self.stem, self.warnings, self.rom, self.selected = stem, warnings, "r", True
+        def __init__(self, stem, warnings, rom="r"): self.stem, self.warnings, self.rom, self.selected, self.transfers = stem, warnings, rom, False, []
     dr = dmd_report([_P("A", ["migrated DmdDevice.ini [r] override to A.ini [ScoreView] (x)"]),
                      _P("B", ["DmdDevice.ini has per-ROM override (1,2); needs origin"]), _P("C", ["other"])], False)
     assert [r["status"] for r in dr["rows"]] == ["migrated", "not"] and "off in step 5" in dr["rows"][1]["text"], dr
     assert dmd_report([], True)["scanned"] is False
+    d2 = dmd_report([_P("D", [], rom="goonies"), _P("E", [], rom="zzz")], True, keys={"goonies"})
+    assert len(d2["rows"]) == 1 and d2["rows"][0]["status"] == "not" and "[goonies]" in d2["rows"][0]["text"], d2  # deselected (migrated) tables count
     gen = core.render_nix_layout(1920, 1200, "./medias/(Nixie) KISS.png", (64, 700, 1792, 448), table_stem="KISS")
     r = check_text(gen)
     assert r["ok"] and [l["target"] for l in r["layouts"]][:2] == ["ScoreView", "ScoreView"], r  # the wizard's own files pass

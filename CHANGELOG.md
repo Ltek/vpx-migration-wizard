@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.21.51
+
+- **DMD positions from dmddevice.ini (10.8)** showed 0 for everything once tables were migrated: it only counted tables still ticked for migration, and the scan unticks tables already in the 10.9 folder. It now counts every scanned table, and checks each table's 10.9 `.ini` on disk: a position the scan planned but never wrote (the `.ini` was already there) shows as **not migrated**, with what to switch on in step 5 to write it. A table that has a dmddevice.ini section but got no note (its PuP pack draws on the ScoreView, or it makes its own `.nix` layout) is listed with that reason.
+- PinUP Popper, **Set tables to launch with 10.9**: the status line (in 10.9, ready to move, Alt Launch EXE, not migrated yet) is larger, bold and amber, so it stands out. While tables are still ready to move, the section has an amber border and chip, and the step's chip shows an amber **MORE** once some tables play in 10.9 (the step counts as done, so Next works).
+
 ## v2026.12.21.50
 
 - VPX Health Check, **ScoreView layouts (.nix): Review & repair**:

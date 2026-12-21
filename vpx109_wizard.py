@@ -941,12 +941,14 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
         emu_ok = skip or bool(ticks.get("popper_manual", {}).get("done")) or bool(pc and pc.get("found") and not pc.get("problems"))
         mp = pmove.move_plan(Path(db), layout) if db and not skip and Path(db).is_file() else {"ok": False}
         cnt = mp.get("counts") or {}
-        moved = skip or bool(ticks.get("popper_moved", {}).get("done")) or (mp.get("ok") and cnt.get("on109", 0) > 0 and cnt.get("ready", 0) == 0)
+        # Done once tables play in 10.9; tables still ready to move show the step as MORE (not To do)
+        moved = skip or bool(ticks.get("popper_moved", {}).get("done")) or (mp.get("ok") and cnt.get("on109", 0) > 0)
+        more = int(cnt.get("ready", 0) or 0) if (mp.get("ok") and not skip) else 0
         return [
             {"text": "Popper database found, or Popper not used", "hint": "Found in step 1. No Popper? Tick 'I don't use Popper' below.", "done": bool(db) or skip},
             {"text": "Popper sees VPX 10.9's keys", "hint": keys.get("why", "") + " Update PinUpMenu.exe to v2.0.0.24 or later (link below), or set RawKeyboard = 0.", "done": bool(keys.get("ok"))},
             {"text": "10.9 emulator added and every path checks out", "hint": "Add it below (Automatic, or by hand as 'Visual Pinball X 10.9'), then fix what the check lists.", "done": emu_ok},
-            {"text": "Tables moved to the 10.9 emulator", "hint": "Tick the tables to play in 10.9 below and click Backup & Apply. Their media, playlists and play counts move with them.", "done": bool(moved)},
+            {"text": "Tables moved to the 10.9 emulator", "hint": "Tick the tables to play in 10.9 below and click Backup & Apply. Their media, playlists and play counts move with them.", "done": bool(moved), "more": more},
         ]
     if sid == "migrate":
         return [
@@ -1123,6 +1125,7 @@ def compute_steps(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str,
             step["manual_done"] = bool(ticks.get("popper_manual", {}).get("done"))
             step["skip"] = bool(ticks.get("popper_skip", {}).get("done"))
         step["items"] = _items(sid, step, state.paths, data)
+        step["more"] = max((int(i.get("more") or 0) for i in step["items"]), default=0)
         if step["state"] == "done" and not step["manual"] and not all(i["done"] for i in step["items"]):
             # a step is only Done when its whole To do list is done
             step["state"] = "todo"
@@ -1594,15 +1597,18 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if path.endswith("review"):
             rev = nixr.review(tables, settings_ini(state))
             info: dict[str, Any] = {}
+            dkeys: set[str] = set()
             try:
                 vm = (state.paths.get("source_vpinmame") or "").strip()
                 if vm and Path(vm).is_dir():
                     g_ov, per_rom = core.load_dmddevice_overrides(Path(vm))
                     info = {"per_rom": len(per_rom), "global": bool(g_ov)}
+                    dkeys = set(per_rom)
             except Exception:  # noqa: BLE001 - a report line only
                 info = {}
             rev["dmd"] = nixr.dmd_report(getattr(state, "last_plans", None) or [],
-                                         bool((getattr(state, "options", None) or {}).get("migrate_dmd_positions")), info)
+                                         bool((getattr(state, "options", None) or {}).get("migrate_dmd_positions")), info,
+                                         keys=dkeys, section_matches=core.ini_section_matches)
             return rev
         if inst.running_blockers():
             raise ValueError("Close VPX first.")

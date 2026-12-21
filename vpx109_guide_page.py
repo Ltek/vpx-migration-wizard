@@ -255,7 +255,7 @@ const fmt = n => { let v = Number(n)||0; for (const u of ['B','KB','MB','GB','TB
 const STATE_LABEL = {done:'Done', todo:'To do', attention:'Check', changed:'Changed'};
 const stepNo = id => S.steps.findIndex(x => x.id === id) + 1;
 const curStep = () => S.steps.find(x => x.id === CUR);
-const chipHtml = s => `<span class="stchip ${s.state === 'done' ? 'st-done' : s.state === 'changed' ? 'st-changed' : 'st-todo'}" title="${esc(s.state === 'done' ? (s.manual ? 'Done (marked by you)' : 'Done') : s.state === 'changed' ? 'Was done, but something changed since' : s.state === 'attention' ? 'Needs attention' : 'To do')}">${STATE_LABEL[s.state] || s.state}</span>`;
+const chipHtml = s => s.state === 'done' && s.more ? `<span class="stchip st-todo" title="Done, and ${s.more} more table(s) can still be moved">MORE</span>` : `<span class="stchip ${s.state === 'done' ? 'st-done' : s.state === 'changed' ? 'st-changed' : 'st-todo'}" title="${esc(s.state === 'done' ? (s.manual ? 'Done (marked by you)' : 'Done') : s.state === 'changed' ? 'Was done, but something changed since' : s.state === 'attention' ? 'Needs attention' : 'To do')}">${STATE_LABEL[s.state] || s.state}</span>`;
 
 function drawBar() {
   const bar = document.getElementById('bar');
@@ -898,9 +898,9 @@ async function drawMove(box, keysBox, adv) {
       <td><strong>${esc(g.display)}</strong><div class="small muted kv">${esc(g.file)}</div></td><td>${g.on === '10.9' ? '<span class="ok">10.9</span>' : '10.8'}</td>
       <td class="small ${NOTE[g.status] || ''}">${esc(g.status === 'ready' || g.status === 'on109' ? '' : g.why)}</td></tr>`; }).join('') || '<tr><td colspan="4" class="muted">Nothing matches.</td></tr>';
   const pending = () => { let a = 0, b = 0; for (const g of games) { const w = MV.want.get(g.id); if (w && g.on === '10.8') a++; if (!w && g.on === '10.9') b++; } return [a, b]; };
-  box.innerHTML = `<div class="decision"><h3>Set Tables to launch with 10.9</h3>
+  box.innerHTML = `<div class="decision"${c.ready ? ' style="border-color:var(--warn)"' : ''}><h3>Set Tables to launch with 10.9 ${c.ready ? `<span class="stchip st-todo" style="vertical-align:middle">${c.on109 ? 'MORE' : 'To do'}</span>` : (c.on109 ? '<span class="stchip st-done" style="vertical-align:middle">Done</span>' : '')}</h3>
     <p class="small" style="margin-top:0">Ticked tables play in VPX 10.9: they move to the <strong>Visual Pinball X 10.9</strong> emulator, with their 10.9 file names. Their media, playlists, favorites and play counts move with them. Untick a table to move it back to 10.8. Tables with an Alt Launch EXE (an older VPX) stay on 10.8.</p>
-    <div class="small muted">${c.on109 || 0} in 10.9 &middot; ${c.ready || 0} ready to move &middot; ${c.altexe || 0} with an Alt Launch EXE &middot; ${c.missing || 0} not migrated yet${c.other ? ' &middot; ' + c.other + ' other' : ''}</div>
+    <div style="font-size:15px;font-weight:600;color:var(--warn);margin:4px 0">${c.on109 || 0} in 10.9 &middot; ${c.ready || 0} ready to move &middot; ${c.altexe || 0} with an Alt Launch EXE &middot; ${c.missing || 0} not migrated yet${c.other ? ' &middot; ' + c.other + ' other' : ''}</div>
     ${(p.playlists || []).length ? `<div class="small" style="margin-top:6px">The first move also widens ${p.playlists.map(x => '<strong>' + esc(x.name) + '</strong>').join(', ')} to both emulators: <code>${esc(p.playlists[0].new_sql)}</code>, so the playlist keeps every table.</div>` : ''}
     <div class="row"><button type="button" id="mv-apply" class="primary">Backup &amp; Apply</button><span class="small muted" id="mv-sum"></span></div>
     <div class="row"><input type="text" id="mv-search" placeholder="Search table" value="${esc(MV.text)}" style="flex:0 1 260px">
