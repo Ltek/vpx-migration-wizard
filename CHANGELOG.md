@@ -1,5 +1,11 @@
 # Changelog
 
+## v2026.12.21.50
+
+- VPX Health Check, **ScoreView layouts (.nix): Review & repair**:
+  - The summary line counts `.nix` files and B2S tables separately (the B2S tables used to be added into the "show only part" count). With no `.nix` files it says so.
+  - New box **DMD positions from dmddevice.ini (10.8)**: how many per-table positions the file holds, and for each table whether its position was migrated into the table's `.ini` / `_Popper.ini`, needs a look on screen, is covered by the global position, is a 3-screen B2S table, or was not migrated, with the reason (for example **Migrate DMD positions** being off in step 5). It reads the notes from the last scan, so scan in step 5 first.
+
 ## v2026.12.21.49
 
 - Wording: the machine that runs VPX is now the **vPin** (the community's word for a virtual pinball machine), so desktop and mini builds fit as well as cabinets. Step 1 is **Find the vPin**; where the wizard runs is **On the vPin**, **On a remote PC** (the vPin on a mapped drive) or **On a backup copy**. Saved settings and step ids keep their old names, so your saved progress still loads.

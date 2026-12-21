@@ -1592,7 +1592,18 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if not tables.is_dir():
             raise ValueError("No 10.9 Tables folder yet: migrate your tables first (step 5).")
         if path.endswith("review"):
-            return nixr.review(tables, settings_ini(state))
+            rev = nixr.review(tables, settings_ini(state))
+            info: dict[str, Any] = {}
+            try:
+                vm = (state.paths.get("source_vpinmame") or "").strip()
+                if vm and Path(vm).is_dir():
+                    g_ov, per_rom = core.load_dmddevice_overrides(Path(vm))
+                    info = {"per_rom": len(per_rom), "global": bool(g_ov)}
+            except Exception:  # noqa: BLE001 - a report line only
+                info = {}
+            rev["dmd"] = nixr.dmd_report(getattr(state, "last_plans", None) or [],
+                                         bool((getattr(state, "options", None) or {}).get("migrate_dmd_positions")), info)
+            return rev
         if inst.running_blockers():
             raise ValueError("Close VPX first.")
         ids = [str(x) for x in (body.get("ids") or [])]

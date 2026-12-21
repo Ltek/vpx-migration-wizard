@@ -942,6 +942,18 @@ function drawPlace(el, p) {
   const go = el.querySelector('#pl-go');
   if (go) go.addEventListener('click', () => guard(async () => { const r = await api('/api/guide/display-place', {}); banner(r.message, 'ok'); await render(); }));
 }
+function dmdHtml(d) {
+  if (!d) return '';
+  const L = {migrated: ['ok', 'migrated'], check: ['warn', 'migrated, check the screen'], global: ['ok', 'covered by the global position'], kept: ['ok', 'kept on purpose'], b2s: ['ok', '3-screen B2S'], not: ['warn', 'not migrated']};
+  const c = d.counts || {}, f = d.in_file || {};
+  const todo = !d.scanned || (c.not || 0) > 0 || (c.check || 0) > 0;
+  const chip = todo ? '<span class="stchip st-todo" style="vertical-align:middle">To do</span>' : '<span class="stchip st-done" style="vertical-align:middle">Done</span>';
+  const head = !d.scanned ? 'No scan results yet: scan your tables in step 5 to see what happened to each table\'s DMD position.'
+    : `${f.per_rom !== undefined ? `dmddevice.ini has ${f.per_rom} per-table position(s)${f.global ? ' and a global one' : ''}. ` : ''}${c.migrated || 0} migrated, ${c.check || 0} to check on screen, ${c.global || 0} covered by the global position, ${((c.kept || 0) + (c.b2s || 0))} 3-screen B2S, ${c.not || 0} not migrated.${d.option_on ? '' : ' <strong>Migrate DMD positions is off</strong> (step 5): positions are not carried over until you switch it on and migrate again.'}`;
+  return `<div class="decision"${todo ? ' style="border-color:var(--warn)"' : ''}><h3>DMD positions from dmddevice.ini (10.8) ${chip}</h3>
+    <p class="small" style="margin:0">${head}</p>
+    ${(d.rows || []).length ? `<div style="max-height:320px;overflow:auto"><table class="fixes"><thead><tr><th>Table</th><th>ROM</th><th>Result</th></tr></thead><tbody>${d.rows.map(x => `<tr><td><strong>${esc(x.table)}</strong></td><td class="kv small">${esc(x.rom)}</td><td class="small"><span class="${L[x.status][0]}">${L[x.status][1]}</span><div class="muted">${esc(x.text)}</div></td></tr>`).join('')}</tbody></table></div>` : (d.scanned ? '<p class="small muted">No table has its own DMD position in dmddevice.ini, so there was nothing to carry over.</p>' : '')}</div>`;
+}
 function drawNix(el, r) {
   const ST = {ok: ['ok', '\u2713 fine'], warning: ['warn', 'shows part of it'], problem: ['err', 'VPX ignores it'], unused: ['warn', 'never loaded']};
   if (!r) {
@@ -954,14 +966,16 @@ function drawNix(el, r) {
   const items = r.items || [], c = r.counts || {}, fixable = items.filter(i => i.fix);
   const bad = items.filter(i => i.status !== 'ok');
   el.innerHTML = `<div class="decision"${bad.length ? ' style="border-color:var(--warn)"' : ''}><h3>ScoreView layouts (.nix): Review &amp; repair ${bad.length ? `<span class="stchip st-todo" style="vertical-align:middle">${bad.length} to look at</span>` : '<span class="stchip st-done" style="vertical-align:middle">Done</span>'}</h3>
-    <p class="small" style="margin:0">${items.filter(i => i.kind === 'nix').length} layout file(s) in ${esc(r.tables)}: ${c.ok || 0} fine, ${c.warning || 0} that show only part, ${c.problem || 0} VPX ignores, ${c.unused || 0} never loaded.${r.scoreview_windowed ? ' The ScoreView is a window (FullDMD), so tables whose B2S draws the DMD screen are checked too.' : ''}</p>
+    <p class="small" style="margin:0">${(() => { const nx = items.filter(i => i.kind === 'nix'), n = k => nx.filter(i => i.status === k).length, b = items.filter(i => i.kind === 'b2s').length;
+      return `${nx.length} <code>.nix</code> layout file(s) in ${esc(r.tables)}${nx.length ? `: ${n('ok')} fine, ${n('warning')} that show only part, ${n('problem')} VPX ignores, ${n('unused')} never loaded` : ' (none were found, so VPX uses its plain DMD)'}. ${b} table(s) whose B2S draws the DMD screen itself${b ? ' would be squeezed into the DMD window' : ''}.${r.scoreview_windowed ? ' The ScoreView is a window (FullDMD), so these are checked too.' : ''}`; })()}</p>
     ${items.length ? `<div style="max-height:420px;overflow:auto"><table class="fixes"><thead><tr><th>Fix</th><th>Table</th><th>File</th><th>Found</th></tr></thead><tbody>
       ${items.map(i => `<tr><td class="ck">${i.fix ? `<input type="checkbox" class="nixchk" data-id="${esc(i.id)}" checked aria-label="${esc(i.table)}">` : ''}</td>
         <td><strong>${esc(i.table)}</strong></td><td class="kv small">${esc(i.file.split(/[\\/]/).pop())}</td>
         <td class="small"><span class="${ST[i.status][0]}">${i.kind === 'b2s' ? 'B2S DMD squeezed' : ST[i.status][1]}</span>${i.problems.map(x => `<div>${esc(x)}</div>`).join('')}${i.notes.map(x => `<div class="muted">${esc(x)}</div>`).join('')}${i.fix ? `<div class="ok">Repair: ${esc(i.fix_text)}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>`
       : '<p class="small muted">No table has a .nix layout: VPX uses its plain DMD for all of them, which is fine.</p>'}
     <div class="row">${fixable.length ? `<button type="button" id="nix-fix" class="primary">Backup &amp; Repair ticked</button>` : ''}<button type="button" id="nix-again" class="btn-outline">Review again</button>
-      <span class="small muted">${fixable.length ? 'A misnamed layout is copied under the right name (the original stays); a table settings file is backed up before it changes. Close VPX first.' : 'Files VPX ignores are not changed: fix them by hand, at the line named, or remove them.'}</span></div></div>`;
+      <span class="small muted">${fixable.length ? 'A misnamed layout is copied under the right name (the original stays); a table settings file is backed up before it changes. Close VPX first.' : 'Files VPX ignores are not changed: fix them by hand, at the line named, or remove them.'}</span></div></div>
+    ${dmdHtml(r.dmd)}`;
   el.querySelector('#nix-again').addEventListener('click', () => guard(async () => drawNix(el, await api('/api/guide/nix-review', {}))));
   const fx = el.querySelector('#nix-fix');
   if (fx) fx.addEventListener('click', () => guard(async () => {

@@ -399,12 +399,56 @@ def repair(tables: Path, ids: list[str], app_ini: Path | None, merge_ini_section
     return {"done": done, "skipped": skipped, "backups": backups, "message": msg}
 
 
+def dmd_report(plans: list[Any], option_on: bool, in_file: dict[str, Any] | None = None) -> dict[str, Any]:
+    """What happened to each table's 10.8 DMD position (``VPinMAME/DmdDevice.ini``), read from the scan's notes.
+
+    ``{scanned, option_on, in_file, rows, counts}``; each row ``{table, rom, status, text}`` with ``status``
+    ``migrated`` (written to the table's ini), ``check`` (written, but check the screen), ``global`` (same as the
+    global position), ``kept`` (skipped on purpose), ``b2s`` (3-screen B2S priority set) or ``not`` (not migrated).
+    """
+
+    rows: list[dict[str, str]] = []
+    for plan in plans:
+        if not getattr(plan, "selected", True):
+            continue
+        for w in plan.warnings:
+            low = w.lower()
+            if w.startswith("migrated DmdDevice.ini"):
+                st, text = "migrated", w[len("migrated "):]
+            elif "override needs display check: wrote" in w:
+                st, text = "check", w
+            elif "matches global [virtualdmd]" in w:
+                st, text = "global", "Same position as the global [virtualdmd] entry, so the global ScoreView settings already cover it."
+            elif w.startswith("kept ScoreView on 3rd screen"):
+                st, text = "kept", "Skipped on purpose: this B2S table draws its DMD on the third screen and VPX has one ScoreView window. Priority.B2S = 40 keeps the B2S scores visible."
+            elif w.startswith("detected 3-screen B2S DMD"):
+                st, text = "b2s", "3-screen B2S DMD: Priority.B2S = 40 set in the table's ini."
+            elif "dmddevice.ini" in low and ("per-rom override" in low or "needs display check" in low):
+                st = "not"
+                head, _, note = w.partition("; ")
+                if not option_on:
+                    text = f"Not migrated: Migrate DMD positions is off in step 5. {head}."
+                else:
+                    text = f"Not migrated. {note or head}."
+            else:
+                continue
+            rows.append({"table": plan.stem, "rom": getattr(plan, "rom", "") or "", "status": st, "text": text})
+    counts = {k: sum(1 for r in rows if r["status"] == k) for k in ("migrated", "check", "global", "kept", "b2s", "not")}
+    return {"scanned": bool(plans), "option_on": option_on, "in_file": in_file or {}, "rows": rows, "counts": counts}
+
+
 # --------------------------------------------------------------------------- self test
 
 
 def self_test(core: Any) -> None:
     import tempfile
 
+    class _P:
+        def __init__(self, stem, warnings): self.stem, self.warnings, self.rom, self.selected = stem, warnings, "r", True
+    dr = dmd_report([_P("A", ["migrated DmdDevice.ini [r] override to A.ini [ScoreView] (x)"]),
+                     _P("B", ["DmdDevice.ini has per-ROM override (1,2); needs origin"]), _P("C", ["other"])], False)
+    assert [r["status"] for r in dr["rows"]] == ["migrated", "not"] and "off in step 5" in dr["rows"][1]["text"], dr
+    assert dmd_report([], True)["scanned"] is False
     gen = core.render_nix_layout(1920, 1200, "./medias/(Nixie) KISS.png", (64, 700, 1792, 448), table_stem="KISS")
     r = check_text(gen)
     assert r["ok"] and [l["target"] for l in r["layouts"]][:2] == ["ScoreView", "ScoreView"], r  # the wizard's own files pass
