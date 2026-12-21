@@ -651,6 +651,12 @@ def _check_ours(
                 {"column": col, "label": field_label(col, val), "now": val, "should_be": "", "fixable": False,
                  "why": f"still names the 10.8 folder {hit}: change it in Popper's setup"}
             )
+    # every path the emulator holds, local folders first, then the Network tab's shares
+    order = ["emulaunchdir", "dirgames", "dirroms", "dirmedia"]
+    local = [c for k in order for c in plan.columns if c.casefold() == k]
+    unc = [c for c in plan.columns if c != plan.pk and c not in local and ("share" in c.casefold() or _is_unc(_s(plan.before.get(c))))]
+    res["paths"] = [{"column": c, "label": field_label(c, _s(plan.before.get(c))), "value": _s(plan.before.get(c)),
+                     "network": c in unc} for c in local + unc]
     if share_check is not None:
         res["shares"] = []
         for col in plan.columns:
@@ -1324,6 +1330,9 @@ def self_test() -> None:
         assert by["DirGamesShare"]["label"] == "Games Folder UNC (Network tab)"
         assert not by["Other"]["fixable"] and "visualpinball" in by["Other"]["why"]
         opens = {"\\\\arcade-pin\\vPinball\\VPinballX\\Tables"}
+        allp = {x["column"]: x for x in check_emulator(net, cab, cab_media)["paths"]}
+        assert list(allp)[:4] == ["EmuLaunchDir", "DirGames", "DirRoms", "DirMedia"] and allp["DirGamesShare"]["network"], list(allp)
+        assert allp["DirGamesShare"]["label"] == "Games Folder UNC (Network tab)" and not allp["DirMedia"]["network"]
         hs = check_emulator(net, cab, cab_media, share_check=lambda p: p in opens)
         sh = {s["column"]: s["opens"] for s in hs["shares"]}
         assert sh == {"DirGamesShare": False, "DirRomsShare": False, "DirMediaShare": False}, sh

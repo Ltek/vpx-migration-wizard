@@ -1,5 +1,14 @@
 # Changelog
 
+## v2026.12.20.46
+
+- PinUP Popper (step 7), clearer:
+  - **Add 10.9 Emulator** (was "How should the 10.9 emulator be added?") shows a **Done** chip once the emulator is in Popper.
+  - The warning not to run **Scan for new games** is plain amber text, without a box.
+  - **10.9 Emulator Paths** (was "10.9 emulator in Popper") also lists every path in the emulator, local folders and the Network tab's shares, in a list you can open, each marked as fine or to fix (and whether it opens from this PC after **Test the network shares**).
+  - **Set Tables to launch with 10.9** (was "Tables in 10.9").
+  - **Advanced** can be folded again, and remembers whether it was open.
+
 ## v2026.12.20.45
 
 - VPX Health Check: **Place the windows**. VPX 10.9 draws the backglass and the DMD itself (the B2S and DMD programs of 10.8 are plugins now), each in its own window, and needs to know which monitor each goes on. The box shows each output with its monitor and the `VPinballX.ini` lines, and **Backup & Place the windows** sets Backglass, ScoreView (DMD) and Topper to Floating, borderless fullscreen, on their monitors (and the playfield's display), after a dated backup. Monitors are matched by Popper's screen roles, or in order like VPX's own setup.
