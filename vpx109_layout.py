@@ -283,14 +283,54 @@ def ini_outside_pref_note(chosen: Path | None, layout: Vpx109Layout) -> str:
 RC_BUILD = 7447  # VPX 10.9.0 Release Candidate: no more raw keyboard input mode ([Input] RawKeyboard is gone)
 
 
+_EXE_VER: dict[tuple[str, int, int], tuple[int, int, int, int] | None] = {}
+
+
+def exe_version(path: Path) -> tuple[int, int, int, int] | None:
+    """The file version of a Windows exe (``(10, 9, 0, 7447)`` for VPX 10.9 build 7447) from its
+    VS_FIXEDFILEINFO, read on any OS.  Cached on the file's size and time (the exe is large)."""
+
+    import struct
+
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path), st.st_size, st.st_mtime_ns)
+    if key not in _EXE_VER:
+        ver = None
+        try:
+            data = path.read_bytes()
+            i = data.rfind(b"\xbd\x04\xef\xfe")  # VS_FIXEDFILEINFO.dwSignature (the resources sit at the end)
+            if 0 <= i and i + 16 <= len(data):
+                _sig, _struc, ms, ls = struct.unpack_from("<4I", data, i)
+                ver = (ms >> 16, ms & 0xFFFF, ls >> 16, ls & 0xFFFF)
+        except OSError:
+            ver = None
+        _EXE_VER.clear()
+        _EXE_VER[key] = ver
+    return _EXE_VER[key]
+
+
+def installed_version(layout: Vpx109Layout) -> tuple[int, int, int, int] | None:
+    """The installed VPX 10.9 exe's version, or None."""
+
+    root = Path(layout.root) if layout.root else None
+    return exe_version(root / EXE_NAME) if root is not None and (root / EXE_NAME).is_file() else None
+
+
 def installed_build(layout: Vpx109Layout) -> int | None:
-    """The VPX 10.9 build in this layout (7447), from the wizard's install marker or VPX's own log."""
+    """The VPX 10.9 build in this layout (7447): from the exe itself first (always right, also after an
+    update made by hand), then the wizard's install marker, then VPX's own log."""
 
     import json
 
     root = Path(layout.root) if layout.root else None
     if root is None or not (root / EXE_NAME).is_file():
         return None
+    ev = installed_version(layout)
+    if ev is not None and ev[:2] == (10, 9) and ev[3] > 0:
+        return ev[3]
     try:
         ver = str(json.loads((root / "vpx-wizard-install.json").read_text(encoding="utf-8")).get("version") or "")
     except (OSError, ValueError):
@@ -594,6 +634,7 @@ def self_test() -> None:
         lt = layout_from_values(str(r), "")
         class _F:
             def __init__(self, i): self.id = i
+        assert installed_version(lt) is None  # b"x" has no version resource: the marker / log decide
         (r / "vpx-wizard-install.json").write_text('{"version": "10.9.0-7328-01908a0fb"}', encoding="utf-8")
         assert installed_build(lt) == 7328 and [f.id for f in current_fixes(lt, [_F("raw_keyboard"), _F("x")])] == ["raw_keyboard", "x"]
         (r / "vpx-wizard-install.json").write_text('{"version": "10.9.0-7447-53174468b"}', encoding="utf-8")

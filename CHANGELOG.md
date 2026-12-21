@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.21.56
+
+- The installed VPX 10.9 build is read from `VPinballX_BGFX64.exe` itself (its file version, `10.9.0.7447`), so it is right after an update made by hand or outside the wizard. 2026.12.21.55 read the wizard's install record first, then `vpinball.log`, which still named the old build (for example 7328) after such an update. The install marker and the log are only used when the exe has no version. Install VPX 10.9 shows it as **10.9.0 build 7447**, and New version available / No newer version compares those build numbers.
+- Install VPX 10.9: **Refresh version info** reads the installed exe and GitHub's newest release again, and updates the step's To do list, so an update made outside the wizard shows without restarting it.
+
 ## v2026.12.21.55
 
 - VPX 10.9 build 7447 (the 10.9.0 Release Candidate, 2026-12-21) is the minimum the wizard now asks for:

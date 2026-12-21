@@ -795,7 +795,8 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
     exe = Path(layout.root) / lay.EXE_NAME if layout.root else None
     marker = inst.read_marker(Path(layout.root)) if layout.root else {}
     if exe is not None and exe.is_file():
-        ver = f" {marker['version']}" if marker.get("version") else ""
+        vt = vpx_version_text(state.paths)
+        ver = f" ({vt})" if vt else (f" {marker['version']}" if marker.get("version") else "")
         out.append(_step("install", "done", f"VPX 10.9{ver} is in {layout.root}."))
     elif layout.root and (moved := find_moved_install(layout.root)):
         out.append(_step("install", "changed", f"VPX 10.9 is no longer in {layout.root}. The wizard found it in {moved}.", moved_to=moved, changed_from=f"VPX 10.9 was in {layout.root}"))
@@ -1208,16 +1209,16 @@ def installed_build(state: Any) -> str:
 
 
 def vpx_build_number(paths: dict[str, str]) -> int | None:
-    """The installed VPX 10.9 build number (7447), from the wizard's install marker or VPX's own log."""
+    """The installed VPX 10.9 build number (7447): from the exe's own version, else the install marker or VPX's log."""
 
-    layout = lay.layout_from_paths(paths)
-    if not layout.root or not (Path(layout.root) / lay.EXE_NAME).is_file():
-        return None
-    marker = str(inst.read_marker(Path(layout.root)).get("version") or "")
-    m = re.match(r"^\d+\.\d+\.\d+-(\d+)", marker) or re.search(r"\bRev\.\s*(\d+)", marker)
-    if not m:
-        m = re.search(r"\bRev\.\s*(\d+)", _logged_build(paths))
-    return int(m.group(1)) if m else None
+    return lay.installed_build(lay.layout_from_paths(paths))
+
+
+def vpx_version_text(paths: dict[str, str]) -> str:
+    """``10.9.0 build 7447`` as read from the installed exe ('' when it has no version resource)."""
+
+    v = lay.installed_version(lay.layout_from_paths(paths))
+    return f"{v[0]}.{v[1]}.{v[2]} build {v[3]}" if v and v[3] else ""
 
 
 def beta_brightness(ini: Path | None) -> list[str]:
@@ -1738,15 +1739,21 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         tmp.replace(ini)
         return {"message": f"Cleared {len(found)} brightness value(s) in {ini.name}: VPX 10.9 uses its new defaults. Backup: {bak.name}."}
     if path == "/api/guide/release-info":
+        if body.get("fresh"):  # Refresh version info: read the exe and Popper's exe again
+            lay._EXE_VER.clear()
+            _KEYS_CACHE.clear()
         info = inst.fetch_release(str(body.get("version") or ""))
         if "error" not in info:
             have, built = _installed_version(state), installed_build(state)
-            info["installed"] = have if have and have != "installed" else built
+            vt = vpx_version_text(state.paths)
+            info["installed"] = vt or (have if have and have != "installed" else built)
             info["same"] = same_release(info.get("version", ""), have, built)
             rb = re.match(r"^\d+\.\d+\.\d+-(\d+)", str(info.get("version", "")))
             info["release_build"] = int(rb.group(1)) if rb else None
             info["installed_build"] = vpx_build_number(state.paths)
             ib = info["installed_build"]
+            if info["release_build"] and ib:
+                info["same"] = info["release_build"] == ib  # the exe's own build beats a stale marker
             info["newer"] = (info["release_build"] > ib) if (info["release_build"] and ib) else (None if info["same"] is None else not info["same"])
         return info
     if path == "/api/guide/download":

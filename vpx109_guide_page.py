@@ -800,7 +800,8 @@ BODY.install = async (s, el, x) => {
   paint();
   api('/api/guide/release-info', {}).then(r => {
     const box = el.querySelector('#rel-box'); if (!box) return;
-    if (r.error) { box.innerHTML = `<span class="warn">${esc(r.error)}</span> <a href="https://github.com/vpinball/vpinball/releases" target="_blank" rel="noopener">Open the releases page</a>`; return; }
+    if (r.error) { box.innerHTML = `<span class="warn">${esc(r.error)}</span> <a href="https://github.com/vpinball/vpinball/releases" target="_blank" rel="noopener">Open the releases page</a> <button type="button" id="rel-refresh" class="btn-outline">&#x21BB; Refresh version info</button>`;
+      box.querySelector('#rel-refresh').addEventListener('click', () => guard(async () => { await render(); })); return; }
     const have = r.installed || (S.installed_version !== 'installed' ? S.installed_version : '');
     const newer = r.newer === true || (r.newer == null && r.same === false && !!have) || !have;
     const ib = r.installed_build, rb = r.release_build, rc = S.rc_build || 7447;
@@ -812,7 +813,9 @@ BODY.install = async (s, el, x) => {
       ${ib && ib < rc ? `<p class="warn" style="margin:12px 0 0">Build ${ib} is older than ${rc} (the Release Candidate). ${rc} fixes Popper's keys (no more low-level keyboard mode), stops the backglass and DMD windows stalling the playfield, and brings the new DMD look. Update to it.</p>` : ''}
       <div class="relstat"><span class="st ${stat[0]}">${stat[1]}</span>
         <button id="rel-dl" class="${newer ? 'dl-go' : 'dl-idle'}" title="${newer ? 'Download the newest build from GitHub' : 'You have the newest build; this downloads it again'}">Download it for me</button>
-        <a href="${esc(r.page)}" target="_blank" rel="noopener">Release page</a></div>`;
+        <a href="${esc(r.page)}" target="_blank" rel="noopener">Release page</a>
+        <span class="spacer"></span><button type="button" id="rel-refresh" class="btn-outline" title="Read the installed VPinballX_BGFX64.exe and GitHub's newest release again (after you updated VPX by hand, for example)">&#x21BB; Refresh version info</button></div>`;
+    box.querySelector('#rel-refresh').addEventListener('click', () => guard(async () => { await api('/api/guide/release-info', {fresh: true}); await render(); banner('Version info read again.', 'ok'); }));
     box.querySelector('#rel-dl').addEventListener('click', () => guard(async () => { await api('/api/guide/download', {}); watchJob(async () => { installPlan = null; await render(); }); }));
   }).catch(() => {});
 };
