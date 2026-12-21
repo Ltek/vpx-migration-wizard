@@ -166,6 +166,7 @@ CABINET_ONLY_ACTIONS = {
     "/api/fix-vpx109-ini": "Changing VPinballX.ini",
     "/api/guide/ini-clean-apply": "Cleaning up VPinballX.ini",
     "/api/guide/ini-fix-folders": "Changing VPinballX.ini",
+    "/api/guide/display-place": "Changing VPinballX.ini",
     "/api/save-ini-to-pref": "Saving the settings file",
 }
 
@@ -1547,6 +1548,32 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         det["saved"] = saved
         det["advice"] = disp.advice(saved, det["vpx"])
         return det
+    if path in {"/api/guide/display-place-plan", "/api/guide/display-place"}:
+        ini = settings_ini(state)
+        if ini is None or not ini.is_file():
+            raise ValueError("No VPinballX.ini yet: install VPX 10.9 and start it once.")
+        det = disp.detect(core, state)
+        plan = disp.place_plan(det, load_status(state).get("settings", {}).get("display"), disp._read_ini(ini))
+        plan["ini"] = str(ini)
+        if path.endswith("-plan") or not plan["ok"]:
+            if not path.endswith("-plan"):
+                raise ValueError(plan["reason"])
+            return plan
+        if inst.running_blockers():
+            raise ValueError("Close VPX first: it rewrites VPinballX.ini when it exits.")
+        if not plan["updates"]:
+            return {**plan, "changed": False, "message": "The windows are already placed like this."}
+        text = ini.read_bytes().decode("utf-8", errors="surrogateescape")
+        new = text
+        for sec, kv in plan["updates"].items():
+            new = core.merge_ini_section(new, sec, kv)
+        bak = ini.with_name(f"{ini.name}.bak-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+        import shutil as _sh
+
+        _sh.copy2(ini, bak)
+        core._atomic_write_bytes(ini, new.encode("utf-8", errors="surrogateescape"))
+        return {**plan, "changed": True, "backup": str(bak),
+                "message": f"Placed the windows in {ini.name}. Backup: {bak.name}. Start a table to check each screen."}
     if path == "/api/guide/display-set":
         screens = int(body.get("screens") or 0)
         if screens not in disp.SETUPS:
@@ -2271,6 +2298,25 @@ def self_test(core: Any) -> None:
                 except ValueError:
                     pass
             ds = handle_post(st2, "/api/guide/display-set", {"screens": 3, "real_dmd": False})
+            # Place the windows: monitor names from VPX's own log, the three outputs placed after a backup
+            sini = settings_ini(st2)
+            assert sini is not None and sini.is_file(), "the placement test needs the test VPinballX.ini"
+            if True:
+                real_detect = disp.detect
+                disp.detect = lambda c, s_: {**real_detect(c, s_), "monitors": [  # type: ignore[assignment]
+                    {"left": 0, "top": 0, "width": 2560, "height": 1440, "primary": True, "role": "Playfield", "vpx_id": "LG TV [0, 0]"},
+                    {"left": 2560, "top": 0, "width": 1920, "height": 1080, "primary": False, "role": "Backglass", "vpx_id": "Dell [2560, 0]"},
+                    {"left": 4480, "top": 0, "width": 1280, "height": 390, "primary": False, "role": "DMD", "vpx_id": "Small [4480, 0]"}]}
+                try:
+                    pp2 = handle_post(st2, "/api/guide/display-place-plan", {})
+                    assert pp2["ok"] and pp2["updates"]["ScoreView"]["ScoreViewDisplay"] == "Small [4480, 0]", pp2
+                    pl2 = handle_post(st2, "/api/guide/display-place", {})
+                    assert pl2["changed"] and Path(pl2["backup"]).is_file()
+                    txt2 = sini.read_text(encoding="utf-8")
+                    assert "BackglassDisplay = Dell [2560, 0]" in txt2 and "ScoreViewFullScreen = 1" in txt2 and "PlayfieldDisplay = LG TV [0, 0]" in txt2, txt2
+                    assert not handle_post(st2, "/api/guide/display-place", {})["changed"]
+                finally:
+                    disp.detect = real_detect  # type: ignore[assignment]
             assert ds["saved"]["screens"] == 3 and ds["advice"]["fixes"]["topper_priorities"]["verdict"] == "not_needed"
             item = {x["id"]: x for x in ds["state"]["steps"]}["settings"]["items"][0]
             assert item["text"] == "Your screens confirmed" and item["done"]

@@ -1,5 +1,11 @@
 # Changelog
 
+## v2026.12.20.45
+
+- VPX Health Check: **Place the windows**. VPX 10.9 draws the backglass and the DMD itself (the B2S and DMD programs of 10.8 are plugins now), each in its own window, and needs to know which monitor each goes on. The box shows each output with its monitor and the `VPinballX.ini` lines, and **Backup & Place the windows** sets Backglass, ScoreView (DMD) and Topper to Floating, borderless fullscreen, on their monitors (and the playfield's display), after a dated backup. Monitors are matched by Popper's screen roles, or in order like VPX's own setup.
+- The screens table shows each monitor's name as VPX 10.9 uses it (`<name> [x, y]`), read from VPX's own log, from Windows the way VPX reads it, or from `VPinballX.ini`.
+- New checks: an output switched on (Floating) with no display chosen, which VPX then opens on the playfield screen behind the table; and a display VPX could not find the last time it ran (from its log).
+
 ## v2026.12.20.44
 
 - PinUP Popper: the warning not to run **Scan for new games** on the 10.9 emulator is at the top of "How should the 10.9 emulator be added?".

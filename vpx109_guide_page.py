@@ -229,7 +229,7 @@ let jobTimer = null;
 let removalResult = null;
 let installPlan = null;
 let popperPlan = null;
-const CABINET_WRITES = new Set(['st-fix-folders', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
+const CABINET_WRITES = new Set(['st-fix-folders', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
 const WHERE = {cabinet:'On the cabinet', remote:'Remote (mapped drive)', backup:'Backup copy'};
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -793,7 +793,7 @@ BODY.settings = async (s, el, x) => {
       <li>Start it once from ${S.layout_kind === 'default' ? 'its exe or the Desktop shortcut' : '<code>VPinballX.cmd</code> or the Desktop shortcut'}, finish that setup (or dismiss it with "Don't ask again"), and close VPX.</li>
       <li>Then confirm your screens below and run the VPX Health Check.</li></ul></div>
     <div class="decision"><h3>Your cabinet's screens</h3>
-      ${mons.length ? `<table class="fixes"><thead><tr><th>Screen</th><th>Size</th><th>Position</th><th>Popper uses it for</th></tr></thead><tbody>${mons.map((m, i) => `<tr><td>${i + 1}${m.primary ? ' <span class="muted small">(main)</span>' : ''}</td><td>${m.width} &times; ${m.height}</td><td class="kv">${m.left}, ${m.top}</td><td>${esc(m.role || '-')}</td></tr>`).join('')}</tbody></table>
+      ${mons.length ? `<table class="fixes"><thead><tr><th>Screen</th><th>Size</th><th>Position</th><th>Popper uses it for</th><th>Name in VPX 10.9</th></tr></thead><tbody>${mons.map((m, i) => `<tr><td>${i + 1}${m.primary ? ' <span class="muted small">(main)</span>' : ''}</td><td>${m.width} &times; ${m.height}</td><td class="kv">${m.left}, ${m.top}</td><td>${esc(m.role || '-')}</td><td class="kv">${m.vpx_id ? esc(m.vpx_id) : '<span class="muted">-</span>'}</td></tr>`).join('')}</tbody></table>
         <div class="small muted">Found by ${esc(DISPLAY.source)}.${DISPLAY.real_dmd.length ? ' Real DMD switched on: ' + esc(DISPLAY.real_dmd.join(', ')) + '.' : ''}</div>`
         : '<p class="muted small">The wizard could not read the screens here (it reads them from Windows or Popper on the cabinet). Pick your setup below.</p>'}
       <div class="opts" style="margin-top:8px">${Object.entries(DISPLAY.setups).map(([k, label]) => `<label class="opt"><input type="radio" name="scr" value="${k}" ${String(pick) === k ? 'checked' : ''}> <strong>${esc(label)}</strong>${String(DISPLAY.suggested) === k ? ' <span class="rec">Detected</span>' : ''}</label>`).join('')}</div>
@@ -801,7 +801,7 @@ BODY.settings = async (s, el, x) => {
       ${saved.screens ? `<div class="small ok">\u2713 Saved: ${esc((DISPLAY.advice || {}).summary || '')}</div>` : '<div class="small warn">Pick your setup to finish this item.</div>'}
     </div>
     <div class="row"><button id="st-check" class="primary">Run the VPX Health Check</button></div>`;
-  x.below.innerHTML = '<div id="st-problems"></div><div id="st-clean"></div><div id="st-out"></div>';
+  x.below.innerHTML = '<div id="st-problems"></div><div id="st-place"></div><div id="st-clean"></div><div id="st-out"></div>';
   const fitem = (s.items || []).find(i => (i.problems || []).length);
   if (fitem) {  // right under the To do list: it is the first thing to fix
     el.insertAdjacentHTML('afterbegin', '<div id="st-folders"></div>');
@@ -821,6 +821,7 @@ BODY.settings = async (s, el, x) => {
   el.querySelector('#scr-real').addEventListener('change', () => { if (el.querySelector('input[name=scr]:checked')) save(); });
   const probs = (DISPLAY.advice || {}).problems || [];
   if (probs.length) x.below.querySelector('#st-problems').innerHTML = `<div class="decision"><h3>Display settings that do not match your screens</h3><table class="issues"><thead><tr><th>Found</th><th>What to do</th></tr></thead><tbody>${probs.map(p => `<tr><td>${esc(p.what)}</td><td>${esc(p.fix)}</td></tr>`).join('')}</tbody></table></div>`;
+  if (saved.screens >= 2) drawPlace(x.below.querySelector('#st-place'), await api('/api/guide/display-place-plan', {}).catch(e => ({ok: false, reason: e.message})));
   drawClean(x.below.querySelector('#st-clean'), await api('/api/guide/ini-clean-scan', {}));
   el.querySelector('#st-check').addEventListener('click', () => guard(async () => {
     const res = await api('/api/check-vpx109-ini', {ini_path:'', paths:{vpx109_root:S.paths.vpx109_root, vpx109_pref_path:S.paths.vpx109_pref_path}});
@@ -899,6 +900,19 @@ async function drawMove(box, keysBox, adv) {
   const ba = adv.querySelector('#pp-back-all');
   if (ba) { ba.disabled = !c.on109; ba.addEventListener('click', () => apply([], games.filter(g => g.on === '10.9').map(g => g.id))); }
   bind(); sum();
+}
+function drawPlace(el, p) {
+  if (!p) { el.innerHTML = ''; return; }
+  const todo = p.ok && Object.keys(p.updates || {}).length;
+  el.innerHTML = `<div class="decision"${todo ? ' style="border-color:var(--warn)"' : ''}><h3>Place the windows</h3>
+    ${!p.ok ? `<p class="small muted" style="margin:0">${esc(p.reason || '')}</p>`
+      : `<p class="small" style="margin-top:0">${todo ? 'VPX 10.9 draws the backglass and the DMD itself, each in its own window on its own monitor. These monitors are not set yet:' : '\u2713 Each window is on its own monitor:'}</p>
+      <table class="fixes"><thead><tr><th>Output</th><th>Monitor (as VPX 10.9 names it)</th><th>Size</th></tr></thead><tbody>
+      ${p.assign.map(a => `<tr><td><strong>${esc(a.output)}</strong>${a.role ? `<div class="small muted">Popper: ${esc(a.role)}</div>` : ''}</td><td class="kv">${esc(a.monitor)}</td><td>${esc(a.size)}</td></tr>`).join('')}</tbody></table>
+      <details><summary class="small">The lines for VPinballX.ini</summary><pre>${esc(p.lines)}</pre></details>
+      ${todo ? `<div class="row"><button type="button" id="pl-go" class="primary">Backup &amp; Place the windows</button><span class="small muted">Sets each output to Floating, borderless fullscreen, on its monitor, in <code>${esc(p.ini)}</code>. A dated backup is made first. Close VPX first.</span></div>` : ''}`}</div>`;
+  const go = el.querySelector('#pl-go');
+  if (go) go.addEventListener('click', () => guard(async () => { const r = await api('/api/guide/display-place', {}); banner(r.message, 'ok'); await render(); }));
 }
 function drawClean(el, r) {
   const f = (r && r.findings) || [];

@@ -20,6 +20,8 @@ Standard library only (Python 3.9+).
 from __future__ import annotations
 
 import configparser
+import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -111,6 +113,198 @@ def legacy_real_dmd(vpinmame_dir: str) -> list[str]:
     return found
 
 
+# --------------------------------------------------------------------------- VPX 10.9's display names
+
+ID_RE = re.compile(r"^(.*\S)\s*\[(-?\d+),\s*(-?\d+)\]$")
+LOG_ID_RE = re.compile(r'(?:Using display "|created on display )(.+? \[-?\d+, -?\d+\])')  # displays VPX used
+LOG_MISSING_RE = re.compile(r'The selected display "(.+?)" is not available\. Using display "(.+?)" instead')
+
+
+def windows_display_ids() -> dict[tuple[int, int], str]:
+    """``{(left, top): "<name> [left, top]"}`` for each monitor, named the way VPX 10.9 names it.
+
+    VPX 10.9 (``Window::GetDisplays``) uses SDL3's display name and the monitor's top-left corner.
+    On Windows SDL3 takes the name from the display configuration (the monitor's EDID friendly
+    name), or the monitor device string when there is none.  This does the same.  Windows only.
+    """
+
+    if sys.platform != "win32":
+        return {}
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        try:
+            user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))  # physical pixels, like VPX
+        except Exception:  # noqa: BLE001
+            pass
+
+        class LUID(ctypes.Structure):
+            _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+        class SOURCE(ctypes.Structure):
+            _fields_ = [("adapterId", LUID), ("id", ctypes.c_uint32), ("modeInfoIdx", ctypes.c_uint32), ("statusFlags", ctypes.c_uint32)]
+
+        class TARGET(ctypes.Structure):
+            _fields_ = [("adapterId", LUID), ("id", ctypes.c_uint32), ("modeInfoIdx", ctypes.c_uint32), ("outputTechnology", ctypes.c_uint32),
+                        ("rotation", ctypes.c_uint32), ("scaling", ctypes.c_uint32), ("refreshNum", ctypes.c_uint32), ("refreshDen", ctypes.c_uint32),
+                        ("scanLineOrdering", ctypes.c_uint32), ("targetAvailable", wintypes.BOOL), ("statusFlags", ctypes.c_uint32)]
+
+        class PATH(ctypes.Structure):
+            _fields_ = [("sourceInfo", SOURCE), ("targetInfo", TARGET), ("flags", ctypes.c_uint32)]
+
+        class MODE(ctypes.Structure):
+            _fields_ = [("infoType", ctypes.c_uint32), ("id", ctypes.c_uint32), ("adapterId", LUID), ("data", ctypes.c_uint64 * 6)]
+
+        class HEADER(ctypes.Structure):
+            _fields_ = [("type", ctypes.c_uint32), ("size", ctypes.c_uint32), ("adapterId", LUID), ("id", ctypes.c_uint32)]
+
+        class SOURCE_NAME(ctypes.Structure):
+            _fields_ = [("header", HEADER), ("viewGdiDeviceName", wintypes.WCHAR * 32)]
+
+        class TARGET_NAME(ctypes.Structure):
+            _fields_ = [("header", HEADER), ("flags", ctypes.c_uint32), ("outputTechnology", ctypes.c_uint32), ("edidManufactureId", ctypes.c_uint16),
+                        ("edidProductCodeId", ctypes.c_uint16), ("connectorInstance", ctypes.c_uint32),
+                        ("monitorFriendlyDeviceName", wintypes.WCHAR * 64), ("monitorDevicePath", wintypes.WCHAR * 128)]
+
+        friendly: dict[str, str] = {}  # \\.\DISPLAY1 -> friendly name
+        n_paths, n_modes = ctypes.c_uint32(0), ctypes.c_uint32(0)
+        if user32.GetDisplayConfigBufferSizes(2, ctypes.byref(n_paths), ctypes.byref(n_modes)) == 0:  # QDC_ONLY_ACTIVE_PATHS
+            paths = (PATH * n_paths.value)()
+            modes = (MODE * n_modes.value)()
+            if user32.QueryDisplayConfig(2, ctypes.byref(n_paths), paths, ctypes.byref(n_modes), modes, None) == 0:
+                for i in range(n_paths.value):
+                    pth = paths[i]
+                    src = SOURCE_NAME()
+                    src.header.type, src.header.size = 1, ctypes.sizeof(SOURCE_NAME)
+                    src.header.adapterId, src.header.id = pth.sourceInfo.adapterId, pth.sourceInfo.id
+                    tgt = TARGET_NAME()
+                    tgt.header.type, tgt.header.size = 2, ctypes.sizeof(TARGET_NAME)
+                    tgt.header.adapterId, tgt.header.id = pth.targetInfo.adapterId, pth.targetInfo.id
+                    if user32.DisplayConfigGetDeviceInfo(ctypes.byref(src)) == 0 and user32.DisplayConfigGetDeviceInfo(ctypes.byref(tgt)) == 0:
+                        if tgt.monitorFriendlyDeviceName:
+                            friendly.setdefault(src.viewGdiDeviceName, tgt.monitorFriendlyDeviceName)
+
+        class DISPLAY_DEVICEW(ctypes.Structure):
+            _fields_ = [("cb", wintypes.DWORD), ("DeviceName", wintypes.WCHAR * 32), ("DeviceString", wintypes.WCHAR * 128),
+                        ("StateFlags", wintypes.DWORD), ("DeviceID", wintypes.WCHAR * 128), ("DeviceKey", wintypes.WCHAR * 128)]
+
+        class RECT(ctypes.Structure):
+            _fields_ = [("left", wintypes.LONG), ("top", wintypes.LONG), ("right", wintypes.LONG), ("bottom", wintypes.LONG)]
+
+        class MONITORINFOEXW(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", RECT), ("rcWork", RECT), ("dwFlags", wintypes.DWORD), ("szDevice", wintypes.WCHAR * 32)]
+
+        out: dict[tuple[int, int], str] = {}
+        proc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(RECT), wintypes.LPARAM)
+
+        def cb(hmon: Any, _hdc: Any, _r: Any, _l: Any) -> bool:
+            info = MONITORINFOEXW()
+            info.cbSize = ctypes.sizeof(MONITORINFOEXW)
+            if user32.GetMonitorInfoW(hmon, ctypes.byref(info)):
+                name = friendly.get(info.szDevice, "")
+                if not name:
+                    dd = DISPLAY_DEVICEW()
+                    dd.cb = ctypes.sizeof(DISPLAY_DEVICEW)
+                    if user32.EnumDisplayDevicesW(info.szDevice, 0, ctypes.byref(dd), 0):
+                        name = dd.DeviceString
+                if name:
+                    r = info.rcMonitor
+                    out[(int(r.left), int(r.top))] = f"{name} [{int(r.left)}, {int(r.top)}]"
+            return True
+
+        user32.EnumDisplayMonitors(None, None, proc(cb), 0)
+        return out
+    except Exception:  # noqa: BLE001 - best effort; the log and the ini are the other sources
+        return {}
+
+
+def log_display_ids(log_text: str) -> tuple[dict[tuple[int, int], str], list[tuple[str, str]]]:
+    """Display ids VPX 10.9 wrote in its log (exact, from VPX itself) and ``(configured, used instead)`` pairs."""
+
+    ids: dict[tuple[int, int], str] = {}
+    for m in LOG_ID_RE.finditer(log_text or ""):
+        mm = ID_RE.match(m.group(1).strip())
+        if mm:
+            ids[(int(mm.group(2)), int(mm.group(3)))] = m.group(1).strip()
+    return ids, [(a, b) for a, b in LOG_MISSING_RE.findall(log_text or "")]
+
+
+def _log_text(sdir: Path | None) -> str:
+    log = sdir / "vpinball.log" if sdir is not None else None
+    try:
+        if log is not None and log.is_file():
+            with log.open("rb") as fh:
+                fh.seek(max(0, log.stat().st_size - 400_000))
+                return fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        pass
+    return ""
+
+
+# Popper's screen roles -> VPX 10.9 output
+ROLE_OUTPUT = {"Backglass": "Backglass", "DMD": "ScoreView", "FullDMD": "ScoreView", "Topper": "Topper"}
+
+
+def _origin(display_id: str) -> tuple[int, int] | None:
+    m = ID_RE.match(str(display_id or "").strip())
+    return (int(m.group(2)), int(m.group(3))) if m else None
+
+
+def place_plan(det: dict[str, Any], setup: dict[str, Any] | None, cp: configparser.ConfigParser | None) -> dict[str, Any]:
+    """The [Backglass] / [ScoreView] / [Topper] (and playfield display) lines that put each output, Floating
+    and borderless fullscreen, on its own monitor.  ``{ok, reason, assign, updates, lines}``.
+
+    Monitors are matched to outputs by Popper's screen roles; without roles, the extra monitors go in
+    order to Backglass, ScoreView and Topper, as VPX's own setup wizard does.
+    """
+
+    out: dict[str, Any] = {"ok": False, "reason": "", "assign": [], "updates": {}, "lines": ""}
+    n = int((setup or {}).get("screens") or 0)
+    if n < 2:
+        out["reason"] = "Confirm your screens above first (two or more)." if not n else "One screen: nothing to place."
+        return out
+    mons = list(det.get("monitors") or [])
+    pf = next((m for m in mons if m.get("role") == "Playfield"), None) or next((m for m in mons if m.get("primary")), None)
+    if pf is None or len(mons) < 2:
+        out["reason"] = "The wizard could not read your monitors here; it reads them from Windows on the cabinet."
+        return out
+    want = ["Backglass"] + (["ScoreView"] if n >= 3 else []) + (["Topper"] if n >= 4 else [])
+    if (setup or {}).get("real_dmd") and n == 3:
+        pass  # three monitors and a real DMD as well: the third monitor is still the DMD/score screen
+    by_out: dict[str, dict[str, Any]] = {}
+    for m in mons:
+        o = ROLE_OUTPUT.get(m.get("role") or "")
+        if o and o not in by_out and m is not pf:
+            by_out[o] = m
+    rest = [m for m in mons if m is not pf and m not in by_out.values()]
+    for o in want:
+        if o not in by_out and rest:
+            by_out[o] = rest.pop(0)
+    missing = [o for o in want if o not in by_out]
+    if missing:
+        out["reason"] = f"Not enough monitors were found for {', '.join(missing)}."
+        return out
+    no_id = [o for o in want if not by_out[o].get("vpx_id")] + ([] if pf.get("vpx_id") else ["playfield"])
+    if no_id:
+        out["reason"] = ("The wizard could not read the monitor names VPX 10.9 uses (it reads them from Windows on the cabinet). "
+                         "Set the outputs in VPX: press F12, Display settings.")
+        return out
+    ups: dict[str, dict[str, str]] = {"Player": {"PlayfieldDisplay": pf["vpx_id"]}}
+    for o in want:
+        m = by_out[o]
+        ups[o] = {f"{o}Output": "1", f"{o}Display": m["vpx_id"], f"{o}FullScreen": "1",
+                  f"{o}WndX": "", f"{o}WndY": "", f"{o}Width": "", f"{o}Height": ""}
+        out["assign"].append({"output": o, "monitor": m["vpx_id"], "size": f"{m['width']} x {m['height']}", "role": m.get("role") or ""})
+    out["assign"].insert(0, {"output": "Playfield", "monitor": pf["vpx_id"], "size": f"{pf['width']} x {pf['height']}", "role": pf.get("role") or ""})
+    changed = {sec: {k: v for k, v in kv.items() if _get(cp, sec, k) != v} for sec, kv in ups.items()}
+    out["updates"] = {sec: kv for sec, kv in changed.items() if kv}
+    out["lines"] = "\n".join(f"[{sec}]\n" + "\n".join(f"{k} = {v}" for k, v in kv.items()) for sec, kv in ups.items())
+    out["ok"] = True
+    return out
+
+
 def detect(core: Any, state: Any) -> dict[str, Any]:
     """Monitors (Windows + Popper roles), VPinballX.ini outputs, real DMDs, and a suggested setup."""
 
@@ -143,6 +337,13 @@ def detect(core: Any, state: Any) -> dict[str, Any]:
     sdir = layout.settings_dir
     ini = sdir / lay.INI_NAME if (sdir is not None and layout.configured) else None
     vpx = vpx_outputs(ini)
+    # VPX 10.9's own name for each monitor: from VPX's log (exact), Windows, or the ini
+    log_ids, missing = log_display_ids(_log_text(sdir))
+    ids = {**{_origin(o.get("display", "")): o["display"] for o in vpx["outputs"].values() if _origin(o.get("display", ""))},
+           **windows_display_ids(), **log_ids}
+    for m in mons:
+        m["vpx_id"] = ids.get((m["left"], m["top"]), "")
+    vpx["missing_displays"] = missing
     real = sorted(set(vpx["real_dmd"]) | set(legacy_real_dmd(paths.get("source_vpinmame", ""))))
 
     roles = {m["role"] for m in mons}
@@ -223,6 +424,14 @@ def advice(setup: dict[str, Any] | None, vpx: dict[str, Any] | None = None) -> d
         if n >= 4 and mode("Topper") in (None, 0):
             problems.append({"what": "The Topper output is switched off in VPinballX.ini.",
                              "fix": "F12 > Display settings > Topper: Output Mode Floating on your topper screen."})
+        for sec, needed in (("Backglass", n >= 2), ("ScoreView", lcd_dmd and n >= 3), ("Topper", n >= 4)):
+            o = outs.get(sec) or {}
+            if needed and o.get("mode") == 1 and not o.get("display"):
+                problems.append({"what": f"The {sec} window is on (Floating), but no display is chosen for it, so VPX opens it on the playfield screen, behind the table.",
+                                 "fix": "Click Place the windows below, or press F12 > Display settings > " + sec + " and pick its monitor."})
+        for conf, used in (vpx.get("missing_displays") or [])[:3]:
+            problems.append({"what": f"VPX could not find the display \"{conf}\" the last time it ran and used \"{used}\" instead.",
+                             "fix": "Click Place the windows below to use the monitor names VPX reports, or pick the monitor again with F12 > Display settings."})
         if n < 4 and mode("Topper") == 1:
             problems.append({"what": "A Topper window is switched on, but you said you have no topper.",
                              "fix": "F12 > Display settings > Topper: set Output Mode to Disabled, unless you do use a topper."})
@@ -291,6 +500,30 @@ def self_test(core: Any) -> None:
         d = detect(_Core, _S())
         assert len(d["monitors"]) == 3 and d["suggested"] == 3 and d["source"] == "Windows", d
         assert d["real_dmd"] == ["ZeDMD"] and d["suggested_real_dmd"] and d["vpx"]["exists"]
+        # VPX's own display names, from its log; the placement plan
+        ids, miss = log_display_ids('PLOGI No display configured. Using display "LG TV [0, 0]".\n'
+                                    'Window #1 (1920x1080) was created on display Dell U2419H [2560, 0] [1920x1080 60Hz SDR]\n'
+                                    'The selected display "Old [9, 9]" is not available. Using display "LG TV [0, 0]" instead.')
+        assert ids == {(0, 0): "LG TV [0, 0]", (2560, 0): "Dell U2419H [2560, 0]"}, ids
+        assert miss == [("Old [9, 9]", "LG TV [0, 0]")]
+        det = {"monitors": [
+            {"left": 0, "top": 0, "width": 2560, "height": 1440, "primary": True, "role": "Playfield", "vpx_id": "LG TV [0, 0]"},
+            {"left": 2560, "top": 0, "width": 1920, "height": 1080, "primary": False, "role": "Backglass", "vpx_id": "Dell [2560, 0]"},
+            {"left": 4480, "top": 0, "width": 1280, "height": 390, "primary": False, "role": "DMD", "vpx_id": "Small [4480, 0]"}]}
+        cp = _read_ini(None)
+        pl = place_plan(det, {"screens": 3}, cp)
+        assert pl["ok"] and pl["updates"]["Backglass"] == {"BackglassOutput": "1", "BackglassDisplay": "Dell [2560, 0]", "BackglassFullScreen": "1"}, pl
+        assert pl["updates"]["ScoreView"]["ScoreViewDisplay"] == "Small [4480, 0]" and pl["updates"]["Player"] == {"PlayfieldDisplay": "LG TV [0, 0]"}
+        assert "Topper" not in pl["updates"] and "[ScoreView]\nScoreViewOutput = 1" in pl["lines"]
+        det["monitors"][1]["role"] = det["monitors"][2]["role"] = ""  # no roles: in order, like VPX's own setup
+        assert place_plan(det, {"screens": 3}, cp)["updates"]["ScoreView"]["ScoreViewDisplay"] == "Small [4480, 0]"
+        assert not place_plan(det, {"screens": 1}, cp)["ok"] and not place_plan(det, None, cp)["ok"]
+        det["monitors"][1]["vpx_id"] = ""
+        assert "F12" in place_plan(det, {"screens": 3}, cp)["reason"]
+        # Floating with no display is a problem
+        (pref / lay.INI_NAME).write_text("[Backglass]\nBackglassOutput = 1\nBackglassDisplay = \n[ScoreView]\nScoreViewOutput = 1\n", encoding="utf-8")
+        p_nod = advice({"screens": 3}, vpx_outputs(pref / lay.INI_NAME))["problems"]
+        assert sum("no display is chosen" in p["what"] for p in p_nod) == 2, p_nod
     print("vpx109_displays self-test passed")
 
 
