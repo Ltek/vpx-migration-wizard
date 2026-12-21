@@ -380,7 +380,7 @@ def resolve_under(
     parent_default: str,
     child: str,
 ) -> Path:
-    """Pick an explicit path, the cabinet default, or ``parent/child``.
+    """Pick an explicit path, the vPin default, or ``parent/child``.
 
     An omitted flag keeps ``default_path`` while ``parent`` is still the
     cabinet default. Moving the parent (``--source-vpx`` or
@@ -2517,7 +2517,7 @@ def load_pinup_monitors(
 
     Returns ``(monitors, dmd_rect)`` where ``dmd_rect`` is ``(left, top, width, height)``
     from ``[INFO1]`` (DMD) or ``[INFO5]`` (FullDMD), used to identify which physical monitor
-    acts as the cabinet's DMD display.
+    acts as the vPin's DMD display.
     """
 
     path = ini_path or _find_pinup_player_ini(
@@ -2595,7 +2595,7 @@ def resolve_cabinet_monitors(
 
     - When ``win_monitors`` is non-empty (Windows), its OS bounds stay authoritative while
       ``PinUpPlayer.ini`` attaches cabinet roles (``Playfield``, ``Backglass``, ``FullDMD``, ``Topper``)
-      and identifies which monitor is the cabinet's DMD screen.
+      and identifies which monitor is the vPin's DMD screen.
     - When ``win_monitors`` is empty (macOS/Linux or offline backup scan), ``pinup_monitors``
       provides the full multi-monitor layout automatically.
     """
@@ -3468,7 +3468,7 @@ def load_screenres_summary(tables_dir: Path) -> str | None:
 
 @dataclass
 class DofCheckResult:
-    """Read-only diagnostic summary of a cabinet's DirectOutput (DOF) setup for VPX 10.9."""
+    """Read-only diagnostic summary of a vPin's DirectOutput (DOF) setup for VPX 10.9."""
 
     dof_root: Path
     display_root: str
@@ -3520,7 +3520,7 @@ def _looks_like_dof_root(path: Path) -> bool:
 
 
 def _find_dof_root(vpx_root: Path, scan_root: Path | None = None) -> Path | None:
-    """Locate a cabinet's ``DirectOutput`` folder near VPX or ``scan_root``."""
+    """Locate a vPin's ``DirectOutput`` folder near VPX or ``scan_root``."""
 
     parent_candidates: list[Path] = []
     for cand in (vpx_root.parent, vpx_root.parent.parent):
@@ -3644,7 +3644,7 @@ def _infer_dof_display_root(
 
 
 def inspect_dof_config(vpx_root: Path, scan_root: Path | None = None) -> DofCheckResult | None:
-    """Inspect a cabinet's ``DirectOutput`` folder for VPX 10.9 ``libdof`` compatibility issues."""
+    """Inspect a vPin's ``DirectOutput`` folder for VPX 10.9 ``libdof`` compatibility issues."""
 
     dof_root = _find_dof_root(vpx_root, scan_root=scan_root)
     if dof_root is None:
@@ -4318,10 +4318,10 @@ def format_vpx109_ini_checklist_html(check: Vpx109IniCheckResult | None) -> str 
             return (
                 "<strong>VPX 10.9 <code>VPinballX.ini</code> health check</strong> "
                 "<span class='badge b-shared'>Not verified (backup / off-cabinet)</span> &mdash; "
-                "cannot inspect your cabinet's <code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code> "
+                "cannot inspect your vPin's <code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code> "
                 "from a backup drive or non-Windows machine. <strong>Recommended:</strong> install and "
-                "launch VPX 10.9 once on your cabinet, then run the migrator there (or pass "
-                "<code>--vpx109-ini</code> pointing to a copy of your cabinet's <code>VPinballX.ini</code>) "
+                "launch VPX 10.9 once on your vPin, then run the migrator there (or pass "
+                "<code>--vpx109-ini</code> pointing to a copy of your vPin's <code>VPinballX.ini</code>) "
                 "so ScoreView/Backglass/Topper priorities, Windowed ScoreView, DOFPath, and display IDs can be verified."
             )
         return (
@@ -4329,7 +4329,7 @@ def format_vpx109_ini_checklist_html(check: Vpx109IniCheckResult | None) -> str 
             "<span class='badge b-shared'>Not found</span> &mdash; "
             "<code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code> does not exist yet. "
             "<strong>Recommended:</strong> install and launch VPX 10.9 once before migrating so it "
-            "creates <code>VPinballX.ini</code> with your cabinet displays, then re-run (or click "
+            "creates <code>VPinballX.ini</code> with your vPin displays, then re-run (or click "
             "<strong>Re-check</strong> in the Web UI) to review and auto-fix rendering priorities, "
             "Windowed ScoreView, DOFPath, and Frontend folder."
         )
@@ -4338,7 +4338,7 @@ def format_vpx109_ini_checklist_html(check: Vpx109IniCheckResult | None) -> str 
         f"<div><span class='badge b-shared'>Warning</span> {esc(w)}</div>" for w in check.warnings
     )
     backup_note = (
-        " <em>(Scanning a backup source &mdash; confirm this INI belongs to your cabinet.)</em>"
+        " <em>(Scanning a backup source &mdash; confirm this INI belongs to your vPin.)</em>"
         if check.off_cabinet
         else ""
     )
@@ -4377,7 +4377,7 @@ def format_vpx109_ini_checklist_cli(check: Vpx109IniCheckResult | None) -> str |
             return (
                 "VPX 10.9 VPinballX.ini health check [WARNING: NOT VERIFIED - BACKUP / OFF-CABINET]:\n"
                 "     Running against a backup drive or non-Windows system; %APPDATA%\\VPinballX\\10.9\\VPinballX.ini\n"
-                "     could not be inspected. Install and launch VPX 10.9 once on your cabinet, then run on the\n"
+                "     could not be inspected. Install and launch VPX 10.9 once on your vPin, then run on the\n"
                 "     cabinet (or pass --vpx109-ini PATH) to verify rendering priorities, DOFPath, and display IDs."
             )
         return (
@@ -9384,7 +9384,7 @@ def run(args: argparse.Namespace) -> int:
     except SystemExit:
         raise
     except OSError as exc:
-        raise SystemExit(f"Could not read the cabinet folders: {exc}") from exc
+        raise SystemExit(f"Could not read the vPin folders: {exc}") from exc
     if media_only:
         eprint(f"mode: media-only (syncing from {cabinet.media_root} into {cabinet.dest})")
     else:

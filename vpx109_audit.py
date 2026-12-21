@@ -283,7 +283,7 @@ How the audit works
   auditing, "timeout" = it did not finish in time and was stopped.
 
 Suggested question for an AI
-"These are VPX 10.9 -Audit logs from a cabinet migrated from VPX 10.8. Group the problems by cause,
+"These are VPX 10.9 -Audit logs from a vPin migrated from VPX 10.8. Group the problems by cause,
 say which tables are likely to fail or misbehave in play, and how to fix each kind of problem."
 """
 

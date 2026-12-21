@@ -41,7 +41,7 @@ STATUS_NAME = "migration-status.json"
 STATUS_VERSION = 1
 
 STEPS: list[tuple[str, str]] = [
-    ("cabinet", "Find the cabinet"),
+    ("cabinet", "Find the vPin"),
     ("before", "Before you start"),
     ("layout", "Choose your layout"),
     ("install", "Install VPX 10.9"),
@@ -75,13 +75,13 @@ PROBLEM_IDS = {p[0] for p in PROBLEMS}
 STEP_GUIDE: dict[str, dict[str, list[str]]] = {
     "cabinet": {
         "gather": [
-            "Where the tool runs: on the cabinet, on this PC with the cabinet on a mapped drive, or on a backup copy.",
+            "Where the tool runs: on the vPin, on a remote PC with the vPin on a mapped drive, or on a backup copy.",
             "Your 10.8 VPX folder and its Tables folder.",
             "Popper's PUPDatabase.db, the ROMs and media folders, the DirectOutput (DOF) folder.",
-            "Remote or backup only: the drive letter you see here (for example Z:\\) and the path the cabinet itself uses (for example C:\\).",
+            "Remote or backup only: the drive letter you see here (for example Z:\\) and the path the vPin itself uses (for example C:\\).",
         ],
         "decide": [
-            "Where the tool runs (below). A remote or backup run can scan and stage tables but cannot install, change settings or edit Popper: those are done on the cabinet.",
+            "Where the tool runs (below). A remote or backup run can scan and stage tables but cannot install, change settings or edit Popper: those are done on the vPin.",
             "Whether the folders Auto-Discover found are the right ones.",
         ],
     },
@@ -112,7 +112,7 @@ STEP_GUIDE: dict[str, dict[str, list[str]]] = {
     "settings": {
         "gather": [
             "Nothing to type: the Health Check reads your VPinballX.ini (Settings\\10.9 or %APPDATA%\\VPinballX\\10.9, depending on your layout).",
-            "The first time you start VPX 10.9 it shows its own startup wizard (displays, cabinet size, table folders). Finish it or dismiss it with \"Don't ask again\", then run the Health Check again.",
+            "The first time you start VPX 10.9 it shows its own startup wizard (displays, cabinet size, table folders). Finish it if you like, or dismiss it with \"Don't ask again\" (do not import settings from 10.8), then run the Health Check again.",
         ],
         "decide": ["Which recommended fixes to apply (the safe ones are ticked; a backup is made first)."],
     },
@@ -179,7 +179,7 @@ def where_runs(data: dict[str, Any]) -> str:
 
 
 def require_cabinet(state: Any, path: str) -> None:
-    """Refuse a write that only makes sense on the cabinet itself (remote and backup runs)."""
+    """Refuse a write that only makes sense on the vPin itself (remote and backup runs)."""
 
     what = CABINET_ONLY_ACTIONS.get(path)
     if what is None:
@@ -187,9 +187,9 @@ def require_cabinet(state: Any, path: str) -> None:
     where = where_runs(load_status(state))
     if where != "cabinet":
         raise ValueError(
-            f"{what} has to be done on the cabinet. You told the wizard it runs "
-            f"{'on a backup copy' if where == 'backup' else 'remotely'} (step 1), so this is switched off. "
-            "Run the wizard on the cabinet for this step."
+            f"{what} has to be done on the vPin. You told the wizard it runs "
+            f"{'on a backup copy' if where == 'backup' else 'on a remote PC'} (step 1), so this is switched off. "
+            "Run the wizard on the vPin for this step."
         )
 
 
@@ -198,7 +198,7 @@ def _norm(p: str) -> str:
 
 
 def to_cabinet(value: str, local_prefix: str, cabinet_prefix: str) -> str:
-    """Turn a path as seen from this PC (``Z:\\vPinball``) into the path the cabinet uses (``C:\\vPinball``)."""
+    """Turn a path as seen from this PC (``Z:\\vPinball``) into the path the vPin uses (``C:\\vPinball``)."""
 
     lp, cp = _norm(local_prefix).rstrip("\\"), _norm(cabinet_prefix).rstrip("\\")
     if not lp or not cp:
@@ -902,9 +902,9 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
     done = step["state"] == "done"
     if sid == "cabinet":
         return [
-            {"text": "Say where the tool runs", "hint": "Choose below. On the cabinet is the normal case; on another PC or a backup copy the steps that change the cabinet are switched off.", "done": "where" in cfg},
+            {"text": "Say where the tool runs", "hint": "Choose below. On the vPin is the normal case; on a remote PC or a backup copy the steps that change the vPin are switched off.", "done": "where" in cfg},
             {"text": "10.8 VPX and Tables folders found", "hint": "Press Auto-Discover below and check the folders it fills in.", "done": _exists_dir(paths.get("source_vpx", "")) and _exists_dir(paths.get("source_tables", ""))},
-            {"text": "Popper database found (or you do not use Popper)", "hint": "Auto-Discover finds it. No Popper on this cabinet? Tick the box below.", "done": bool(paths.get("source_popper_db")) or bool(ticks.get("popper_skip", {}).get("done"))},
+            {"text": "Popper database found (or you do not use Popper)", "hint": "Auto-Discover finds it. No Popper on this vPin? Tick the box below.", "done": bool(paths.get("source_popper_db")) or bool(ticks.get("popper_skip", {}).get("done"))},
         ]
     if sid == "layout":
         return [
@@ -1108,7 +1108,7 @@ def compute_steps(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str,
         if where != "cabinet" and sid in CABINET_ONLY_STEPS and step["state"] != "done":
             step["cabinet_only"] = True
             step["state"] = "todo"
-            step["summary"] = "Do this on the cabinet: the wizard is not running there." if where == "remote" else "Do this on the cabinet after you copy the tables over."
+            step["summary"] = "Do this on the vPin: the wizard is not running there." if where == "remote" else "Do this on the vPin after you copy the tables over."
         manual = ticks.get(f"manual_{sid}", {})
         if manual.get("done") and step["state"] != "done":
             note = str(manual.get("note") or "").strip()
@@ -1602,7 +1602,7 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
     if path == "/api/guide/display-set":
         screens = int(body.get("screens") or 0)
         if screens not in disp.SETUPS:
-            raise ValueError("Choose how many screens your cabinet has (1 to 4).")
+            raise ValueError("Choose how many screens your vPin has (1 to 4).")
         data = load_status(state)
         data.setdefault("settings", {})["display"] = {"screens": screens, "real_dmd": bool(body.get("real_dmd")), "at": _now()}
         save_status(core, state, data)
@@ -1775,7 +1775,7 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if key == "where":
             value: Any = str(body.get("value") or "")
             if value not in WHERE_CHOICES:
-                raise ValueError("Choose cabinet, remote or backup.")
+                raise ValueError("Choose the vPin, a remote PC or a backup copy.")
         elif key == "popper_mode":
             value = str(body.get("value") or "")
             if value not in {"manual", "auto"}:
@@ -2158,9 +2158,9 @@ def self_test(core: Any) -> None:
 
         # ---- mark a step done by hand, with a note; and take it back
         handle_post(st, "/api/guide/tick", {"key": "popper_skip", "value": False})  # so the Popper step is not done by itself
-        res = handle_post(st, "/api/guide/manual-done", {"id": "popper", "value": True, "note": "added on the cabinet"})
+        res = handle_post(st, "/api/guide/manual-done", {"id": "popper", "value": True, "note": "added on the vPin"})
         got = {x["id"]: x for x in res["steps"]}["popper"]
-        assert got["state"] == "done" and got["manual"] and "added on the cabinet" in got["summary"]
+        assert got["state"] == "done" and got["manual"] and "added on the vPin" in got["summary"]
         res = handle_post(st, "/api/guide/manual-done", {"id": "popper", "value": False})
         assert {x["id"]: x for x in res["steps"]}["popper"]["manual"] is False
         try:
@@ -2173,7 +2173,7 @@ def self_test(core: Any) -> None:
 
         # ---- where the tool runs: remote and backup runs cannot write to the cabinet
         assert state_payload(core, st)["where"] == "cabinet"
-        require_cabinet(st, "/api/guide/install-execute")  # allowed on the cabinet
+        require_cabinet(st, "/api/guide/install-execute")  # allowed on the vPin
         for bad in ("elsewhere", ""):
             try:
                 handle_post(st, "/api/guide/setting", {"key": "where", "value": bad})
@@ -2188,16 +2188,16 @@ def self_test(core: Any) -> None:
                 require_cabinet(st, blocked)
                 raise AssertionError("not blocked: " + blocked)
             except ValueError as exc:
-                assert "on the cabinet" in str(exc)
+                assert "on the vPin" in str(exc)
         for blocked in ("/api/guide/popper-apply", "/api/guide/popper-hide-old", "/api/guide/popper-restore", "/api/guide/audit-run"):
             try:
                 handle_post(st, blocked, {"confirm": True, "stems": None})
                 raise AssertionError("not blocked: " + blocked)
             except ValueError as exc:
-                assert "on the cabinet" in str(exc), exc
+                assert "on the vPin" in str(exc), exc
         require_cabinet(st, "/api/guide/removal-check")  # read-only checks stay available
         steps = {x["id"]: x for x in compute_steps(core, st, load_status(st))}
-        assert steps["popper"]["cabinet_only"] and steps["popper"]["state"] == "todo" and "cabinet" in steps["popper"]["summary"]
+        assert steps["popper"]["cabinet_only"] and steps["popper"]["state"] == "todo" and "vPin" in steps["popper"]["summary"]
         assert not any(x["cabinet_only"] and x["state"] == "done" for x in steps.values())
         assert steps["migrate"]["cabinet_only"] is False and steps["cabinet"]["items"][0]["done"] is True
         # the Popper values are shown the way the cabinet sees the folders

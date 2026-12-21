@@ -232,7 +232,7 @@ let removalResult = null;
 let installPlan = null;
 let popperPlan = null;
 const CABINET_WRITES = new Set(['st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
-const WHERE = {cabinet:'On the cabinet', remote:'Remote (mapped drive)', backup:'Backup copy'};
+const WHERE = {cabinet:'On the vPin', remote:'On a remote PC (mapped drive)', backup:'Backup copy'};
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 async function api(url, body) {
@@ -333,7 +333,7 @@ async function drawPanel() {
     ${s.state === 'changed' ? `<div class="notice changed"><strong>This step was done, but something changed since.</strong> Before: ${esc((s.changed_from || 'done').replace(/\.$/, ''))}.
       ${(s.changed_items || []).length ? `<div style="margin-top:4px">No longer done:</div><ul style="margin:2px 0 0;padding-left:18px">${s.changed_items.map(i => `<li><strong>${esc(i.text)}</strong>${i.hint ? ` <span class="small">${esc(i.hint)}</span>` : ''}</li>`).join('')}</ul>` : ` Now: ${esc(s.summary)}`}
       <div class="row tight" style="margin-top:6px"><button type="button" id="chg-again" class="btn-outline">Check again</button><span class="small muted">Reads the files and Popper's database again. Fix what is listed above, then check again.</span></div></div>` : ''}
-    ${s.cabinet_only ? `<div class="notice">${S.where === 'remote' ? 'The wizard is running remotely.' : 'The wizard is running on a backup copy.'} This step changes the cabinet itself, so it is switched off here. Do it on the cabinet (run the wizard there), or mark it done below if you did it another way.</div>` : ''}
+    ${s.cabinet_only ? `<div class="notice">${S.where === 'remote' ? 'The wizard is running on a remote PC.' : 'The wizard is running on a backup copy.'} This step changes the vPin itself, so it is switched off here. Do it on the vPin (run the wizard there), or mark it done below if you did it another way.</div>` : ''}
     <details class="adv" id="adv" ${advOpen ? 'open' : ''}><summary>Details</summary><div id="adv-body"></div></details>
     <div class="main" id="main"></div>
     <div class="below" id="below"></div>`;
@@ -357,7 +357,7 @@ async function drawPanel() {
   if (s.cabinet_only) {   // the server refuses these too; say why instead of failing after the click
     panel.addEventListener('click', e => {
       const b = e.target.closest('button');
-      if (b && CABINET_WRITES.has(b.id)) { e.preventDefault(); e.stopPropagation(); banner('This changes the cabinet, so it only works when the wizard runs on the cabinet.', 'err'); }
+      if (b && CABINET_WRITES.has(b.id)) { e.preventDefault(); e.stopPropagation(); banner('This changes the vPin, so it only works when the wizard runs on the vPin.', 'err'); }
     }, true);
   }
   await BODY[s.id](s, parts.main, parts);
@@ -419,21 +419,25 @@ async function drawFolders(el) {
   const st = await migState();
   const meta = st.path_meta || {};
   const keys = Object.keys(meta);
+  const POPPER_KEYS = ['source_popper_db', 'source_popper_media', 'source_pupvideos'];
+  const noPop = !!((S.steps.find(x => x.id === 'popper') || {}).skip);
   const card = k => {
     const m = meta[k], v = (st.paths || {})[k] || '';
     const dot = m.exists ? 'ok' : (v ? 'err' : 'muted');
     const status = m.exists ? (m.summary || 'found') : (v ? 'not found' : 'not set');
-    return `<div class="fcard"><div class="fhead"><strong>${esc(m.label)}</strong><span class="small ${dot}">\u25CF ${esc(status)}</span></div>
+    return `<div class="fcard${noPop && POPPER_KEYS.includes(k) ? ' skipped' : ''}"><div class="fhead"><strong>${esc(m.label)}</strong><span class="small ${dot}">\u25CF ${esc(status)}</span></div>
       <div class="frow"><input type="text" data-key="${esc(k)}" value="${esc(v)}" placeholder="${m.kind === 'file' ? 'File' : 'Folder'} on this PC">
         <button type="button" class="small-btn fbrowse" data-key="${esc(k)}" data-kind="${esc(m.kind)}">Browse\u2026</button></div></div>`;
   };
-  el.innerHTML = `<div class="decision"><h3>Cabinet folders</h3>
+  el.innerHTML = `<div class="decision"><h3>vPin folders</h3>
       <div class="row"><button id="f-disc" class="primary">Auto-Discover</button>
-        <label class="small">Backup drive or folder <span class="muted">(optional; leave empty on the cabinet)</span></label>
+        <label class="small">Backup drive or folder <span class="muted">(optional; leave empty on the vPin)</span></label>
         <input type="text" id="f-root" value="${esc(st.scan_root || '')}" style="flex:0 1 260px;min-width:160px"></div>
+      <div class="row"><label><input type="checkbox" id="cab-nopop" ${noPop ? 'checked' : ''}> I don't use PinUP Popper</label><span class="small muted">The Popper folders below are greyed out and skipped.</span></div>
       <div class="fgrid">${keys.filter(k => meta[k].primary).map(card).join('')}</div>
       <details class="fmore"><summary>More folders (music, user, scripts, POV, ROMs, NVRAM, AltSound, AltColor, VPMAlias ...)</summary>
         <div class="fgrid">${keys.filter(k => !meta[k].primary).map(card).join('')}</div></details></div>`;
+  el.querySelector('#cab-nopop').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_skip', value:e.target.checked}); await render(); }));
   el.querySelector('#f-disc').addEventListener('click', () => guard(async () => {
     const r = await api('/api/discover', {scan_root: el.querySelector('#f-root').value.trim()});
     MIG.state = Object.assign(MIG.state || {}, r); MIG.state.path_meta = r.path_meta;
@@ -450,7 +454,7 @@ async function drawFolders(el) {
   })));
 }
 
-/* a simple folder browser on the cabinet (works from another PC too) */
+/* a simple folder browser on the vPin (works from another PC too) */
 async function pickPath(kind, start) {
   return new Promise(resolve => {
     const dlg = document.createElement('dialog'); dlg.className = 'fsdlg';
@@ -489,7 +493,7 @@ function optionRows(opts, locked) {
     <div class="opts">${OPT_GROUPS.extras.map(row).join('')}</div></div></div>
     <div class="row"><label class="small">Renamed (parked) backglasses</label>
       <select id="mo-parked" ${locked ? 'disabled' : ''}><option value="auto">Find them automatically</option><option value="none">Ignore them</option></select>
-      ${(opts.migrate_dmd_positions || opts.generate_nix) ? `<label class="small">DMD screen position X,Y <span class="muted">(optional; found automatically on the cabinet)</span></label><input type="text" id="mo-origin" value="${esc(opts.dmd_origin || '')}" style="flex:0 1 160px;min-width:110px" ${locked ? 'disabled' : ''}>` : ''}</div>`;
+      ${(opts.migrate_dmd_positions || opts.generate_nix) ? `<label class="small">DMD screen position X,Y <span class="muted">(optional; found automatically on the vPin)</span></label><input type="text" id="mo-origin" value="${esc(opts.dmd_origin || '')}" style="flex:0 1 160px;min-width:110px" ${locked ? 'disabled' : ''}>` : ''}</div>`;
 }
 function readOptions(root, opts) {
   const o = Object.assign({}, opts);
@@ -611,25 +615,23 @@ function drawResults(el, st) {
 const BODY = {};
 BODY.before = async (s, el, x) => {
   el.innerHTML = `<p>Back up all Visual Pinball related folders. Depending on your backup software, it may store hardlinked files twice, this is normal. More advanced backup software will store the file once, even with multiple hardlinks.</p>
-    <div class="row"><label class="big"><input type="checkbox" id="tick-backup" ${s.backup ? 'checked' : ''}> I have a full backup of the cabinet</label></div>`;
+    <div class="row"><label class="big"><input type="checkbox" id="tick-backup" ${s.backup ? 'checked' : ''}> I have a full backup of the vPin</label></div>`;
   el.querySelector('#tick-backup').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'backup', value:e.target.checked}); await render(); }));
 };
 BODY.cabinet = async (s, el, x) => {
   const cfg = S.settings || {}, w = s.where_chosen ? S.where : '';
   const opt = (v, title, sub) => `<label class="opt ${w === v ? 'sel' : ''}"><input type="radio" name="where" value="${v}" ${w === v ? 'checked' : ''}> <strong>${title}</strong><span class="muted small"> ${sub}</span></label>`;
   el.innerHTML = `<div class="decision"><h3>Where is the wizard running?</h3>
-      <div class="opts">${opt('cabinet', 'On the cabinet', 'every step works')}${opt('remote', 'On another PC', 'cabinet on a mapped drive or share')}${opt('backup', 'On a backup copy', 'of the cabinet')}</div>
+      <div class="opts">${opt('cabinet', 'On the vPin', 'every step works')}${opt('remote', 'On a remote PC', 'the vPin on a mapped drive or share')}${opt('backup', 'On a backup copy', 'of the vPin')}</div>
       <div id="remote-map" style="display:${w === 'remote' || w === 'backup' ? 'block' : 'none'}">
         <div class="lrow"><span class="lab">Drive as seen here</span><input type="text" id="rm-local" placeholder="Z:\\" value="${esc(cfg.remote_local || '')}"></div>
-        <div class="lrow"><span class="lab">Same folder on the cabinet</span><input type="text" id="rm-cab" placeholder="C:\\" value="${esc(cfg.remote_cabinet || '')}"></div>
-      </div></div>
-    <div class="row"><label><input type="checkbox" id="cab-nopop" ${s.items[2] && s.items[2].done && !S.paths.source_popper_db ? 'checked' : ''}> I don't use PinUP Popper</label></div>`;
+        <div class="lrow"><span class="lab">Same folder on the vPin</span><input type="text" id="rm-cab" placeholder="C:\\" value="${esc(cfg.remote_cabinet || '')}"></div>
+      </div></div>`;
   if (s.discover_note) el.insertAdjacentHTML('afterbegin', `<div class="notice">${esc(s.discover_note)}</div>`);
   x.below.innerHTML = '<div id="folders"></div>';
-  x.adv.innerHTML = w === 'remote' || w === 'backup' ? `<p>Enter the cabinet's drive as the backup drive or folder in the folders box. Fill in the two drive fields so the Popper values use the cabinet's own paths (for example <code>Z:\\</code> here is <code>C:\\</code> on the cabinet). Hardlinks do not work across a share: use Copy. Do not change Popper's database over the network while Popper runs.</p>` : '';
+  x.adv.innerHTML = w === 'remote' || w === 'backup' ? `<p>Enter the vPin's drive as the backup drive or folder in the folders box. Fill in the two drive fields so the Popper values use the vPin's own paths (for example <code>Z:\\</code> here is <code>C:\\</code> on the vPin). Hardlinks do not work across a share: use Copy. Do not change Popper's database over the network while Popper runs.</p>` : '';
   const setting = (key, value) => guard(async () => { await api('/api/guide/setting', {key, value}); await render(); });
   el.querySelectorAll('input[name=where]').forEach(r => r.addEventListener('change', () => setting('where', r.value)));
-  el.querySelector('#cab-nopop').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_skip', value:e.target.checked}); await render(); }));
   for (const [id, key] of [['rm-local', 'remote_local'], ['rm-cab', 'remote_cabinet']]) {
     const inp = el.querySelector('#' + id);
     inp.addEventListener('change', () => guard(async () => { await api('/api/guide/setting', {key, value:inp.value}); }));
@@ -790,14 +792,13 @@ BODY.settings = async (s, el, x) => {
   const real = saved.screens ? !!saved.real_dmd : DISPLAY.suggested_real_dmd;
   const mons = DISPLAY.monitors || [];
   const out = (DISPLAY.vpx || {}).outputs || {};
-  el.innerHTML = `<div class="decision"><h3>First start of VPX 10.9 (read this first)</h3><ul style="margin:0;padding-left:18px">
-      <li>The first time VPX 10.9 starts it shows its own setup wizard: display mode, which screen is which, cabinet size and table folders. It can also import settings from an earlier install.</li>
-      <li>Start it once from ${S.layout_kind === 'default' ? 'its exe or the Desktop shortcut' : '<code>VPinballX.cmd</code> or the Desktop shortcut'}, finish that setup (or dismiss it with "Don't ask again"), and close VPX.</li>
-      <li>Then confirm your screens below and run the VPX Health Check.</li></ul></div>
-    <div class="decision"><h3>Your cabinet's screens</h3>
+  const outputsHtml = `<p class="small" style="margin-top:0">VPX 10.9 has three extra outputs next to the playfield: Backglass, ScoreView (the DMD) and Topper. Each is Disabled, Floating (its own window) or Embedded in the playfield. Now in your VPinballX.ini: ${['Backglass', 'ScoreView', 'Topper'].map(k => `${k} <strong>${esc((out[k] || {}).mode_name || 'not set')}</strong>`).join(', ')}.</p>
+      <p class="small">Several plugins can draw on each output (Nixie for DMDs, B2S, PinUp Player, VPX's frontend). VPX tries them from the highest priority down and shows the first one that has something to draw. A real DMD is driven by the DMDUtil plugin and is not a Windows screen.</p>`;
+  el.innerHTML = `<div class="decision"><h3>Your vPin's screens ${saved.screens ? '<span class="stchip st-done" style="vertical-align:middle">Done</span>' : '<span class="stchip st-todo" style="vertical-align:middle">To do</span>'}</h3>
+      ${outputsHtml}
       ${mons.length ? `<table class="fixes"><thead><tr><th>Screen</th><th>Size</th><th>Position</th><th>Popper uses it for</th><th>Name in VPX 10.9</th></tr></thead><tbody>${mons.map((m, i) => `<tr><td>${i + 1}${m.primary ? ' <span class="muted small">(main)</span>' : ''}</td><td>${m.width} &times; ${m.height}</td><td class="kv">${m.left}, ${m.top}</td><td>${esc(m.role || '-')}</td><td class="kv">${m.vpx_id ? esc(m.vpx_id) : '<span class="muted">-</span>'}</td></tr>`).join('')}</tbody></table>
         <div class="small muted">Found by ${esc(DISPLAY.source)}.${DISPLAY.real_dmd.length ? ' Real DMD switched on: ' + esc(DISPLAY.real_dmd.join(', ')) + '.' : ''}</div>`
-        : '<p class="muted small">The wizard could not read the screens here (it reads them from Windows or Popper on the cabinet). Pick your setup below.</p>'}
+        : '<p class="muted small">The wizard could not read the screens here (it reads them from Windows or Popper on the vPin). Pick your setup below.</p>'}
       <div class="opts" style="margin-top:8px">${Object.entries(DISPLAY.setups).map(([k, label]) => `<label class="opt"><input type="radio" name="scr" value="${k}" ${String(pick) === k ? 'checked' : ''}> <strong>${esc(label)}</strong>${String(DISPLAY.suggested) === k ? ' <span class="rec">Detected</span>' : ''}</label>`).join('')}</div>
       <div class="row"><label><input type="checkbox" id="scr-real" ${real ? 'checked' : ''}> I have a real DMD (ZeDMD, PIN2DMD, PinDMD3 or Pixelcade), not a DMD screen</label></div>
       ${saved.screens ? `<div class="small ok">\u2713 Saved: ${esc((DISPLAY.advice || {}).summary || '')}</div>` : '<div class="small warn">Pick your setup to finish this item.</div>'}
@@ -812,8 +813,13 @@ BODY.settings = async (s, el, x) => {
       <div class="row"><button id="st-fix-folders" class="primary">Fix the folders</button><span class="small muted">Sets TableFolders (keeping your other folders that exist) and LoadDir to <code>${esc(S.paths.dest_tables)}</code>. A dated backup is made first. Close VPX first.</span></div></div>`;
     fb.querySelector('#st-fix-folders').addEventListener('click', () => guard(async () => { const r = await api('/api/guide/ini-fix-folders', {}); banner(r.message, 'ok'); await render(); }));
   }
-  x.adv.innerHTML = `<p>VPX 10.9 has three extra outputs next to the playfield: Backglass, ScoreView (the DMD) and Topper. Each is Disabled, Floating (its own window) or Embedded in the playfield. Now in your VPinballX.ini: ${['Backglass', 'ScoreView', 'Topper'].map(k => `${k} <strong>${esc((out[k] || {}).mode_name || 'not set')}</strong>`).join(', ')}.</p>
-    <p>Several plugins can draw on each output (Nixie for DMDs, B2S, PinUp Player, VPX's frontend). VPX tries them from the highest priority down and shows the first one that has something to draw. A real DMD is driven by the DMDUtil plugin and is not a Windows screen.</p>`;
+  const uni = S.layout_kind !== 'default';
+  x.always = true;   // always shown, no 'Details' header
+  x.adv.innerHTML = `<p style="margin-top:0"><strong>IMPORTANT: FIRST START OF VPX 10.9</strong></p><ul style="margin:0;padding-left:18px">
+      <li>${uni ? '<strong>' : ''}When using the UNIFIED layout, run <code>VPinballX.cmd</code> (not the exe).${uni ? '</strong>' : ''}</li>
+      <li>${uni ? '' : '<strong>'}When using the DEFAULT layout, run <code>VPinballX_BGFX64.exe</code>.${uni ? '' : '</strong>'}</li>
+      <li>The first time VPX 10.9 starts it shows its own setup wizard. Finish the setup if you like, or dismiss it with "Don't ask again". Screen choices will be corrected in this wizard. Don't import settings from your 10.8 install.</li>
+      <li>Then confirm your screens below and run the VPX Health Check.</li></ul>`;
   const save = () => guard(async () => {
     const r = el.querySelector('input[name=scr]:checked'); if (!r) return;
     await api('/api/guide/display-set', {screens: Number(r.value), real_dmd: el.querySelector('#scr-real').checked});
@@ -923,7 +929,7 @@ async function drawMove(box, keysBox, adv) {
 function drawPlace(el, p) {
   if (!p) { el.innerHTML = ''; return; }
   const todo = p.ok && Object.keys(p.updates || {}).length;
-  el.innerHTML = `<div class="decision"${todo ? ' style="border-color:var(--warn)"' : ''}><h3>Place the windows</h3>
+  el.innerHTML = `<div class="decision"${todo ? ' style="border-color:var(--warn)"' : ''}><h3>Place the windows ${p.ok ? (todo ? '<span class="stchip st-todo" style="vertical-align:middle">To do</span>' : '<span class="stchip st-done" style="vertical-align:middle">Done</span>') : ''}</h3>
     ${!p.ok ? `<p class="small muted" style="margin:0">${esc(p.reason || '')}</p>`
       : `<p class="small" style="margin-top:0">${todo ? 'VPX 10.9 draws the backglass and the DMD itself, each in its own window on its own monitor. These monitors are not set yet:' : '\u2713 Each window is on its own monitor:'}</p>
       <table class="fixes"><thead><tr><th>Output</th><th>Monitor (as VPX 10.9 names it)</th><th>Size</th></tr></thead><tbody>
@@ -939,7 +945,7 @@ function drawPlace(el, p) {
 function drawNix(el, r) {
   const ST = {ok: ['ok', '\u2713 fine'], warning: ['warn', 'shows part of it'], problem: ['err', 'VPX ignores it'], unused: ['warn', 'never loaded']};
   if (!r) {
-    el.innerHTML = `<div class="decision"><h3>ScoreView layouts (.nix): Review &amp; repair</h3>
+    el.innerHTML = `<div class="decision"><h3>ScoreView layouts (.nix): Review &amp; repair <span class="stchip st-todo" style="vertical-align:middle">To do</span></h3>
       <p class="small" style="margin:0">VPX 10.9 draws the DMD and score displays from a table's <code>.nix</code> layout, when it has one. VPX drops a whole file on its first mistake, with no message, and uses a plain DMD instead. The review reads every table's layout the way VPX does.</p>
       <div class="row"><button type="button" id="nix-go" class="btn-outline">Review the layouts</button><span class="small muted">Reads only.</span></div></div>`;
     el.querySelector('#nix-go').addEventListener('click', () => guard(async () => drawNix(el, await api('/api/guide/nix-review', {}))));
@@ -1101,7 +1107,7 @@ function bindRemaining(root) {
 BODY.migrate = async (s, el, x) => {
   const remote = S.where !== 'cabinet';
   el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose your layout in step 3)')}</code>.</div>
-    ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the cabinet.</div>' : ''}
+    ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the vPin.</div>' : ''}
     ${remainingBox(s)}
     ${(s.notes || []).length ? `<div class="decision"><h3>Found in your 10.8 Tables folder</h3>
       <table class="issues"><thead><tr><th>What was found</th><th>What it could cause</th><th>What to do</th></tr></thead><tbody>
@@ -1127,7 +1133,7 @@ BODY.test = async (s, el, x) => {
   x.below.innerHTML = '<div id="post-chk"></div><div id="tbl-ctl"></div><div id="aud-report"></div><div id="tbl"></div>';
   drawPostChecklist(x.below.querySelector('#post-chk'), await api('/api/guide/post-checklist', {}));
   x.advAfter = x.below.querySelector('#post-chk');
-  x.adv.innerHTML = `<p><strong>Audit</strong> runs VPX 10.9's own check (<code>-Audit</code>) on a table without playing it: script, sound and settings problems show up early. ROM, backglass, PuP, DOF and display problems still need a real play. Close VPX and Popper first, and try one table before <em>Audit all tables</em>. An audit that runs longer than two minutes is stopped and shown as Timed out.</p><p>The wizard sorts what VPX reports: <strong>to check</strong> (may break or misbehave: script errors, sounds that can't be played, a table that loaded empty), <strong>may stutter</strong> (very fast timers, <code>Execute</code> in the script, 4 GiB or more of GPU memory) and <strong>notes</strong> that are safe to ignore on a cabinet (stereo table sounds, storage formats, desktop and VR only). VPX's own error and warning counts include those notes.</p>`;
+  x.adv.innerHTML = `<p><strong>Audit</strong> runs VPX 10.9's own check (<code>-Audit</code>) on a table without playing it: script, sound and settings problems show up early. ROM, backglass, PuP, DOF and display problems still need a real play. Close VPX and Popper first, and try one table before <em>Audit all tables</em>. An audit that runs longer than two minutes is stopped and shown as Timed out.</p><p>The wizard sorts what VPX reports: <strong>to check</strong> (may break or misbehave: script errors, sounds that can't be played, a table that loaded empty), <strong>may stutter</strong> (very fast timers, <code>Execute</code> in the script, 4 GiB or more of GPU memory) and <strong>notes</strong> that are safe to ignore on a vPin (stereo table sounds, storage formats, desktop and VR only). VPX's own error and warning counts include those notes.</p>`;
   el.querySelector('#aud-after').addEventListener('change', e => guard(async () => { await api('/api/guide/setting', {key:'audit_after', value:e.target.checked}); }));
   drawChecklist(x.below);
   if (SHOW_REPORT) { SHOW_REPORT = false; await showAuditReport(x.below.querySelector('#aud-report')); }

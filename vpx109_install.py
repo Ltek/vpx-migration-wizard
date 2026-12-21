@@ -679,7 +679,7 @@ def execute_install(
         raise OSError("; ".join(plan.errors))
     inputs = plan.inputs
     if sys.platform != "win32" and not (inputs and inputs.allow_non_windows):
-        raise OSError("Installing needs Windows (NTFS). Use this on the cabinet.")
+        raise OSError("Installing needs Windows (NTFS). Use this on the vPin.")
     blockers = running_blockers(process_lister)
     if blockers:
         raise OSError("Close these programs first: " + ", ".join(blockers))
@@ -838,7 +838,7 @@ def run_install_cli(core: Any, args: Any) -> int:
 
 
 def emulator_media_dir(popper_media: str) -> str:
-    """The Visual Pinball emulator's media folder. The cabinet folders hold ``POPMedia\\Visual Pinball X``
+    """The Visual Pinball emulator's media folder. The vPin folders hold ``POPMedia\\Visual Pinball X``
     (what Auto-Discover finds); a bare ``POPMedia`` folder gets ``Visual Pinball X`` added."""
 
     p = str(popper_media or "").strip().rstrip("\\/")

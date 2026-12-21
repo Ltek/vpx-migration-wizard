@@ -184,7 +184,7 @@ def build_report(tables: dict[str, Any], *, version: str = "") -> dict[str, Any]
     when = datetime.now().strftime("%Y-%m-%d %H:%M")
     head(1, f"VPX 10.9 audit report: {audited} table{'' if audited == 1 else 's'}")
     para(f"Made by VPX Migration Wizard {version} on {when}" + (f", from audits run with VPX {', '.join(sorted(builds))}" if builds else "") + ".")
-    para(f"{len(to_check)} to check first, {len(stutter)} may stutter, {clean} with nothing that matters on a cabinet. "
+    para(f"{len(to_check)} to check first, {len(stutter)} may stutter, {clean} with nothing that matters on a vPin. "
          "VPX's own error and warning counts are much higher, but almost all of them are about how sounds and images are stored, "
          "not about whether a table works.")
     not_done = [(k, v) for k, v in status.items() if v]
@@ -229,7 +229,7 @@ def build_report(tables: dict[str, Any], *, version: str = "") -> dict[str, Any]
     else:
         para("Nothing.")
 
-    head(2, "3. Safe to ignore on a cabinet")
+    head(2, "3. Safe to ignore on a vPin")
     rows3 = []
     for iid, title, why, _rx in INFO:
         n = sum(t["info"].get(iid, 0) for t in per.values())

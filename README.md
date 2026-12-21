@@ -96,17 +96,17 @@ The screenshots show a made-up 12-table cabinet.
 
 ## 🚀 Quick install (5 minutes)
 
-1. **Make a full backup** of the cabinet.
+1. **Make a full backup** of the vPin.
 2. Download `vpx-migration-wizard-v<version>-win64-portable.zip` from the
    [release-files branch](https://github.com/Ltek/vpx-migration-wizard/tree/release-files). It carries the official
    signed Python.org runtime, so nothing else has to be installed.
-3. Extract it anywhere on the cabinet (for example `C:\vPinball\vpxwiz`) and double-click **`run_migrator_ui.bat`**.
+3. Extract it anywhere on the vPin (for example `C:\vPinball\vpxwiz`) and double-click **`run_migrator_ui.bat`**.
 4. The wizard opens in your browser and finds your 10.8, VPinMAME and Popper folders by itself. Work through the
    steps from left to right.
 
 Most of it is hands-off:
 
-- **Your cabinet** is found from Popper's `PUPDatabase.db`, the Windows registry and your drives.
+- **Your vPin** is found from Popper's `PUPDatabase.db`, the Windows registry and your drives.
 - **Each step ticks itself off** when the wizard can see it's done. Anything you did another way can be marked done
   by hand, with a note.
 - **Progress is saved** next to the wizard and in `%APPDATA%\VPinballX\VPX Migration Wizard`, so you can stop and
@@ -120,7 +120,7 @@ Most of it is hands-off:
 
 | # | Step | What it does |
 |---|---|---|
-| 1 | **Find the cabinet** | Where the wizard runs (on the cabinet, another PC, or a backup copy) and the 10.8 folders it found. |
+| 1 | **Find the vPin** | Where the wizard runs (on the vPin, another PC, or a backup copy) and the 10.8 folders it found. |
 | 2 | **Before you start** | Backup reminder; checks that VPX and Popper are closed. |
 | 3 | **Choose your layout** | **Default** (VPX's own) or **Unified** (program, settings and tables under one folder). |
 | 4 | **Install VPX 10.9** | Unpacks the release ZIP into your layout; can download it from GitHub and checks its SHA-256. |
@@ -231,7 +231,7 @@ Step 8 has one row per migrated table:
 - **Pass / Fail**, problem boxes (won't load, ROM, DMD, backglass, PuP pack, colorization, sound, DOF, controls,
   graphics, high scores, Popper launch, other), each with a hint on where to look, and a note.
 - Filters by result, problem, audit result and notes, and a **CSV export** of the list.
-- The **after-migration checklist** (screen priorities, DOF, Popper) for your cabinet.
+- The **after-migration checklist** (screen priorities, DOF, Popper) for your vPin.
 
 **Audit** runs VPX 10.9's own `-Audit` on a table without playing it, in a separate settings folder, and shows the
 errors and warnings it finds in scripts, sounds and settings. It can't see ROM, backglass, PuP, DOF or screen
@@ -257,11 +257,11 @@ You delete the folder yourself: rename it first, play for a while, then delete i
 
 ## 🌐 Running it from another PC
 
-- **Control the cabinet from a laptop or tablet:** start it on the cabinet with `--lan` and open the address it
+- **Control the vPin from a laptop or tablet:** start it on the vPin with `--lan` and open the address it
   shows. Other devices need the 6-digit PIN it prints.
 - **Work on a mapped drive or a backup copy:** choose that in step 1. The wizard can then scan, report and stage tables
-  (with Copy). The steps that change the cabinet (install, `VPinballX.ini` fixes, Popper, audit) are switched off:
-  do those on the cabinet, or mark them done.
+  (with Copy). The steps that change the vPin (install, `VPinballX.ini` fixes, Popper, audit) are switched off:
+  do those on the vPin, or mark them done.
 
 ---
 
@@ -282,7 +282,7 @@ Everything the wizard does is also on the command line (run `python migrate_vpx1
 python migrate_vpx109.py --web            # the wizard in the browser (run_migrator_ui.bat does this)
 python migrate_vpx109.py --lan            # the same, reachable from other devices (PIN protected)
 python migrate_vpx109.py --guide          # the steps and where you are, as text
-python migrate_vpx109.py --init           # find the cabinet and write migrate_vpx109.ini
+python migrate_vpx109.py --init           # find the vPin and write migrate_vpx109.ini
 python migrate_vpx109.py --dry-run        # preview the migration and write the reports
 python migrate_vpx109.py --execute --hardlink           # migrate (or --move, or neither for Copy)
 python migrate_vpx109.py --execute --only "Attack from Mars (Bally 1995)"   # just one table
@@ -297,7 +297,7 @@ python migrate_vpx109.py --check-10.8-removal
 |---|---|
 | `--keep-running` | Don't stop when the browser page closes. |
 | `--host IP` / `--port N` / `--pin CODE` / `--no-browser` | Web address, port, PIN, and whether to open the browser. |
-| `--scan-root DIR` | Find the cabinet on a backup drive or a mapped drive. |
+| `--scan-root DIR` | Find the vPin on a backup drive or a mapped drive. |
 | `--config FILE` / `--no-config` | Use another config file, or none. |
 | `--migrate-dmd-positions` / `--force-dmd-ini` | Carry DMD positions over (the wizard's default); also into tables already in 10.9. |
 | `--generate-nix` | Make Nixie DMD layouts (`.nix`) from Popper's DMD media (videos need ffmpeg). |

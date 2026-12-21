@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""VPX Migration Wizard: the cabinet's screens, and which display settings fit them.
+"""VPX Migration Wizard: the vPin's screens, and which display settings fit them.
 
 VPX 10.9 has three extra outputs next to the playfield: Backglass, ScoreView (the DMD / score
 display) and Topper.  Each is Disabled, Floating (its own window) or Embedded in the playfield
@@ -292,7 +292,7 @@ def place_plan(det: dict[str, Any], setup: dict[str, Any] | None, cp: configpars
     mons = list(det.get("monitors") or [])
     pf = next((m for m in mons if m.get("role") == "Playfield"), None) or next((m for m in mons if m.get("primary")), None)
     if pf is None or len(mons) < 2:
-        out["reason"] = "The wizard could not read your monitors here; it reads them from Windows on the cabinet."
+        out["reason"] = "The wizard could not read your monitors here; it reads them from Windows on the vPin."
         return out
     want = ["Backglass"] + (["ScoreView"] if n >= 3 else []) + (["Topper"] if n >= 4 else [])
     if (setup or {}).get("real_dmd") and n == 3:
@@ -312,7 +312,7 @@ def place_plan(det: dict[str, Any], setup: dict[str, Any] | None, cp: configpars
         return out
     no_id = [o for o in want if not by_out[o].get("vpx_id")] + ([] if pf.get("vpx_id") else ["playfield"])
     if no_id:
-        out["reason"] = ("The wizard could not read the monitor names VPX 10.9 uses (it reads them from Windows on the cabinet). "
+        out["reason"] = ("The wizard could not read the monitor names VPX 10.9 uses (it reads them from Windows on the vPin). "
                          "Set the outputs in VPX: press F12, Display settings.")
         return out
     ups: dict[str, dict[str, str]] = {"Player": {"PlayfieldDisplay": pf["vpx_id"]}}

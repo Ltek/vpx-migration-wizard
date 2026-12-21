@@ -796,7 +796,7 @@ def check_emulator(
     The wizard's own ``Visual Pinball X 10.9`` is compared with what the Popper step writes; any other
     emulator that points into the 10.9 install (added by hand under another name) is checked too.  Every
     path is checked for how it is written (``path_issues``, shares against their local folder, the launch
-    script's program), and with ``exists`` (only on the cabinet) whether local folders are there.
+    script's program), and with ``exists`` (only on the vPin) whether local folders are there.
     ``problems``: ``{emulator, column, label, now, should_be, fixable, why}``.
     """
 

@@ -1,5 +1,13 @@
 # Changelog
 
+## v2026.12.21.49
+
+- Wording: the machine that runs VPX is now the **vPin** (the community's word for a virtual pinball machine), so desktop and mini builds fit as well as cabinets. Step 1 is **Find the vPin**; where the wizard runs is **On the vPin**, **On a remote PC** (the vPin on a mapped drive) or **On a backup copy**. Saved settings and step ids keep their old names, so your saved progress still loads.
+- Step 1: **I don't use PinUP Popper** moved into the **vPin folders** section. Ticking it greys out the Popper folders (database, media, PuP videos) instead of leaving them to be filled in.
+- VPX Health Check:
+  - The **Details** box is always shown, with no header, and holds **IMPORTANT: FIRST START OF VPX 10.9**: which file to start for the Unified and Default layouts, to finish or dismiss VPX's own setup wizard, and not to import settings from 10.8.
+  - **Your vPin's screens**, **Place the windows** and **ScoreView layouts (.nix)** each have a **To do** or **Done** chip. The text about the three outputs and the plugin priorities moved under **Your vPin's screens**.
+
 ## v2026.12.21.48
 
 - FullDMD cabinets (a 16:9 or 16:10 DMD screen): **Place the windows** puts the ScoreView in a window where the DMD sat in 10.8 (dmddevice.ini's global `[virtualdmd]` position, or Popper's DMD screen) instead of filling the screen, so Popper's FullDMD media stays visible around it, as in 10.8. It also switches on step 5's **Migrate DMD positions**, so tables with their own DMD position in dmddevice.ini get their own window. A DMD panel (wider than 3:1), or a FullDMD without a saved position, stays borderless fullscreen.

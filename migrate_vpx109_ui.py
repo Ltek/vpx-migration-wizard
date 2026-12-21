@@ -183,7 +183,7 @@ def _fs_quick_roots() -> list[dict[str, str]]:
 
 
 def list_cabinet_fs(raw_path: str = "", kind: str = "dir") -> dict[str, Any]:
-    """Browse drives, folders, and files on the cabinet host for the web folder modal."""
+    """Browse drives, folders, and files on the vPin host for the web folder modal."""
 
     roots = _fs_quick_roots()
     cleaned = (raw_path or "").strip()
@@ -199,7 +199,7 @@ def list_cabinet_fs(raw_path: str = "", kind: str = "dir") -> dict[str, Any]:
                     {"name": r["label"], "path": r["path"], "is_dir": True, "size": ""}
                     for r in roots
                 ],
-                "note": "Select a drive on the cabinet.",
+                "note": "Select a drive on the vPin.",
             }
         target = Path("/Volumes") if (sys.platform == "darwin" and Path("/Volumes").is_dir()) else Path.home()
     else:
@@ -301,7 +301,7 @@ def render_pin_login_html(error_msg: str = "") -> str:
 <body>
 <form class="box" method="post" action="/auth">
   <h1>VPX 10.9 Cabinet Migrator</h1>
-  <div class="sub">Enter the 6-digit session PIN shown in the cabinet terminal to connect remotely.</div>
+  <div class="sub">Enter the 6-digit session PIN shown in the vPin terminal to connect remotely.</div>
   {err_html}
   <input name="pin" type="text" inputmode="numeric" autocomplete="one-time-code" placeholder="000000" maxlength="16" autofocus required>
   <button type="submit">Unlock Remote Session</button>
@@ -2071,7 +2071,7 @@ def render_spa_html(
     <div id="fs-roots" class="fs-roots"></div>
     <div class="input-row">
       <button id="btn-fs-up" type="button" class="btn-sm">&uarr; Up</button>
-      <input id="fs-path-input" type="text" placeholder="Type or select a path on the cabinet...">
+      <input id="fs-path-input" type="text" placeholder="Type or select a path on the vPin...">
       <button id="btn-fs-go" type="button" class="btn-sm">Go</button>
     </div>
     <div id="fs-note" class="sub"></div>
@@ -2350,7 +2350,7 @@ def render_spa_html(
     const initial = resolveInitialBrowsePath(targetKey);
     fsCtx = {{ targetKey, kind, current: initial, parent: '', selectedPath: initial }};
     document.getElementById('fs-title').textContent =
-      kind === 'file' ? 'Select File on Cabinet' : 'Select Folder on Cabinet';
+      kind === 'file' ? 'Select File on vPin' : 'Select Folder on vPin';
     document.getElementById('btn-fs-select').textContent =
       kind === 'file' ? 'Select File' : 'Select This Folder';
     document.getElementById('fs-modal').classList.add('open');
@@ -2490,9 +2490,9 @@ def render_spa_html(
       badge.textContent = chk.off_cabinet ? 'Not verified (backup / off-cabinet)' : 'Not found';
       box.open = true;
       if (chk.off_cabinet) {{
-        statusEl.innerHTML = '<strong>Warning:</strong> Scanning a backup drive or running off-cabinet &mdash; cannot verify your cabinet&#39;s <code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code>. Install and launch VPX 10.9 once on your cabinet and run the migrator there (or enter a copied <code>VPinballX.ini</code> path above and click <strong>Re-check</strong>).';
+        statusEl.innerHTML = '<strong>Warning:</strong> Scanning a backup drive or running off-cabinet &mdash; cannot verify your vPin&#39;s <code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code>. Install and launch VPX 10.9 once on your vPin and run the migrator there (or enter a copied <code>VPinballX.ini</code> path above and click <strong>Re-check</strong>).';
       }} else {{
-        statusEl.innerHTML = '<strong>Recommended:</strong> <code>' + esc(chk.pref_ini || '%APPDATA%\\VPinballX\\10.9\\VPinballX.ini') + '</code> was not found. Install and launch VPX 10.9 once before migrating so it creates <code>VPinballX.ini</code> with your cabinet monitors, then click <strong>Re-check</strong> (or enter a custom <code>-PrefPath</code> path above).';
+        statusEl.innerHTML = '<strong>Recommended:</strong> <code>' + esc(chk.pref_ini || '%APPDATA%\\VPinballX\\10.9\\VPinballX.ini') + '</code> was not found. Install and launch VPX 10.9 once before migrating so it creates <code>VPinballX.ini</code> with your vPin monitors, then click <strong>Re-check</strong> (or enter a custom <code>-PrefPath</code> path above).';
       }}
       listEl.innerHTML = '';
       btnApply.disabled = true;
@@ -2516,7 +2516,7 @@ def render_spa_html(
       badge.textContent = 'Recommended settings OK';
     }}
     const backupWarn = chk.off_cabinet
-      ? ' <span style="color:var(--warn);"><strong>Note:</strong> Scanning a backup drive &mdash; confirm this <code>VPinballX.ini</code> belongs to your cabinet before applying fixes.</span>'
+      ? ' <span style="color:var(--warn);"><strong>Note:</strong> Scanning a backup drive &mdash; confirm this <code>VPinballX.ini</code> belongs to your vPin before applying fixes.</span>'
       : '';
     statusEl.innerHTML = 'Applying fixes always saves a timestamped backup (<code>VPinballX.ini.bak-YYYYMMDD-HHMMSS</code>) next to the file first and leaves all other settings untouched.' + backupWarn;
     const fixes = chk.fixes || [];
@@ -3431,7 +3431,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                 if is_json:
                     self._send_json({"error": "Incorrect PIN."}, HTTPStatus.UNAUTHORIZED)
                 else:
-                    self._send_html(render_pin_login_html("Incorrect PIN. Check the cabinet console and try again."), HTTPStatus.UNAUTHORIZED)
+                    self._send_html(render_pin_login_html("Incorrect PIN. Check the vPin console and try again."), HTTPStatus.UNAUTHORIZED)
                 return
 
             if not self._is_authorized():
@@ -3904,7 +3904,7 @@ def run_ui_self_test() -> int:
                     post_json(blocked, {"fix_ids": [], "paths": {}, "confirm": True})
                     raise AssertionError("remote run must refuse " + blocked)
                 except urllib.error.HTTPError as err:
-                    assert err.code == 400 and b"on the cabinet" in err.read(), blocked
+                    assert err.code == 400 and b"on the vPin" in err.read(), blocked
             post_json("/api/guide/setting", {"key": "where", "value": "cabinet"})
             lay_det = post_json("/api/guide/layout-detect", {})
             assert lay_det["recommended"] in {"unified", "default"} and lay_det["unified"]["root"]
