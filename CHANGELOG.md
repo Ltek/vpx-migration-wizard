@@ -1,5 +1,12 @@
 # Changelog
 
+## v2026.12.20.47
+
+- PinUP Popper (step 7):
+  - **Update Popper Install** is its own section, first on the page, with a **Done** chip once `PinUpMenu.exe` is v2.0.0.24 or later (or `RawKeyboard = 0` is set). It says what needs updating and why (VPX 10.9 reads the keyboard at a low level; older Popper misses key presses and does not come back after a table), and the three steps to do it.
+  - **Add 10.9 Emulator** is locked once the emulator is in Popper: the title, Done chip and the Scan warning stay, the options are folded away. **Unlock to redo** shows them again.
+  - **10.9 Emulator Paths** is one section you can fold, with a chip (Done, or how many to fix) and one table of every path, local and network. Fields to fix show what they should be; other fields with a problem (a launch script, Keep Displays) are added to the same table. The button is **Backup & Fix the 10.9 emulator**.
+
 ## v2026.12.20.46
 
 - PinUP Popper (step 7), clearer:

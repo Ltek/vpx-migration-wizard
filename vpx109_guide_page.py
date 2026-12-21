@@ -186,8 +186,9 @@ PAGE = r"""<!doctype html>
   .probs label { font-size:13px; white-space:nowrap; }
   .tag { font-size:12px; padding:1px 7px; border-radius:20px; background:var(--code); border:1px solid var(--border); margin-right:4px; display:inline-block; }
   #migwarn .notice, #popwarn .notice { margin:6px 0; cursor:pointer; }
+  [hidden] { display:none !important; }
   .finding { margin:8px 0; }
-  details.paths { margin-top:8px; } details.paths > summary { cursor:pointer; }
+  details.pathbox > summary { cursor:pointer; list-style:revert; } details.pathbox[open] > summary { margin-bottom:6px; }
   .skipped { opacity:.4; pointer-events:none; user-select:none; }
   .ptitle .hskip { flex-basis:100%; font-size:14px; margin-top:2px; cursor:pointer; }
   .opt.pm-box { cursor:default; } .opt.pm-box > label { cursor:pointer; display:block; }
@@ -230,7 +231,7 @@ let jobTimer = null;
 let removalResult = null;
 let installPlan = null;
 let popperPlan = null;
-const CABINET_WRITES = new Set(['st-fix-folders', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
+const CABINET_WRITES = new Set(['st-fix-folders', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
 const WHERE = {cabinet:'On the cabinet', remote:'Remote (mapped drive)', backup:'Backup copy'};
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -831,28 +832,31 @@ BODY.settings = async (s, el, x) => {
 };
 function drawPopperCheck(el, r) {
   if (!r || !r.found) { el.innerHTML = ''; return; }
-  const P = r.problems || [], shares = r.shares;
-  const opens = v => v === true ? '<span class="ok">\u2713 opens</span>' : v === false ? '<span class="warn">does not open from this PC</span>' : '<span class="muted">not checked</span>';
+  const P = r.problems || [], shares = r.shares, paths = r.paths || [];
+  const opens = v => v === true ? '<span class="ok">\u2713 opens</span>' : v === false ? '<span class="warn">does not open from this PC</span>' : '';
   const cell = v => !v ? '<span class="muted">(empty)</span>' : /[\r\n]/.test(v) ? `<pre class="small" style="white-space:pre-wrap;margin:0">${esc(v)}</pre>` : `<div class="kv">${esc(v)}</div>`;
   const fixable = P.some(p => p.fixable), emus = [...new Set(P.map(p => p.emulator || 'Visual Pinball X 10.9'))];
-  const why = p => p.why ? `<div class="small warn">${esc(p.why)}</div>` : '';
-  el.innerHTML = `<div class="decision"${P.length ? ' style="border-color:var(--warn)"' : ''}>
-    <h3>10.9 Emulator Paths</h3>
-    ${P.length ? `<p class="small" style="margin-top:0">These fields do not point at the 10.9 install, or are not written as a Windows path should be. Builds before 2026.12.20.33 copied some of them from the 10.8 emulator unchanged.</p>
-      <table class="fixes"><thead><tr>${emus.length > 1 ? '<th>Emulator</th>' : ''}<th>Field</th><th>Now</th><th>Should be</th></tr></thead><tbody>
-      ${P.map(p => `<tr>${emus.length > 1 ? `<td>${esc(p.emulator || '')}</td>` : ''}<td><strong>${esc(p.label)}</strong></td><td>${cell(p.now)}</td>
-        <td>${p.fixable ? cell(p.should_be) + ('should_be_opens' in p ? `<div class="small">${opens(p.should_be_opens)}</div>` : '') + (p.why ? `<div class="small muted">${esc(p.why)}</div>` : '') : why(p)}</td></tr>`).join('')}</tbody></table>
-      ${fixable ? `<div class="row"><button id="pc-fix" class="primary">Fix the 10.9 emulator</button><span class="small muted">Backs up PUPDatabase.db first, then writes the "Should be" values into Visual Pinball X 10.9. Close Popper first. The 10.8 emulator is not touched; fix the others in Popper's setup.</span></div>` : ''}`
-      : `<p class="ok" style="margin-top:0">\u2713 Every path points at the 10.9 install and is written correctly${S.where === 'cabinet' ? ', and the local folders are there' : ''}.</p>`}
-    ${(r.paths || []).length ? `<details class="paths"><summary class="small">All paths in the emulator (${r.paths.length}: ${r.paths.filter(x => !x.network).length} local, ${r.paths.filter(x => x.network).length} network)</summary>
-      <table class="fixes"><thead><tr><th>Field</th><th>Path</th><th></th></tr></thead><tbody>${r.paths.map(x => {
-        const bad = P.find(p => p.column === x.column), sv = (shares || []).find(y => y.column === x.column);
-        return `<tr><td>${esc(x.label)}</td><td>${cell(x.value)}</td><td class="small">${bad ? '<span class="warn">to fix (above)</span>' : x.value ? '<span class="ok">\u2713</span>' : ''}${sv ? ' ' + opens(sv.opens) : ''}</td></tr>`; }).join('')}</tbody></table></details>` : ''}
-    ${shares && shares.length ? `<table class="fixes"><thead><tr><th>Network share (Popper's Network tab)</th><th>Path now</th><th>From this PC</th></tr></thead><tbody>
-      ${shares.map(x => `<tr><td>${esc(x.label)}</td><td class="kv">${esc(x.path)}</td><td>${opens(x.opens)}</td></tr>`).join('')}</tbody></table>`
-      : shares ? '' : '<div class="row"><button type="button" id="pc-shares" class="btn-outline">Test the network shares</button><span class="small muted">Tries to open each share in the emulator from this PC (5 seconds at most each).</span></div>'}</div>`;
+  // one row per field: every path (local, then network), then any other field with a problem (scripts, Keep Displays, hand-made emulators)
+  const rows = paths.map(x => ({label: x.label, now: x.value, column: x.column, emulator: 'Visual Pinball X 10.9', network: x.network}));
+  for (const q of P) if (!rows.some(x => x.column === q.column && x.emulator === (q.emulator || 'Visual Pinball X 10.9'))) rows.push({label: q.label, now: q.now, column: q.column, emulator: q.emulator || 'Visual Pinball X 10.9'});
+  const status = x => {
+    const q = P.find(p => p.column === x.column && (p.emulator || 'Visual Pinball X 10.9') === x.emulator);
+    const sv = (shares || []).find(y => y.column === x.column && x.emulator === 'Visual Pinball X 10.9');
+    if (!q) return (x.now ? '<span class="ok">\u2713</span>' : '') + (sv ? ' <span class="small">' + opens(sv.opens) + '</span>' : '');
+    return q.fixable ? `<div class="small warn">Should be:</div>${cell(q.should_be)}${'should_be_opens' in q ? `<div class="small">${opens(q.should_be_opens)}</div>` : ''}${q.why ? `<div class="small muted">${esc(q.why)}</div>` : ''}`
+      : `<div class="small warn">${esc(q.why || 'change it in Popper')}</div>`;
+  };
+  const nLocal = paths.filter(x => !x.network).length, nNet = paths.filter(x => x.network).length;
+  const chip = P.length ? `<span class="stchip st-todo" style="vertical-align:middle">${P.length} to fix</span>` : '<span class="stchip st-done" style="vertical-align:middle">Done</span>';
+  el.innerHTML = `<details class="decision pathbox"${P.length ? ' open style="border-color:var(--warn)"' : ''}><summary><h3 style="display:inline">10.9 Emulator Paths</h3> ${chip}
+      <span class="small muted">${nLocal} local, ${nNet} network${P.length ? '' : ': every path points at the 10.9 install and is written correctly' + (S.where === 'cabinet' ? ', and the local folders are there' : '')}</span></summary>
+    ${P.length ? `<p class="small" style="margin:8px 0 0">The fields marked below do not point at the 10.9 install, or are not written as a Windows path should be. Builds before 2026.12.20.33 copied some of them from the 10.8 emulator unchanged.</p>` : ''}
+    <table class="fixes"><thead><tr>${emus.length > 1 ? '<th>Emulator</th>' : ''}<th>Field</th><th>Now</th><th></th></tr></thead><tbody>
+    ${rows.map(x => `<tr>${emus.length > 1 ? `<td>${esc(x.emulator)}</td>` : ''}<td><strong>${esc(x.label)}</strong></td><td>${cell(x.now)}</td><td>${status(x)}</td></tr>`).join('')}</tbody></table>
+    ${fixable ? `<div class="row"><button id="pc-fix" class="primary">Backup &amp; Fix the 10.9 emulator</button><span class="small muted">Writes the "Should be" values into Visual Pinball X 10.9 after a backup of PUPDatabase.db. Close Popper first. The 10.8 emulator is not touched; fix the others in Popper's setup.</span></div>` : ''}
+    ${nNet && !shares ? '<div class="row"><button type="button" id="pc-shares" class="btn-outline">Test the network shares</button><span class="small muted">Tries to open each share from this PC (5 seconds at most each).</span></div>' : ''}</details>`;
   const sh = el.querySelector('#pc-shares');
-  if (sh) sh.addEventListener('click', () => guard(async () => { drawPopperCheck(el, await api('/api/guide/popper-check', {shares: true})); }));
+  if (sh) sh.addEventListener('click', () => guard(async () => { drawPopperCheck(el, await api('/api/guide/popper-check', {shares: true})); el.querySelector('details').open = true; }));
   const fix = el.querySelector('#pc-fix');
   if (fix) fix.addEventListener('click', () => guard(async () => {
     if (!confirm('Fix the Visual Pinball X 10.9 emulator in Popper? Popper must be closed. A backup of PUPDatabase.db is made first.')) return;
@@ -862,13 +866,21 @@ function drawPopperCheck(el, r) {
     banner(res.message, 'ok'); await render();
   }));
 }
+function drawKeys(el, k) {
+  k = k || {};
+  const folder = (k.exe || '').replace(/[\\/][^\\/]*$/, '') || 'PinUPSystem';
+  el.innerHTML = `<div class="decision"${k.ok ? '' : ' style="border-color:var(--warn)"'}><h3>Update Popper Install ${k.ok ? '<span class="stchip st-done" style="vertical-align:middle">Done</span>' : '<span class="stchip st-todo" style="vertical-align:middle">To do</span>'}</h3>
+    <p class="small" style="margin:0">VPX 10.9 reads the keyboard at a low level. Popper's <code>PinUpMenu.exe</code> before v2.0.0.24 then misses key presses, and Popper does not come back after you leave a table.
+      ${k.ok ? `<span class="ok">\u2713 ${esc(k.why || '')}</span>` : `<strong class="warn">${esc(k.why || '')}</strong>`}</p>
+    ${k.ok ? '' : `<ol class="small" style="margin:6px 0 0;padding-left:20px"><li>Close Popper.</li>
+      <li>Download <a href="${esc(k.update_url || '')}" target="_blank" rel="noopener">PinUpMenu v2.0.0.24</a> from nailbuster, unblock the ZIP (right-click, Properties, Unblock), and copy <code>PinUpMenu.exe</code> over the one in <code>${esc(folder)}</code>.</li>
+      <li>Or, instead: set <code>RawKeyboard = 0</code> under <code>[Input]</code> in VPinballX.ini (VPX then leaves the keyboard to Popper, with slightly more key latency).</li></ol>
+      <p class="small muted" style="margin:4px 0 0">From nailbuster's <a href="${esc(k.page || '')}" target="_blank" rel="noopener">Popper and VPX 10.9 page</a>.</p>`}</div>`;
+}
 const MV = {plan: null, want: new Map(), text: ''};
 async function drawMove(box, keysBox, adv) {
   const p = MV.plan = await api('/api/guide/popper-move-plan', {});
-  const k = p.keys || {};
-  keysBox.innerHTML = k.ok ? `<div class="small ok" style="margin-bottom:8px">\u2713 Popper sees VPX 10.9's keys. ${esc(k.why || '')}</div>`
-    : `<div class="notice"><strong>Popper may not see your keys while VPX 10.9 runs.</strong> ${esc(k.why || '')} VPX 10.9 reads the keyboard at a low level, so older Popper misses key presses and does not come back after a table.
-       Update <code>PinUpMenu.exe</code> to v2.0.0.24 or later (<a href="${esc(k.update_url || '')}" target="_blank" rel="noopener">download</a>, unblock the ZIP and copy it over the one in <code>${esc((k.exe || '').replace(/[\\/][^\\/]*$/, '') || 'PinUPSystem')}</code>), or set <code>RawKeyboard = 0</code> under <code>[Input]</code> in VPinballX.ini. <a href="${esc(k.page || '')}" target="_blank" rel="noopener">Popper's VPX 10.9 page</a></div>`;
+  drawKeys(keysBox, p.keys);
   if (!p.ok) { box.innerHTML = `<div class="decision"><h3>Set Tables to launch with 10.9</h3><p class="muted small" style="margin:0">${esc(p.reason || 'Not available.')}</p></div>`; return; }
   const games = p.games || [], c = p.counts || {};
   MV.want = new Map(games.map(g => [g.id, g.on === '10.9']));
@@ -977,15 +989,16 @@ BODY.popper = async (s, el, x) => {
       <div class="pm-body" ${pmode === mode ? '' : 'hidden'}>${body}</div></div>`;
   const pcheck = S.paths.source_popper_db && !s.skip ? await api('/api/guide/popper-check', {}).catch(() => null) : null;
   const added = !!(pcheck && pcheck.found) || !!s.manual_done;
-  el.innerHTML = `<div class="decision"><h3>Add 10.9 Emulator${added ? ' <span class="stchip st-done" style="vertical-align:middle">Done</span>' : ''}</h3>
+  el.innerHTML = `<div class="decision"><h3>Add 10.9 Emulator${added ? ' <span class="stchip st-done" style="vertical-align:middle">Done</span>' : ''}
+      ${added ? '<button type="button" id="pp-unlock" class="btn-outline small-btn" style="margin-left:8px;vertical-align:middle" title="Show the options again, to add or update the emulator once more">\u{1F512} Unlock to redo</button>' : ''}</h3>
     <p class="warn" style="margin:0 0 8px">Do not run Scan for new games on the 10.9 emulator. The wizard moves your tables to it below (Set Tables to launch with 10.9), with their media, playlists and play counts. A scan would add every table a second time.</p>
-    <div class="opts">
+    <div class="opts" id="pp-opts" ${added ? 'hidden' : ''}>
       ${box('manual', 'Manual', 'show me the values, I type them into Popper',
         `<div class="row"><button id="pp-show" class="primary">Show</button><label><input type="checkbox" id="pp-manual-done" ${s.manual_done ? 'checked' : ''}> I added the emulator by hand</label></div><div id="pp-manual-out"></div>`)}
       ${box('auto', 'Automatic', 'back up PUPDatabase.db and add or update one row',
         `<div class="row"><label><input type="checkbox" id="pp-confirm" disabled> I reviewed the before/after</label><button id="pp-apply" class="primary" disabled>Back up and write</button></div><div id="pp-auto-out"></div>`)}
     </div></div>`;
-  el.insertAdjacentHTML('afterbegin', '<div id="pp-keys"></div>');
+  el.insertAdjacentHTML('afterbegin', '<div id="pp-keys"></div>');  // Update Popper Install, first
   x.below.innerHTML = '<div id="pp-check"></div><div id="pp-move"></div>';
   x.title = 'Advanced';
   x.skipped = !!s.skip;
@@ -995,6 +1008,12 @@ BODY.popper = async (s, el, x) => {
       <span class="muted small">Only when no table launches from it any more. Backs up the database first; sets the emulator to hidden, nothing is deleted.</span></div>
     <div class="row"><input type="text" id="pp-restore" placeholder="Backup file to restore (PUPDatabase.db.bak-...)"><button id="pp-restore-go">Restore Popper database</button></div>
     <div class="muted small">Restoring needs Popper closed; the file it replaces is kept.</div>`;
+  const unlock = el.querySelector('#pp-unlock');
+  if (unlock) unlock.addEventListener('click', () => guard(async () => {
+    const o = el.querySelector('#pp-opts'), open = o.hidden;
+    o.hidden = !open; unlock.textContent = open ? '\u{1F513} Lock' : '\u{1F512} Unlock to redo';
+    if (open && mode() === 'auto') await loadPlan();
+  }));
   const mode = () => el.querySelector('input[name=pm]:checked').value;
   const loadPlan = async () => {
     const out = el.querySelector('#pp-auto-out'), c = el.querySelector('#pp-confirm'), a = el.querySelector('#pp-apply');
@@ -1017,7 +1036,7 @@ BODY.popper = async (s, el, x) => {
     const r = await api('/api/guide/popper-apply', {confirm:true, digest:popperPlan.digest}); banner(r.message, 'ok'); await render();
   }));
   el.querySelector('#pp-manual-done').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_manual', value:e.target.checked}); await render(); }));
-  if (saved && S.paths.source_popper_db && !s.skip) {  // show what the saved choice shows (reading only)
+  if (saved && S.paths.source_popper_db && !s.skip && !added) {  // show what the saved choice shows (reading only)
     if (pmode === 'auto') await loadPlan().catch(() => {}); else el.querySelector('#pp-show').click();
   }
   x.adv.querySelector('#pp-hide').addEventListener('click', () => guard(async () => {
