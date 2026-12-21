@@ -856,7 +856,7 @@ def popper_values(layout: lay.Vpx109Layout, inputs: InstallInputs, popper_ini: b
         "Games folder": layout.tables,
         "Media folder": media or "(your existing POPMedia\\Visual Pinball X)",
         "ROMs folder": "(blank)",
-        "Keep Displays On": "(blank)",
+        "Keep Displays On": "the same as your 10.8 emulator (for example 5 keeps Popper's FullDMD media showing)",
     }
 
 

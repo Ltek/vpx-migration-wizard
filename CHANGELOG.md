@@ -1,5 +1,11 @@
 # Changelog
 
+## v2026.12.21.48
+
+- FullDMD cabinets (a 16:9 or 16:10 DMD screen): **Place the windows** puts the ScoreView in a window where the DMD sat in 10.8 (dmddevice.ini's global `[virtualdmd]` position, or Popper's DMD screen) instead of filling the screen, so Popper's FullDMD media stays visible around it, as in 10.8. It also switches on step 5's **Migrate DMD positions**, so tables with their own DMD position in dmddevice.ini get their own window. A DMD panel (wider than 3:1), or a FullDMD without a saved position, stays borderless fullscreen.
+- Popper emulator: **Keep Displays On** is copied from the 10.8 emulator again (2026.12.20.42 left it blank). Popper needs it to keep showing the FullDMD media behind the DMD window. An emulator written blank by those builds shows it in its check, and **Backup & Fix the 10.9 emulator** puts the 10.8 value back.
+- VPX Health Check: **ScoreView layouts (.nix): Review & repair**. Reads every table's `.nix` the way VPX 10.9 reads it (a port of its reader, checked against all of VPX's own layouts): files VPX drops (with the line and the reason), pictures or glass images that are not there, segment displays without a source, and layouts named after neither the table nor its folder (never loaded). On a FullDMD cabinet it also finds tables whose B2S backglass draws the DMD screen itself (their art would be squeezed into the DMD window). **Backup & Repair ticked** copies a misnamed layout under the right name (the original stays) and gives those B2S tables a full-screen ScoreView in their own settings file, after a backup.
+
 ## v2026.12.20.47
 
 - PinUP Popper (step 7):

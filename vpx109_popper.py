@@ -398,7 +398,9 @@ def plan_popper(
     put("EmuLaunchDir", layout.root)
     put("DirGames", layout.tables)
     put("DirRoms", "")
-    put("KeepDisplays", "")  # nailbuster: blank for 10.9, which draws its own DMD/FullDMD underlays
+    # Keep Displays On stays as on 10.8 (copied): on a FullDMD cabinet Popper keeps showing its FullDMD media while a
+    # table runs, behind the ScoreView window placed in the DMD's spot (nailbuster: blank it only when 10.9 draws the
+    # underlay itself)
     if popper_media_visual_pinball:
         put("DirMedia", popper_media_visual_pinball)
     # subfolder scan: any column that says so; keep the template's type (0/1 or 'true')
@@ -1186,7 +1188,7 @@ def self_test() -> None:
         assert p_new.can_auto, p_new.reason
         a = p_new.after
         assert a["EmuDisplay"] == EMU_NAME and a["Visible"] == 1 and a["GamesExt"] == "vpx"  # copied columns
-        assert a["SubFolderScan"] == 1 and a["Description"] == MARKER_NOTE
+        assert a["SubFolderScan"] == 1 and a["Description"] == MARKER_NOTE and a["KeepDisplays"] == "5", a["KeepDisplays"]
         assert "-PrefPath" in a["LaunchScript"] and "[GAMEFULLNAME]" in a["LaunchScript"]
         assert "VPinballX64.exe" not in a["LaunchScript"]
         assert "taskkill" in a["CloseScript"]  # no 10.9 exe in the close script: left as in the template

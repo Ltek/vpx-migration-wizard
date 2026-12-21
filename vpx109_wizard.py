@@ -29,6 +29,7 @@ from typing import Any, Callable
 import vpx109_choose as choose
 import vpx109_displays as disp
 import vpx109_finish as fin
+import vpx109_nix as nixr
 import vpx109_popper_move as pmove
 import vpx109_iniclean as iniclean
 import vpx109_install as inst
@@ -167,6 +168,7 @@ CABINET_ONLY_ACTIONS = {
     "/api/guide/ini-clean-apply": "Cleaning up VPinballX.ini",
     "/api/guide/ini-fix-folders": "Changing VPinballX.ini",
     "/api/guide/display-place": "Changing VPinballX.ini",
+    "/api/guide/nix-repair": "Repairing table layouts",
     "/api/save-ini-to-pref": "Saving the settings file",
 }
 
@@ -1572,8 +1574,31 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
 
         _sh.copy2(ini, bak)
         core._atomic_write_bytes(ini, new.encode("utf-8", errors="surrogateescape"))
+        extra = ""
+        if plan.get("fulldmd"):
+            # a FullDMD cabinet: each table's own dmddevice.ini position becomes its ScoreView window too (step 5)
+            data = load_status(state)
+            mo = data.setdefault("settings", {}).setdefault("mig_options", {})
+            if "migrate_dmd_positions" not in mo:
+                mo["migrate_dmd_positions"] = True
+                save_status(core, state, data)
+                if isinstance(getattr(state, "options", None), dict) and not getattr(state, "last_plans", None):
+                    state.options["migrate_dmd_positions"] = True
+                extra = " Migrate DMD positions is now on in step 5, so tables with their own DMD position get it too."
         return {**plan, "changed": True, "backup": str(bak),
-                "message": f"Placed the windows in {ini.name}. Backup: {bak.name}. Start a table to check each screen."}
+                "message": f"Placed the windows in {ini.name}. Backup: {bak.name}. Start a table to check each screen.{extra}"}
+    if path in {"/api/guide/nix-review", "/api/guide/nix-repair"}:
+        tables = Path(state.paths.get("dest_tables") or "")
+        if not tables.is_dir():
+            raise ValueError("No 10.9 Tables folder yet: migrate your tables first (step 5).")
+        if path.endswith("review"):
+            return nixr.review(tables, settings_ini(state))
+        if inst.running_blockers():
+            raise ValueError("Close VPX first.")
+        ids = [str(x) for x in (body.get("ids") or [])]
+        if not ids:
+            raise ValueError("Tick at least one item to repair.")
+        return nixr.repair(tables, ids, settings_ini(state), core.merge_ini_section)
     if path == "/api/guide/display-set":
         screens = int(body.get("screens") or 0)
         if screens not in disp.SETUPS:
@@ -2315,6 +2340,19 @@ def self_test(core: Any) -> None:
                     txt2 = sini.read_text(encoding="utf-8")
                     assert "BackglassDisplay = Dell [2560, 0]" in txt2 and "ScoreViewFullScreen = 1" in txt2 and "PlayfieldDisplay = LG TV [0, 0]" in txt2, txt2
                     assert not handle_post(st2, "/api/guide/display-place", {})["changed"]
+                    # a 16:10 FullDMD with the DMD's 10.8 position: ScoreView becomes a window there, and step 5's
+                    # Migrate DMD positions is switched on (it was not set yet)
+                    disp.detect = lambda c, s_: {**real_detect(c, s_), "dmd_rects": {"dmddevice": [4480 + 64, 700, 1792, 448], "popper": None}, "monitors": [  # type: ignore[assignment]
+                        {"left": 0, "top": 0, "width": 2560, "height": 1440, "primary": True, "role": "Playfield", "vpx_id": "LG TV [0, 0]"},
+                        {"left": 2560, "top": 0, "width": 1920, "height": 1080, "primary": False, "role": "Backglass", "vpx_id": "Dell [2560, 0]"},
+                        {"left": 4480, "top": 0, "width": 1920, "height": 1200, "primary": False, "role": "DMD", "vpx_id": "Big [4480, 0]"}]}
+                    fd2 = handle_post(st2, "/api/guide/display-place", {})
+                    assert fd2["changed"] and fd2["fulldmd"] and "Migrate DMD positions is now on" in fd2["message"], fd2
+                    assert "ScoreViewFullScreen = 0" in sini.read_text(encoding="utf-8") and "ScoreViewWndX = 64" in sini.read_text(encoding="utf-8")
+                    assert load_status(st2)["settings"]["mig_options"]["migrate_dmd_positions"] is True
+                    Path(st2.paths["dest_tables"]).mkdir(parents=True, exist_ok=True)
+                    nr = handle_post(st2, "/api/guide/nix-review", {})
+                    assert "items" in nr and nr["scoreview_windowed"] is True, nr
                 finally:
                     disp.detect = real_detect  # type: ignore[assignment]
             assert ds["saved"]["screens"] == 3 and ds["advice"]["fixes"]["topper_priorities"]["verdict"] == "not_needed"

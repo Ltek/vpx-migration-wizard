@@ -231,7 +231,7 @@ let jobTimer = null;
 let removalResult = null;
 let installPlan = null;
 let popperPlan = null;
-const CABINET_WRITES = new Set(['st-fix-folders', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
+const CABINET_WRITES = new Set(['st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
 const WHERE = {cabinet:'On the cabinet', remote:'Remote (mapped drive)', backup:'Backup copy'};
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -803,7 +803,7 @@ BODY.settings = async (s, el, x) => {
       ${saved.screens ? `<div class="small ok">\u2713 Saved: ${esc((DISPLAY.advice || {}).summary || '')}</div>` : '<div class="small warn">Pick your setup to finish this item.</div>'}
     </div>
     <div class="row"><button id="st-check" class="primary">Run the VPX Health Check</button></div>`;
-  x.below.innerHTML = '<div id="st-problems"></div><div id="st-place"></div><div id="st-clean"></div><div id="st-out"></div>';
+  x.below.innerHTML = '<div id="st-problems"></div><div id="st-place"></div><div id="st-nix"></div><div id="st-clean"></div><div id="st-out"></div>';
   const fitem = (s.items || []).find(i => (i.problems || []).length);
   if (fitem) {  // right under the To do list: it is the first thing to fix
     el.insertAdjacentHTML('afterbegin', '<div id="st-folders"></div>');
@@ -824,6 +824,7 @@ BODY.settings = async (s, el, x) => {
   const probs = (DISPLAY.advice || {}).problems || [];
   if (probs.length) x.below.querySelector('#st-problems').innerHTML = `<div class="decision"><h3>Display settings that do not match your screens</h3><table class="issues"><thead><tr><th>Found</th><th>What to do</th></tr></thead><tbody>${probs.map(p => `<tr><td>${esc(p.what)}</td><td>${esc(p.fix)}</td></tr>`).join('')}</tbody></table></div>`;
   if (saved.screens >= 2) drawPlace(x.below.querySelector('#st-place'), await api('/api/guide/display-place-plan', {}).catch(e => ({ok: false, reason: e.message})));
+  drawNix(x.below.querySelector('#st-nix'), null);
   drawClean(x.below.querySelector('#st-clean'), await api('/api/guide/ini-clean-scan', {}));
   el.querySelector('#st-check').addEventListener('click', () => guard(async () => {
     const res = await api('/api/check-vpx109-ini', {ini_path:'', paths:{vpx109_root:S.paths.vpx109_root, vpx109_pref_path:S.paths.vpx109_pref_path}});
@@ -927,10 +928,42 @@ function drawPlace(el, p) {
       : `<p class="small" style="margin-top:0">${todo ? 'VPX 10.9 draws the backglass and the DMD itself, each in its own window on its own monitor. These monitors are not set yet:' : '\u2713 Each window is on its own monitor:'}</p>
       <table class="fixes"><thead><tr><th>Output</th><th>Monitor (as VPX 10.9 names it)</th><th>Size</th></tr></thead><tbody>
       ${p.assign.map(a => `<tr><td><strong>${esc(a.output)}</strong>${a.role ? `<div class="small muted">Popper: ${esc(a.role)}</div>` : ''}</td><td class="kv">${esc(a.monitor)}</td><td>${esc(a.size)}</td></tr>`).join('')}</tbody></table>
+      ${p.fulldmd ? `<div class="small" style="margin:6px 0">Your DMD screen is a FullDMD (${esc(p.fulldmd.monitor)}): the DMD goes in a window where it sat in 10.8 (from ${esc(p.fulldmd.source)}), so Popper's FullDMD media stays visible around it, as in 10.8. For that:
+        <ul style="margin:4px 0 0;padding-left:18px"><li>Popper keeps showing that media while a table runs: <strong>Keep Displays On</strong> of the 10.9 emulator must be the same as on 10.8 (for example 5). The PinUP Popper step's emulator check shows it.</li>
+        <li>Tables with their own DMD position in dmddevice.ini get it in their own settings: step 5 with <strong>Migrate DMD positions</strong> (switched on for you when you place the windows) and, for tables already migrated, the option that updates DMD settings in existing files, then Scan again and Migrate.</li></ul></div>` : ''}
       <details><summary class="small">The lines for VPinballX.ini</summary><pre>${esc(p.lines)}</pre></details>
-      ${todo ? `<div class="row"><button type="button" id="pl-go" class="primary">Backup &amp; Place the windows</button><span class="small muted">Sets each output to Floating, borderless fullscreen, on its monitor, in <code>${esc(p.ini)}</code>. A dated backup is made first. Close VPX first.</span></div>` : ''}`}</div>`;
+      ${todo ? `<div class="row"><button type="button" id="pl-go" class="primary">Backup &amp; Place the windows</button><span class="small muted">Sets each output to Floating on its monitor${p.fulldmd ? ' (the DMD in its window, the others borderless fullscreen)' : ', borderless fullscreen'}, in <code>${esc(p.ini)}</code>. A dated backup is made first. Close VPX first.</span></div>` : ''}`}</div>`;
   const go = el.querySelector('#pl-go');
   if (go) go.addEventListener('click', () => guard(async () => { const r = await api('/api/guide/display-place', {}); banner(r.message, 'ok'); await render(); }));
+}
+function drawNix(el, r) {
+  const ST = {ok: ['ok', '\u2713 fine'], warning: ['warn', 'shows part of it'], problem: ['err', 'VPX ignores it'], unused: ['warn', 'never loaded']};
+  if (!r) {
+    el.innerHTML = `<div class="decision"><h3>ScoreView layouts (.nix): Review &amp; repair</h3>
+      <p class="small" style="margin:0">VPX 10.9 draws the DMD and score displays from a table's <code>.nix</code> layout, when it has one. VPX drops a whole file on its first mistake, with no message, and uses a plain DMD instead. The review reads every table's layout the way VPX does.</p>
+      <div class="row"><button type="button" id="nix-go" class="btn-outline">Review the layouts</button><span class="small muted">Reads only.</span></div></div>`;
+    el.querySelector('#nix-go').addEventListener('click', () => guard(async () => drawNix(el, await api('/api/guide/nix-review', {}))));
+    return;
+  }
+  const items = r.items || [], c = r.counts || {}, fixable = items.filter(i => i.fix);
+  const bad = items.filter(i => i.status !== 'ok');
+  el.innerHTML = `<div class="decision"${bad.length ? ' style="border-color:var(--warn)"' : ''}><h3>ScoreView layouts (.nix): Review &amp; repair ${bad.length ? `<span class="stchip st-todo" style="vertical-align:middle">${bad.length} to look at</span>` : '<span class="stchip st-done" style="vertical-align:middle">Done</span>'}</h3>
+    <p class="small" style="margin:0">${items.filter(i => i.kind === 'nix').length} layout file(s) in ${esc(r.tables)}: ${c.ok || 0} fine, ${c.warning || 0} that show only part, ${c.problem || 0} VPX ignores, ${c.unused || 0} never loaded.${r.scoreview_windowed ? ' The ScoreView is a window (FullDMD), so tables whose B2S draws the DMD screen are checked too.' : ''}</p>
+    ${items.length ? `<div style="max-height:420px;overflow:auto"><table class="fixes"><thead><tr><th>Fix</th><th>Table</th><th>File</th><th>Found</th></tr></thead><tbody>
+      ${items.map(i => `<tr><td class="ck">${i.fix ? `<input type="checkbox" class="nixchk" data-id="${esc(i.id)}" checked aria-label="${esc(i.table)}">` : ''}</td>
+        <td><strong>${esc(i.table)}</strong></td><td class="kv small">${esc(i.file.split(/[\\/]/).pop())}</td>
+        <td class="small"><span class="${ST[i.status][0]}">${i.kind === 'b2s' ? 'B2S DMD squeezed' : ST[i.status][1]}</span>${i.problems.map(x => `<div>${esc(x)}</div>`).join('')}${i.notes.map(x => `<div class="muted">${esc(x)}</div>`).join('')}${i.fix ? `<div class="ok">Repair: ${esc(i.fix_text)}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>`
+      : '<p class="small muted">No table has a .nix layout: VPX uses its plain DMD for all of them, which is fine.</p>'}
+    <div class="row">${fixable.length ? `<button type="button" id="nix-fix" class="primary">Backup &amp; Repair ticked</button>` : ''}<button type="button" id="nix-again" class="btn-outline">Review again</button>
+      <span class="small muted">${fixable.length ? 'A misnamed layout is copied under the right name (the original stays); a table settings file is backed up before it changes. Close VPX first.' : 'Files VPX ignores are not changed: fix them by hand, at the line named, or remove them.'}</span></div></div>`;
+  el.querySelector('#nix-again').addEventListener('click', () => guard(async () => drawNix(el, await api('/api/guide/nix-review', {}))));
+  const fx = el.querySelector('#nix-fix');
+  if (fx) fx.addEventListener('click', () => guard(async () => {
+    const ids = Array.from(el.querySelectorAll('.nixchk:checked')).map(x => x.dataset.id);
+    if (!ids.length) { banner('Tick at least one item to repair.', 'err'); return; }
+    const res = await api('/api/guide/nix-repair', {ids});
+    banner(res.message, 'ok'); drawNix(el, await api('/api/guide/nix-review', {}));
+  }));
 }
 function drawClean(el, r) {
   const f = (r && r.findings) || [];

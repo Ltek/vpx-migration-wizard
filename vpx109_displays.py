@@ -252,6 +252,30 @@ def _origin(display_id: str) -> tuple[int, int] | None:
     return (int(m.group(2)), int(m.group(3))) if m else None
 
 
+FULLDMD_MAX_ASPECT = 3.0  # a 16:9 or 16:10 DMD screen; a DMD panel is about 4:1
+
+
+def dmd_cutout(mon: dict[str, Any], rects: dict[str, Any] | None) -> tuple[list[int], str] | None:
+    """``([x, y, w, h] on the monitor, source)`` where the DMD sits on a FullDMD monitor, or None.
+
+    From dmddevice.ini's global [virtualdmd] position, else Popper's DMD screen, when it lies on this
+    monitor and is smaller than it.  None for a DMD panel (wider than 3:1) or without such a position."""
+
+    if not mon or mon.get("height", 0) <= 0 or mon["width"] / mon["height"] > FULLDMD_MAX_ASPECT:
+        return None
+    for src, label in (("dmddevice", "dmddevice.ini [virtualdmd]"), ("popper", "Popper's DMD screen")):
+        r = (rects or {}).get(src)
+        if not r:
+            continue
+        x, y, w, h = (int(v) for v in r)
+        rx, ry = x - mon["left"], y - mon["top"]
+        if 0 <= rx < mon["width"] and 0 <= ry < mon["height"] and w > 0 and h > 0:
+            w, h = min(w, mon["width"] - rx), min(h, mon["height"] - ry)
+            if w < mon["width"] or h < mon["height"]:
+                return [rx, ry, w, h], label
+    return None
+
+
 def place_plan(det: dict[str, Any], setup: dict[str, Any] | None, cp: configparser.ConfigParser | None) -> dict[str, Any]:
     """The [Backglass] / [ScoreView] / [Topper] (and playfield display) lines that put each output, Floating
     and borderless fullscreen, on its own monitor.  ``{ok, reason, assign, updates, lines}``.
@@ -292,11 +316,20 @@ def place_plan(det: dict[str, Any], setup: dict[str, Any] | None, cp: configpars
                          "Set the outputs in VPX: press F12, Display settings.")
         return out
     ups: dict[str, dict[str, str]] = {"Player": {"PlayfieldDisplay": pf["vpx_id"]}}
+    out["fulldmd"] = None
     for o in want:
         m = by_out[o]
         ups[o] = {f"{o}Output": "1", f"{o}Display": m["vpx_id"], f"{o}FullScreen": "1",
                   f"{o}WndX": "", f"{o}WndY": "", f"{o}Width": "", f"{o}Height": ""}
-        out["assign"].append({"output": o, "monitor": m["vpx_id"], "size": f"{m['width']} x {m['height']}", "role": m.get("role") or ""})
+        size = f"{m['width']} x {m['height']}"
+        cut = dmd_cutout(m, det.get("dmd_rects")) if o == "ScoreView" else None
+        if cut:
+            (cx, cy, cw, ch), src = cut
+            ups[o].update({"ScoreViewFullScreen": "0", "ScoreViewWndX": str(cx), "ScoreViewWndY": str(cy),
+                           "ScoreViewWidth": str(cw), "ScoreViewHeight": str(ch)})
+            size = f"window {cw} x {ch} at {cx}, {cy} on a {m['width']} x {m['height']} FullDMD screen"
+            out["fulldmd"] = {"rect": [cx, cy, cw, ch], "source": src, "monitor": f"{m['width']} x {m['height']}"}
+        out["assign"].append({"output": o, "monitor": m["vpx_id"], "size": size, "role": m.get("role") or ""})
     out["assign"].insert(0, {"output": "Playfield", "monitor": pf["vpx_id"], "size": f"{pf['width']} x {pf['height']}", "role": pf.get("role") or ""})
     changed = {sec: {k: v for k, v in kv.items() if _get(cp, sec, k) != v} for sec, kv in ups.items()}
     out["updates"] = {sec: kv for sec, kv in changed.items() if kv}
@@ -344,6 +377,15 @@ def detect(core: Any, state: Any) -> dict[str, Any]:
     for m in mons:
         m["vpx_id"] = ids.get((m["left"], m["top"]), "")
     vpx["missing_displays"] = missing
+    # where the 10.8 DMD sat (dmddevice.ini [virtualdmd], then Popper's DMD screen): on a FullDMD screen
+    # the ScoreView window takes that place, so Popper's FullDMD media stays visible around it
+    gdmd = None
+    try:
+        gov, _per_rom = core.load_dmddevice_overrides(Path(paths.get("source_vpinmame") or "")) if paths.get("source_vpinmame") else (None, {})
+        if gov is not None and None not in (gov.left, gov.top, gov.width, gov.height) and gov.width > 0 and gov.height > 0:
+            gdmd = [int(gov.left), int(gov.top), int(gov.width), int(gov.height)]
+    except Exception:  # noqa: BLE001 - best effort
+        gdmd = None
     real = sorted(set(vpx["real_dmd"]) | set(legacy_real_dmd(paths.get("source_vpinmame", ""))))
 
     roles = {m["role"] for m in mons}
@@ -366,6 +408,7 @@ def detect(core: Any, state: Any) -> dict[str, Any]:
         "suggested": suggested,
         "suggested_real_dmd": bool(real),
         "setups": {str(k): v for k, v in SETUPS.items()},
+        "dmd_rects": {"dmddevice": gdmd, "popper": list(dmd_rect) if dmd_rect else None},
     }
 
 
@@ -518,6 +561,19 @@ def self_test(core: Any) -> None:
         det["monitors"][1]["role"] = det["monitors"][2]["role"] = ""  # no roles: in order, like VPX's own setup
         assert place_plan(det, {"screens": 3}, cp)["updates"]["ScoreView"]["ScoreViewDisplay"] == "Small [4480, 0]"
         assert not place_plan(det, {"screens": 1}, cp)["ok"] and not place_plan(det, None, cp)["ok"]
+        # a 16:10 FullDMD screen with the DMD placed in dmddevice.ini: ScoreView is a window there
+        fd = {"monitors": [dict(det["monitors"][0]), dict(det["monitors"][1]),
+                           {"left": 4480, "top": 0, "width": 1920, "height": 1200, "primary": False, "role": "DMD", "vpx_id": "Big [4480, 0]"}],
+              "dmd_rects": {"dmddevice": [4480 + 64, 700, 1792, 448], "popper": None}}
+        pf = place_plan(fd, {"screens": 3}, cp)
+        sv = pf["updates"]["ScoreView"]
+        assert sv["ScoreViewFullScreen"] == "0" and (sv["ScoreViewWndX"], sv["ScoreViewWndY"], sv["ScoreViewWidth"], sv["ScoreViewHeight"]) == ("64", "700", "1792", "448"), sv
+        assert pf["fulldmd"]["source"].startswith("dmddevice") and "FullDMD" in pf["assign"][2]["size"]
+        fd["dmd_rects"] = {"dmddevice": None, "popper": [4480, 800, 1920, 400]}
+        assert place_plan(fd, {"screens": 3}, cp)["fulldmd"]["source"] == "Popper's DMD screen"
+        fd["dmd_rects"] = {"dmddevice": None, "popper": None}
+        assert place_plan(fd, {"screens": 3}, cp)["updates"]["ScoreView"]["ScoreViewFullScreen"] == "1"  # no position: the whole screen
+        assert dmd_cutout({"left": 0, "top": 0, "width": 1280, "height": 320}, {"dmddevice": [0, 0, 640, 160]}) is None  # a 4:1 panel
         det["monitors"][1]["vpx_id"] = ""
         assert "F12" in place_plan(det, {"screens": 3}, cp)["reason"]
         # Floating with no display is a problem
