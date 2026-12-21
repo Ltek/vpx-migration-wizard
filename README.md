@@ -5,8 +5,8 @@
 </p>
 
 <p align="center">
-  <strong>Move your Visual Pinball X 10.8 cabinet to VPX 10.9, one step at a time, without breaking 10.8</strong><br>
-  A browser wizard for Windows cabinets with PinUP Popper: install 10.9, migrate every table, test them, and know when 10.8 can go.
+  <strong>Move your Visual Pinball X 10.8 vPin to VPX 10.9, one step at a time, without breaking 10.8</strong><br>
+  A browser wizard for Windows vPins (cabinet or desktop), with or without PinUP Popper: install 10.9, migrate every table, test them, and know when 10.8 can go.
 </p>
 
 <p align="center">
@@ -19,6 +19,10 @@
 > install, the Health Check, the Popper step, the test checklist and audit, and the "ready to remove 10.8?" check
 > are added here.
 
+<p align="center">
+  <a href="docs/screenshots/wizard-overview.jpg"><img src="docs/screenshots/wizard-overview.jpg" width="100%" alt="The wizard: the 9 steps across the top, each with its Done, To do or MORE chip, and step 1 with the folders it found"></a>
+</p>
+
 ---
 
 ### ✨ Highlights
@@ -26,10 +30,11 @@
 - 🧭 **A 9-step wizard** across the top of the page: each step says what to do, ticks itself off when it's done, and remembers where you are for the days or weeks the move takes
 - 🛡️ **10.8 keeps working** the whole time: nothing in 10.8 is moved or changed, and Popper can launch both versions
 - 📦 **Installs VPX 10.9 for you** from the official release ZIP (downloads it from GitHub and checks its SHA-256)
-- 🩺 **VPX Health Check** for your screen setup (1 to 4 screens, real DMD or not), with fixes marked Recommended, Optional or Not needed, and a clean-up of old settings
+- 🩺 **VPX Health Check** for your screen setup (1 to 4 screens, real DMD or not): places the backglass, DMD and topper windows on the right monitors, with fixes marked Recommended, Optional or Not needed, and a clean-up of old settings
+- 🟦 **ScoreView and DMD review**: finds `.nix` layouts VPX 10.9 would ignore and B2S DMDs that would be squeezed, repairs them after a backup, and shows what happened to every `DmdDevice.ini` position from 10.8 (exportable as CSV or HTML)
 - 🎰 **Migrates every table into its own folder** the 10.9 way: ROMs, saves, high scores, backglass, PuP packs, colorization, DMD positions and Popper media
 - 🔗 **Hardlinks** when 10.8 and 10.9 are on one NTFS drive: 176 tables take almost no extra space
-- 🖥️ **PinUP Popper** step: the 10.9 emulator added for you after a backup, and the tables you tick moved to it with their media, playlists and play counts (no rescan, no duplicates). Tables with an Alt Launch EXE stay on 10.8
+- 🖥️ **PinUP Popper** step: the 10.9 emulator added for you after a backup, and the tables you tick moved to it with their media, playlists and play counts (no rescan, no duplicates). Tables with an Alt Launch EXE stay on 10.8, and the step shows **MORE** while tables are left to move
 - ✅ **Test checklist** for every table: played in 10.9, Pass / Fail, problem boxes with hints, notes, VPX 10.9's own audit, and every audit log in one ZIP for an AI to analyze
 - 🧹 **Ready to remove 10.8?** A read-only check that says what still depends on 10.8 and what is safe to delete
 
@@ -55,7 +60,7 @@
 
 ## 📸 Screenshots
 
-The screenshots show a made-up 12-table cabinet.
+The screenshots below show a made-up 12-table vPin.
 
 <table>
   <tr>
@@ -120,21 +125,21 @@ Most of it is hands-off:
 
 | # | Step | What it does |
 |---|---|---|
-| 1 | **Find the vPin** | Where the wizard runs (on the vPin, another PC, or a backup copy) and the 10.8 folders it found. |
+| 1 | **Find the vPin** | Where the wizard runs (on the vPin, a remote PC, or a backup copy) and the 10.8 folders it found. No Popper? Tick one box and its folders are skipped. |
 | 2 | **Before you start** | Backup reminder; checks that VPX and Popper are closed. |
 | 3 | **Choose your layout** | **Default** (VPX's own) or **Unified** (program, settings and tables under one folder). |
 | 4 | **Install VPX 10.9** | Unpacks the release ZIP into your layout; can download it from GitHub and checks its SHA-256. |
 | 5 | **Migrate tables** | Scans every 10.8 table, shows what each needs, and migrates them (Hardlink, Copy or Move). |
-| 6 | **VPX Health Check** | Reads your screens from Windows and Popper, then checks `VPinballX.ini` for that setup and fixes it (with a backup). |
+| 6 | **VPX Health Check** | Reads your screens from Windows and Popper, places the windows, checks `VPinballX.ini` for that setup and fixes it (with a backup), and reviews the ScoreView layouts and DMD positions. |
 | 7 | **PinUP Popper** | Everything Popper: checks that Popper can see VPX 10.9's keys, adds the 10.9 emulator and checks every path in it, and moves the tables you tick to it, with their media, playlists and play counts. |
 | 8 | **Table Audit & Testing** | The checklist for each table, the after-migration checklist, the audit, and the audit report grouped by cause. |
 | 9 | **Ready to remove 10.8?** | The read-only check of what still depends on 10.8. |
 
-Each step shows **Done** (green), **To do** (yellow) or **Changed** (red: it was done, and something changed since,
+Each step shows **Done** (green), **To do** (yellow), **MORE** (yellow: done, with more that can be done) or **Changed** (red: it was done, and something changed since,
 for example a folder moved). The **To do** list at the top of each step says what is left and what to decide.
 "Your choices so far" under the steps shows the folders and choices you've made.
 
-If some tables are migrated and others aren't, a yellow notice at the top of every page says how many, and step 7
+If some tables are migrated and others aren't, a yellow notice at the top of every page says how many, and step 5
 lists each missing table with the reason. A table you don't want in 10.9 can be **left out**.
 
 ---
@@ -149,7 +154,8 @@ lists each missing table with the reason. A table you don't want in 10.9 can be 
   tables.
 - **PuP packs, colorization and sound:** PuP packs (with `displays.pup` for FullDMD packs), Serum and VNI
   colorization (warns about old `.cRZ` / `.cROM` that 10.9 can't use), AltSound, music, UltraDMD and FlexDMD folders.
-- **DMD positions:** carries your 10.8 `DmdDevice.ini` positions over into each table's 10.9 settings.
+- **DMD positions:** carries your 10.8 `DmdDevice.ini` positions over into each table's 10.9 settings, and the Health
+  Check lists each table's result and the reason when one was not carried over.
 - **Popper media:** kept working for both Popper and VPX 10.9's own frontend. Move never moves Popper media or PuP
   packs.
 - **Tables Popper hides** (its `IgnoreFileScan` list) are migrated too, unless you choose otherwise.
@@ -166,7 +172,7 @@ lists each missing table with the reason. A table you don't want in 10.9 can be 
 
 | Part | Used for |
 |---|---|
-| A **Windows** cabinet with **VPX 10.8** (or older) | the tables to migrate |
+| A **Windows** vPin (cabinet or desktop) with **VPX 10.8** (or older) | the tables to migrate |
 | The **VPX 10.9** release ZIP (`VPinballX-10.9.*-windows-x64-Release.zip`, BGFX x64) | step 4 can download it for you |
 | optional: **PinUP Popper** | the PinUP Popper step, Popper media, and the tables Popper hides |
 | optional: **DirectOutput** | checked, never changed |
@@ -267,8 +273,9 @@ You delete the folder yourself: rename it first, play for a while, then delete i
 
 ## 📄 Reports
 
-Step 7 downloads the scan as an **HTML** or **CSV** report matching the table on the page: every table, its notes, and
-every file it copies, links or creates.
+Step 5 downloads the scan as an **HTML** or **CSV** report matching the table on the page: every table, its notes, and
+every file it copies, links or creates. Step 6 exports the ScoreView and DMD report, and step 8 the audit report and
+the table checklist.
 
 [![Video demo of the original migrator](docs/video-thumbnail.jpg)](https://www.youtube.com/watch?v=UATYtVv6d40)
 
@@ -318,7 +325,7 @@ python migrate_vpx109.py --check-10.8-removal
 - **Safe by default:** scanning only reads, nothing is written until you migrate, and 10.8, DirectOutput and (unless
   you let step 7 do it) `PUPDatabase.db` are never changed. `VPinballX.ini` and Popper's database get a backup before every change.
 - **Close VPX and Popper** before installing, changing settings, the Popper step or the audit. The wizard checks.
-- **Not verified on every cabinet yet:** the audit's timing per table, and the Popper emulator update and the table move
+- **Not verified on every vPin yet:** the audit's timing per table, and the Popper emulator update and the table move
   against every Popper version. Move one table first and launch it from Popper. Do not run Popper's **Scan for new
   games** on the 10.9 emulator after moving tables: they are already in it, and a scan adds them a second time.
 - VPX 10.9 creates `%APPDATA%\VPinballX\10.9` at every start, even with `-PrefPath`. That's harmless.
