@@ -1,5 +1,13 @@
 # Changelog
 
+## v2026.12.21.57
+
+- VPX Health Check, **DMD positions from dmddevice.ini (10.8)** now recommends what to do with each table:
+  - A **Recommendation** column: **Migrate again** (the position was never written because the table's 10.9 `.ini` already existed, or Migrate DMD positions was off), **Leave it** (its PuP pack draws on the ScoreView, its position is off all your screens, or its own `.nix` places the DMD), or **Check on screen**.
+  - A line at the top says how many tables to migrate again, and the box's chip is **To do** only while there are some. New filter chips **To migrate** and **Leave it**.
+  - **Prepare these in step 5** switches on Migrate DMD positions and Update existing 10.9 .ini / .nix files, scans, and ticks exactly those tables; you review them and click Migrate. Step 5 says how many tables are waiting, too.
+  - The CSV / HTML export has the Recommendation column, and the HTML report lists the tables to migrate again.
+
 ## v2026.12.21.56
 
 - The installed VPX 10.9 build is read from `VPinballX_BGFX64.exe` itself (its file version, `10.9.0.7447`), so it is right after an update made by hand or outside the wizard. 2026.12.21.55 read the wizard's install record first, then `vpinball.log`, which still named the old build (for example 7328) after such an update. The install marker and the log are only used when the exe has no version. Install VPX 10.9 shows it as **10.9.0 build 7447**, and New version available / No newer version compares those build numbers.

@@ -53,6 +53,7 @@ PAGE = r"""<!doctype html>
   .stchip.st-done { color:#0d1117; background:var(--ok); border-color:var(--ok); }
   .stchip.st-changed { color:#fff; background:#c93c37; border-color:var(--err); }
   .stchip.st-todo { color:#0d1117; background:var(--warn); border-color:var(--warn); }
+  .stchip.st-idle { color:var(--muted, #8b949e); background:transparent; border-color:var(--border); }
   #summary-strip { font-size:12.5px !important; padding:5px 10px !important; margin-bottom:0 !important; }
   #banner { margin:6px 0 2px; }
   #summary-strip { margin-top:4px; display:flex; flex-wrap:wrap; gap:4px 18px; font-size:13px; padding:8px 12px; background:var(--card2); border:1px solid var(--border); border-radius:8px; margin-bottom:12px; }
@@ -578,6 +579,12 @@ async function drawMigrate(s, el, x) {
 function drawResults(el, st) {
   const tables = st.tables || [];
   if (!MIG.loaded) { MIG.sel = new Set(tables.filter(t => t.selected && !t.migrated).map(t => t.stem)); MIG.loaded = true; }
+  if (DMD_PENDING && tables.length) {  // Prepare (step 6's DMD positions): tick exactly the tables to migrate again
+    const want = DMD_PENDING; DMD_PENDING = null;
+    const can = tables.filter(t => want.has(t.stem) && !t.migrated);
+    MIG.sel = new Set(can.map(t => t.stem));
+    setTimeout(() => banner(`${can.length} of ${want.size} table(s) ticked to get their DMD position. Review them, then click Migrate.` + (can.length < want.size ? ' The others have nothing new to write: Scan again after closing VPX, or check them in step 6.' : ''), can.length ? 'ok' : 'err'), 0);
+  }
   const sum = st.scan_summary || {};
   const has = (t, tag) => (t.tags || []).includes(tag);
   const cnt = tag => tables.filter(t => has(t, tag)).length;
@@ -1033,20 +1040,29 @@ function drawPlace(el, p) {
   const lk = el.querySelector('#pl-lock');
   if (lk) lk.addEventListener('click', () => guard(async () => { await api('/api/guide/open', {id: 'unlock:place', open: false}); S.ui = S.ui || {}; S.ui['unlock:place'] = false; drawPlace(el, p); }));
 }
-let DMDF = 'all';
+let DMDF = 'all', DMD_LAST = null, DMD_PENDING = null;  // the last DMD report; the tables Prepare ticks in step 5
 function dmdHtml(d) {
   if (!d) return '';
+  DMD_LAST = d;
   const L = {migrated: ['ok', 'migrated'], check: ['warn', 'migrated, check the screen'], global: ['ok', 'covered by the global position'], kept: ['ok', 'kept on purpose'], b2s: ['ok', '3-screen B2S'], not: ['warn', 'not migrated']};
-  const c = d.counts || {}, f = d.in_file || {};
-  const todo = !d.scanned || (c.not || 0) > 0 || (c.check || 0) > 0;
+  const V = {migrate: ['stchip st-todo', 'Migrate again'], leave: ['stchip st-idle', 'Leave it'], check: ['stchip st-todo', 'Check on screen']};
+  const c = d.counts || {}, f = d.in_file || {}, tm = c.to_migrate || 0;
+  const todo = !d.scanned || tm > 0;
   const chip = todo ? '<span class="stchip st-todo" style="vertical-align:middle">To do</span>' : '<span class="stchip st-done" style="vertical-align:middle">Done</span>';
   const head = !d.scanned ? 'No scan results yet: scan your tables in step 5 to see what happened to each table\'s DMD position.'
-    : `${f.per_rom !== undefined ? `dmddevice.ini has ${f.per_rom} per-table position(s)${f.global ? ' and a global one' : ''}. ` : ''}${c.migrated || 0} migrated, ${c.check || 0} to check on screen, ${c.global || 0} covered by the global position, ${((c.kept || 0) + (c.b2s || 0))} 3-screen B2S, ${c.not || 0} not migrated.${d.option_on ? '' : ' <strong>Migrate DMD positions is off</strong> (step 5): positions are not carried over until you switch it on and migrate again.'}`;
+    : `${f.per_rom !== undefined ? `dmddevice.ini has ${f.per_rom} per-table position(s)${f.global ? ' and a global one' : ''}. ` : ''}${c.migrated || 0} migrated, ${c.check || 0} to check on screen, ${c.global || 0} covered by the global position, ${((c.kept || 0) + (c.b2s || 0))} 3-screen B2S, ${c.not || 0} not migrated.`;
+  const rec = !d.scanned ? '' : tm
+    ? `<div class="notice" style="margin:8px 0"><strong>Recommended: migrate ${tm} table${tm === 1 ? '' : 's'} again</strong> to carry ${tm === 1 ? 'its' : 'their'} 10.8 DMD position over${c.leave ? `; ${c.leave} other${c.leave === 1 ? ' is' : 's are'} fine as ${c.leave === 1 ? 'it is' : 'they are'}` : ''}.
+        <div class="row tight" style="margin-top:6px"><button type="button" id="dmd-prep" class="primary">Prepare ${tm === 1 ? 'it' : 'these ' + tm} in step 5</button><span class="small muted">Switches on Migrate DMD positions and Update existing 10.9 .ini / .nix files, scans, and ticks ${tm === 1 ? 'that table' : 'those tables'}. Nothing is written until you click Migrate there, and then only each table's [ScoreView].</span></div></div>`
+    : `<p class="small ok" style="margin:8px 0">\u2713 Nothing to migrate again.${c.leave ? ` ${c.leave} table${c.leave === 1 ? '' : 's'} without a position ${c.leave === 1 ? 'is' : 'are'} fine as ${c.leave === 1 ? 'it is' : 'they are'} (see the reasons).` : ''}</p>`;
+  const pills = [['all', 'All', (d.rows || []).length], ['migrate', 'To migrate', tm], ['leave', 'Leave it', c.leave || 0], ['migrated', 'Migrated', c.migrated || 0], ['check', 'Check on screen', c.check || 0], ['global', 'Global position', c.global || 0], ['b2s', '3-screen B2S', (c.kept || 0) + (c.b2s || 0)]];
+  const keep = x => DMDF === 'all' || (DMDF === 'migrate' || DMDF === 'leave' ? x.verdict === DMDF : x.status === DMDF || (DMDF === 'b2s' && x.status === 'kept'));
   return `<div class="decision"${todo ? ' style="border-color:var(--warn)"' : ''}><h3>DMD positions from dmddevice.ini (10.8) ${chip}</h3>
     <p class="small" style="margin:0">${head}</p>
-    ${d.scanned ? `<div class="row tight" style="margin:6px 0"><a class="btnlink" href="/api/guide/scoreview-report.csv" download><button type="button" class="btn-outline" title="Every table's DMD position result (and the ScoreView layouts) in one CSV file">Export CSV</button></a><a class="btnlink" href="/api/guide/scoreview-report.html" download><button type="button" class="btn-outline" title="The same as an HTML page">Export HTML</button></a><span class="small muted">One report with the DMD positions and the ScoreView layouts.</span></div>` : ''}
-    ${(d.rows || []).length ? `<div class="pills">${[['all', 'All', d.rows.length], ['migrated', 'Migrated', c.migrated || 0], ['check', 'Check on screen', c.check || 0], ['global', 'Global position', c.global || 0], ['b2s', '3-screen B2S', (c.kept || 0) + (c.b2s || 0)], ['not', 'Not migrated', c.not || 0]].filter(([k, , n]) => k === 'all' || n).map(([k, lab, n]) => `<button type="button" class="pill dmdf ${DMDF === k ? 'active' : ''}" data-f="${k}">${lab} (${n})</button>`).join('')}</div>` : ''}
-    ${(d.rows || []).length ? `<div style="max-height:320px;overflow:auto"><table class="fixes"><thead><tr><th>Table</th><th>ROM</th><th>Result</th></tr></thead><tbody>${d.rows.filter(x => DMDF === 'all' || x.status === DMDF || (DMDF === 'b2s' && x.status === 'kept')).map(x => `<tr><td><strong>${esc(x.table)}</strong></td><td class="kv small">${esc(x.rom)}</td><td class="small"><span class="${L[x.status][0]}">${L[x.status][1]}</span><div class="muted">${esc(x.text)}</div></td></tr>`).join('')}</tbody></table></div>` : (d.scanned ? '<p class="small muted">No table has its own DMD position in dmddevice.ini, so there was nothing to carry over.</p>' : '')}</div>`;
+    ${rec}
+    ${d.scanned ? `<div class="row tight" style="margin:6px 0"><a class="btnlink" href="/api/guide/scoreview-report.csv" download><button type="button" class="btn-outline" title="Every table's DMD position result and recommendation (and the ScoreView layouts) in one CSV file">Export CSV</button></a><a class="btnlink" href="/api/guide/scoreview-report.html" download><button type="button" class="btn-outline" title="The same as an HTML page">Export HTML</button></a><span class="small muted">One report with the DMD positions and the ScoreView layouts.</span></div>` : ''}
+    ${(d.rows || []).length ? `<div class="pills">${pills.filter(([k, , n]) => k === 'all' || n).map(([k, lab, n]) => `<button type="button" class="pill dmdf ${DMDF === k ? 'active' : ''}" data-f="${k}">${lab} (${n})</button>`).join('')}</div>` : ''}
+    ${(d.rows || []).length ? `<div style="max-height:360px;overflow:auto"><table class="fixes"><thead><tr><th>Table</th><th>ROM</th><th>Result</th><th>Recommendation</th></tr></thead><tbody>${d.rows.filter(keep).map(x => `<tr><td><strong>${esc(x.table)}</strong></td><td class="kv small">${esc(x.rom)}</td><td class="small"><span class="${L[x.status][0]}">${L[x.status][1]}</span><div class="muted">${esc(x.text)}</div></td><td class="small">${x.verdict ? `<span class="${V[x.verdict][0]}">${V[x.verdict][1]}</span><div class="muted" style="margin-top:3px">${esc(x.advice || '')}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>` : (d.scanned ? '<p class="small muted">No table has its own DMD position in dmddevice.ini, so there was nothing to carry over.</p>' : '')}</div>`;
 }
 function drawNix(el, r) {
   const ST = {ok: ['ok', '\u2713 fine'], warning: ['warn', 'shows part of it'], problem: ['err', 'VPX ignores it'], unused: ['warn', 'never loaded']};
@@ -1073,6 +1089,18 @@ function drawNix(el, r) {
       <span class="small muted">${fixable.length ? 'A misnamed layout is copied under the right name (the original stays); a table settings file is backed up before it changes. Close VPX first.' : 'Files VPX ignores are not changed: fix them by hand, at the line named, or remove them.'}</span></div></div>
     ${dmdHtml(r.dmd)}`;
   el.querySelector('#nix-again').addEventListener('click', () => guard(async () => drawNix(el, await api('/api/guide/nix-review', {}))));
+  const prep = el.querySelector('#dmd-prep');
+  if (prep) prep.addEventListener('click', () => guard(async () => {
+    const want = (r.dmd || {}).to_migrate || [];
+    const st = await migState();
+    const o = Object.assign({}, st.options || {}, {migrate_dmd_positions: true, force_dmd_ini: true});
+    await api('/api/guide/mig-options', {options: {migrate_dmd_positions: true, force_dmd_ini: true}});
+    DMD_PENDING = new Set(want);
+    await api('/api/scan', {paths: st.paths, options: o, media_only: false});
+    MIG.sel = new Set(); MIG.loaded = false;
+    await gotoStep('migrate');
+    legacyJob(async () => { await render(); });
+  }));
   el.querySelectorAll('.dmdf').forEach(b => b.addEventListener('click', () => { DMDF = b.dataset.f; const y = window.scrollY; drawNix(el, r); window.scrollTo(0, y); }));
   const fx = el.querySelector('#nix-fix');
   if (fx) fx.addEventListener('click', () => guard(async () => {
@@ -1220,6 +1248,7 @@ BODY.migrate = async (s, el, x) => {
   el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose your layout in step 3)')}</code>.</div>
     ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the vPin.</div>' : ''}
     ${remainingBox(s)}
+    ${DMD_LAST && (DMD_LAST.to_migrate || []).length ? `<div class="notice"><strong>${DMD_LAST.to_migrate.length} table(s) should be migrated again for their 10.8 DMD position</strong> (step 6, DMD positions from dmddevice.ini). Use <strong>Prepare</strong> there, or switch on Update existing 10.9 .ini / .nix files below, Scan again and tick: ${esc(DMD_LAST.to_migrate.slice(0, 6).join(', '))}${DMD_LAST.to_migrate.length > 6 ? ' and ' + (DMD_LAST.to_migrate.length - 6) + ' more' : ''}.</div>` : ''}
     ${(s.notes || []).length ? `<div class="decision"><h3>Found in your 10.8 Tables folder</h3>
       <table class="issues"><thead><tr><th>What was found</th><th>What it could cause</th><th>What to do</th></tr></thead><tbody>
       ${s.notes.map(n => `<tr><td><strong>${esc(n.issue)}</strong>${n.items && n.items.length ? `<details><summary class="small">Show ${n.items.length}${n.more ? '+' : ''}</summary><ul class="files">${n.items.map(i => `<li><code>${esc(i)}</code></li>`).join('')}${n.more ? `<li class="muted">and ${n.more} more</li>` : ''}</ul></details>` : ''}</td>

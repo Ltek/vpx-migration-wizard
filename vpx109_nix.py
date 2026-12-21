@@ -22,6 +22,7 @@ Repairs (``repair``), each after a dated backup or without touching the original
 from __future__ import annotations
 
 import configparser
+import re
 import shutil
 from datetime import datetime
 from pathlib import Path
@@ -461,9 +462,33 @@ def dmd_report(plans: list[Any], option_on: bool, in_file: dict[str, Any] | None
                     elif not dest.is_file() and getattr(tr, "status", "") == "":
                         found = [(st, t + " (planned: Migrate to write it)") if st in ("migrated", "check") else (st, t) for st, t in found]
         for st, text in found:
-            rows.append({"table": plan.stem, "rom": rom, "status": st, "text": text})
+            rows.append({"table": plan.stem, "rom": rom, "status": st, "text": text, **_verdict(st, text)})
     counts = {k: sum(1 for r in rows if r["status"] == k) for k in ("migrated", "check", "global", "kept", "b2s", "not")}
-    return {"scanned": bool(plans), "option_on": option_on, "in_file": in_file or {}, "rows": rows, "counts": counts}
+    counts["to_migrate"] = sum(1 for r in rows if r["verdict"] == "migrate")
+    counts["leave"] = sum(1 for r in rows if r["verdict"] == "leave")
+    to_migrate = sorted({r["table"] for r in rows if r["verdict"] == "migrate"}, key=str.casefold)
+    return {"scanned": bool(plans), "option_on": option_on, "in_file": in_file or {}, "rows": rows, "counts": counts,
+            "to_migrate": to_migrate}
+
+
+def _verdict(status: str, text: str) -> dict[str, str]:
+    """What to do about a DMD position row: ``migrate`` (migrate the table again), ``leave`` (fine as it is),
+    ``check`` (look at it on screen) or '' (done)."""
+
+    if status == "check":
+        return {"verdict": "check", "advice": "Migrated: check where the DMD shows when you play it (it was on another screen in 10.8)."}
+    if status != "not":
+        return {"verdict": "", "advice": ""}
+    if text.startswith("Not written:") or "Migrate DMD positions is off" in text:
+        return {"verdict": "migrate", "advice": "Migrate it again to carry its 10.8 DMD position over (Prepare, above)."}
+    if "PuP pack draws on the ScoreView" in text:
+        return {"verdict": "leave", "advice": "Leave it: VPX 10.9 shows the PuP pack on the ScoreView, so the position would not be used."}
+    m = re.search(r"pos=(-?\d+),(-?\d+) did not match any connected monitor", text)
+    if m:
+        return {"verdict": "leave", "advice": f"Leave it: its position (X {m.group(1)}, Y {m.group(2)}) is off all your screens, so it was off-screen in 10.8 too. Set the DMD in F12 if the table needs one."}
+    if "own FullDMD layout" in text:
+        return {"verdict": "leave", "advice": "Leave it: the table's own .nix layout places the DMD."}
+    return {"verdict": "check", "advice": "Check the DMD when you play it, and set it in F12 if needed."}
 
 
 NIX_LABEL = {"ok": "fine", "warning": "shows part of it", "problem": "VPX ignores it", "unused": "never loaded"}
@@ -476,13 +501,15 @@ def _report_rows(rev: dict[str, Any]) -> list[list[str]]:
     for i in rev.get("items") or []:
         res = "B2S DMD squeezed" if i["kind"] == "b2s" else NIX_LABEL.get(i["status"], i["status"])
         det = " ".join([*i["problems"], *i["notes"]] + ([f"Repair: {i['fix_text']}"] if i.get("fix") else []))
-        rows.append(["ScoreView layout", i["table"], "", Path(i["file"]).name, res, det])
+        rows.append(["ScoreView layout", i["table"], "", Path(i["file"]).name, res, "Repair" if i.get("fix") else ("" if i["status"] == "ok" else "Check"), det])
     for r in (rev.get("dmd") or {}).get("rows") or []:
-        rows.append(["DMD position", r["table"], r["rom"], "dmddevice.ini", DMD_LABEL.get(r["status"], r["status"]), r["text"]])
+        rows.append(["DMD position", r["table"], r["rom"], "dmddevice.ini", DMD_LABEL.get(r["status"], r["status"]),
+                     {"migrate": "Migrate again", "leave": "Leave it", "check": "Check on screen"}.get(r.get("verdict", ""), ""),
+                     " ".join(x for x in (r.get("advice", ""), r["text"]) if x)])
     return rows
 
 
-REPORT_HEAD = ["Section", "Table", "ROM", "File", "Result", "Details"]
+REPORT_HEAD = ["Section", "Table", "ROM", "File", "Result", "Recommendation", "Details"]
 
 
 def report_csv(rev: dict[str, Any]) -> bytes:
@@ -522,7 +549,7 @@ def report_html(rev: dict[str, Any], version: str = "") -> str:
 th,td{{border:1px solid #ccc;padding:4px 8px;text-align:left;vertical-align:top}}th{{background:#f2f2f2}}.m{{color:#666}}</style></head><body>
 <h1>ScoreView layouts and DMD positions</h1><p class=m>VPX Migration Wizard {e(version)} &middot; {e(made)} &middot; {e(str(rev.get('tables', '')))}</p>
 <h2>ScoreView layouts (.nix)</h2><p>{len(nix)} .nix layout file(s), {b2s} table(s) whose B2S draws the DMD screen itself.</p>{table("ScoreView layout")}
-<h2>DMD positions from dmddevice.ini (10.8)</h2><p>{e(dmd_line)}</p>{table("DMD position")}
+<h2>DMD positions from dmddevice.ini (10.8)</h2><p>{e(dmd_line)}</p>{f"<p><strong>Recommended: migrate {c.get('to_migrate', 0)} table(s) again</strong> to carry their DMD position over: {e(', '.join(d.get('to_migrate') or []))}.</p>" if c.get("to_migrate") else ""}{table("DMD position")}
 </body></html>"""
 
 
@@ -538,8 +565,12 @@ def self_test(core: Any) -> None:
                      _P("B", ["DmdDevice.ini has per-ROM override (1,2); needs origin"]), _P("C", ["other"])], False)
     assert [r["status"] for r in dr["rows"]] == ["migrated", "not"] and "off in step 5" in dr["rows"][1]["text"], dr
     assert dmd_report([], True)["scanned"] is False
+    assert dr["counts"]["to_migrate"] == 1 and dr["to_migrate"] == ["B"] and dr["rows"][1]["verdict"] == "migrate", dr
+    assert _verdict("not", "Not migrated. pos=9648,361 did not match any connected monitor.")["verdict"] == "leave"
+    assert _verdict("not", "Not migrated: dmddevice.ini has [x]. Its PuP pack draws on the ScoreView (screens.pup), so VPX")["verdict"] == "leave"
+    assert _verdict("not", "Not written: A.ini already existed")["verdict"] == "migrate"
     rv = {"items": [{"kind": "b2s", "table": "T", "file": "/x/T.ini", "status": "warning", "problems": ["p"], "notes": [], "fix": "f", "fix_text": "do"}], "dmd": dr, "tables": "/x"}
-    assert report_csv(rv).decode("utf-8-sig").splitlines()[0] == "Section,Table,ROM,File,Result,Details" and len(report_csv(rv).decode().splitlines()) == 4
+    assert report_csv(rv).decode("utf-8-sig").splitlines()[0] == "Section,Table,ROM,File,Result,Recommendation,Details" and len(report_csv(rv).decode().splitlines()) == 4
     assert "B2S DMD squeezed" in report_html(rv, "v") and "not migrated" in report_html(rv)
     d2 = dmd_report([_P("D", [], rom="goonies"), _P("E", [], rom="zzz")], True, keys={"goonies"})
     assert len(d2["rows"]) == 1 and d2["rows"][0]["status"] == "not" and "[goonies]" in d2["rows"][0]["text"], d2  # deselected (migrated) tables count
