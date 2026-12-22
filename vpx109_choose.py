@@ -118,8 +118,6 @@ def detect(core: Any, state: Any) -> dict[str, Any]:
 
     paths = state.paths
     src_vpx = _norm(paths.get("source_vpx", ""))
-    src_tables = _norm(paths.get("source_tables", ""))
-    popper_db = _norm(paths.get("source_popper_db", ""))
     facts: list[str] = []
 
     parent = _parent(src_vpx) if src_vpx else ""
@@ -153,13 +151,9 @@ def detect(core: Any, state: Any) -> dict[str, Any]:
     elif saved.root and saved.kind == "unified":
         unified = {"root": _norm(saved.root), "tables": lay.join_path(saved.root, "Tables")}
 
-    if src_vpx:
-        n_tables = len(list(Path(src_tables).glob('*.vpx'))) if src_tables and _exists(src_tables) else -1
-        facts.append(f"10.8 install: {src_vpx}" + (f" ({n_tables} table{'' if n_tables == 1 else 's'} in {src_tables})" if n_tables >= 0 else ""))
-    else:
+    # the 10.8 install and Popper's database are shown in step 1; here only what decides the layout
+    if not src_vpx:
         facts.append("No 10.8 install found yet (use Find the vPin first).")
-    if popper_db:
-        facts.append(f"Popper database: {popper_db}")
     if baller:
         facts.append(f"{parent} already holds your 10.8 install and PinUPSystem, so everything lives under one folder.")
 
@@ -183,11 +177,13 @@ def detect(core: Any, state: Any) -> dict[str, Any]:
         fs = core.windows_filesystem_type(probe)
     except Exception:  # noqa: BLE001 - best effort
         fs = None
+    drive: list[str] = []  # also shown in step 5, next to the migration type
     if fs:
-        facts.append(f"{drive_of(unified['root']) or 'The drive'} is {fs}" + (" (hardlinks are possible)." if fs == "NTFS" else " (hardlinks need NTFS: use Copy)."))
+        drive.append(f"{drive_of(unified['root']) or 'The drive'} is {fs}" + (" (hardlinks are possible)." if fs == "NTFS" else " (hardlinks need NTFS: use Copy)."))
     free = _free_bytes(unified["root"])
     if free is not None:
-        facts.append(f"Free space on {drive_of(unified['root']) or 'that drive'}: {free / 1024 ** 3:.1f} GB.")
+        drive.append(f"Free space on {drive_of(unified['root']) or 'that drive'}: {free / 1024 ** 3:.1f} GB.")
+    facts.extend(drive)
 
     recommended = "unified" if (baller or saved.kind == "unified" and saved.root) else "default"
     if recommended == "unified":
@@ -200,6 +196,7 @@ def detect(core: Any, state: Any) -> dict[str, Any]:
         "why": why,
         "basis": basis,
         "facts": facts,
+        "drive": drive,
         "unified": unified,
         "default": default,
         "installed_in": sorted(found),

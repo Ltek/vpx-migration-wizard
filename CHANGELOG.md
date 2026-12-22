@@ -1,5 +1,11 @@
 # Changelog
 
+## v2026.12.22.66
+
+- Migrate tables (step 5), **Migration type** locks like your layout: once you have picked a type, it locks when you leave the step (or click 🔒 Lock) and shows as one line, with the Hardlink note folded under it. **Unlock to change** asks first when tables are already migrated: a new type applies only to files migrated from now on, because files already there are not copied again; the removal check (step 9) looks at each file, so a mix works.
+- Migration type also shows the drive's file system (hardlinks need NTFS) and its free space.
+- Choose your layout (step 3): **What the wizard found on this PC** is now **Why Unified (or Default) is suggested**, always shown under the layout choice instead of folded in Details. It starts with the reason, then what led to it (one folder holding 10.8 and Popper, an existing 10.9 install or settings, the drive's file system and free space). The 10.8 install and Popper database lines are gone: step 1 shows them.
+
 ## v2026.12.22.65
 
 - Step 6 is now called **Health Check** (was VPX Health Check): it checks more than VPinballX.ini (table settings, PinMAME's default.cfg, DOF, `.nix` layouts, DMD positions and backglasses), all of it what VPX 10.9 reads when a table starts.

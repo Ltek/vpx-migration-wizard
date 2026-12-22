@@ -577,14 +577,26 @@ async function drawMigrate(s, el, x) {
   const scanned = tables.length > 0 || !!st.scan_summary;
   const sum = st.scan_summary || {};
   const mode = opts.mode || 'copy';
+  const drive = ((await api('/api/guide/layout-detect', {}).catch(() => ({}))).drive || []);
+  const hlNote = `<strong>With Hardlink, 10.8 and 10.9 share some files.</strong> Nothing is moved or broken: the table (<code>.vpx</code>), script (<code>.vbs</code>), backglass (<code>.directb2s</code>), ROMs, PuP pack videos, music and Popper media are one file with a name in each version.
+      Changing one of those files (for example editing a script for 10.9) changes it for 10.8 too, and the change may not work in 10.8. Saving a table from VPX 10.9, or replacing a file with a new download, gives 10.9 its own copy, so 10.8 keeps the old one.
+      Table settings, high scores and other files VPX changes (<code>.ini</code>, <code>.nix</code>, nvram, cfg, <code>.info</code>) are always separate copies.`;
+  const driveLine = drive.length ? `<div class="small muted" style="margin:6px 0 0">${drive.map(esc).join(' ')}</div>` : '';
+  const migrated = (S.steps.find(z => z.id === 'migrate') || {}).migrated || 0;
+  const modeLabel = (MODES.find(m => m[0] === mode) || MODES[1])[1];
+  const typeWarn = migrated ? `${migrated} table${migrated === 1 ? ' is' : 's are'} already migrated with ${modeLabel}. A new type applies only to files migrated from now on: tables already migrated keep theirs, because files already there are not copied again. The removal check (step 9) looks at each file, so a mix works. Unlock anyway?` : '';
+  const typeBox = isLocked('migtype') && migChosen()
+    ? `<div class="decision"><h3>Migration type <span class="stchip st-done" style="vertical-align:middle">Done</span> <span class="small muted" title="Locked">&#x1F512;</span></h3>
+      <div class="row tight" style="margin:0"><span><strong>${esc(modeLabel)}</strong> <span class="small muted">${esc((MODES.find(m => m[0] === mode) || MODES[1])[2])}</span></span><button type="button" class="btn-outline lk-open" data-lk="migtype" ${typeWarn ? `data-warn="${esc(typeWarn)}"` : ''}>&#x1F513; Unlock to change</button></div>
+      ${mode === 'hardlink' ? `<details style="margin-top:6px"><summary class="small"><strong>With Hardlink, 10.8 and 10.9 share some files</strong></summary><div class="small muted infoline">${hlNote.replace(/^<strong>[^<]*<\/strong>\s*/, '')}</div></details>` : ''}${driveLine}</div>`
+    : `<div class="decision"><h3>Migration type${migChosen() ? lockBtn('migtype') : ''}</h3><div class="modes">${MODES.map(([k, l, d]) => `<button type="button" class="mode ${mode === k ? 'sel' : ''}" data-mode="${k}"><strong>${l}</strong><span class="hint">${esc(d)}</span></button>`).join('')}</div>
+      ${driveLine}
+      <div class="small muted infoline">${hlNote}</div>
+      ${sum.hardlink_issue && mode === 'hardlink' ? `<div class="err small">${esc(sum.hardlink_issue)}</div>` : ''}</div>`;
   el.insertAdjacentHTML('beforeend', `
     <details class="decision advopts" ${(S.ui || {})['advopts'] ? 'open' : ''}><summary><h3 style="display:inline">Advanced Options</h3> <span class="small muted">${scanned ? 'locked to the last scan; click Scan again to change them' : 'everything is migrated unless you set an exception'}</span></summary>
       <div id="mig-opts">${optionRows(opts, scanned)}</div></details>
-    <div class="decision"><h3>Migration type</h3><div class="modes">${MODES.map(([k, l, d]) => `<button type="button" class="mode ${mode === k ? 'sel' : ''}" data-mode="${k}"><strong>${l}</strong><span class="hint">${esc(d)}</span></button>`).join('')}</div>
-      <div class="small muted infoline"><strong>With Hardlink, 10.8 and 10.9 share some files.</strong> Nothing is moved or broken: the table (<code>.vpx</code>), script (<code>.vbs</code>), backglass (<code>.directb2s</code>), ROMs, PuP pack videos, music and Popper media are one file with a name in each version.
-      Changing one of those files (for example editing a script for 10.9) changes it for 10.8 too, and the change may not work in 10.8. Saving a table from VPX 10.9, or replacing a file with a new download, gives 10.9 its own copy, so 10.8 keeps the old one.
-      Table settings, high scores and other files VPX changes (<code>.ini</code>, <code>.nix</code>, nvram, cfg, <code>.info</code>) are always separate copies.</div>
-      ${sum.hardlink_issue && mode === 'hardlink' ? `<div class="err small">${esc(sum.hardlink_issue)}</div>` : ''}</div>
+    ${typeBox}
     <div class="row"><button id="mig-scan" class="primary">${scanned ? 'Scan again' : 'Scan the tables'}</button>
       ${scanned ? '<button id="mig-reset">Clear the scan</button>' : ''}
       <span class="small muted">Scanning only reads; nothing is copied until you migrate.</span></div>`);
@@ -599,6 +611,7 @@ async function drawMigrate(s, el, x) {
     }; });
   };
   bindOpts();
+  bindLocks(el);
   el.querySelectorAll('.mode').forEach(b => b.addEventListener('click', () => guard(async () => {
     opts.mode = b.dataset.mode;
     await api('/api/set-mode', {mode: b.dataset.mode});  // kept on the server, before and after a scan
@@ -691,7 +704,9 @@ BODY.before = async (s, el, x) => {
 const isLocked = id => !!(S.ui || {})['lock:' + id];
 const saveLock = async (id, locked) => { await api('/api/guide/open', {id: 'lock:' + id, open: locked}); S.ui = S.ui || {}; S.ui['lock:' + id] = locked; };
 const setLock = (id, locked) => guard(async () => { await saveLock(id, locked); await render(); });
+const migChosen = () => !!(((S.settings || {}).mig_options) || {}).mode;  // picked by the user (not the default Copy)
 const LOCK_ON_LEAVE = {  // step -> its set-once sections, each locked on leaving the step when it is done
+  migrate: () => [['migtype', migChosen()]],
   cabinet: st => [['where', !!st.where_chosen], ['folders', !!(st.items && st.items[1] && st.items[1].done)]],
   layout: () => [['layout', !!(S.layout && S.layout.kind)]],
 };
@@ -738,12 +753,14 @@ BODY.layout = async (s, el, x) => {
     LAYOUT.kind = chosen ? chosen.kind : '';
   }
   const rec = k => k === det.recommended ? '<span class="rec">Suggested</span>' : '';
+  const whyBox = d => `<div class="decision" id="lay-why"><h3>Why ${KIND_LABEL[d.recommended] || 'this layout'} is suggested</h3><p class="small" style="margin:0">${esc(d.why)}</p>
+    ${(d.facts || []).length ? `<ul class="small" style="margin:6px 0 0;padding-left:18px">${d.facts.map(f => `<li>${esc(f)}</li>`).join('')}</ul>` : ''}</div>`;
   const laySaved = S.layout && S.layout.kind ? S.layout : null;
   if (laySaved && isLocked('layout')) {
     const warn = S.installed_version ? 'VPX 10.9 is already installed in ' + laySaved.root + '. Changing the layout now points the wizard at a different VPX folder: it does not move the install. Unlock anyway?' : '';
     el.innerHTML = lockedBox('layout', 'Your layout', `<strong>${KIND_LABEL[laySaved.kind]}</strong>: program in <code>${esc(laySaved.root)}</code>${laySaved.kind === 'default' && laySaved.tables ? `, tables in <code>${esc(laySaved.tables)}</code>` : ''}`, warn);
+    el.insertAdjacentHTML('beforeend', whyBox(det));
     bindLocks(el);
-    x.adv.innerHTML = `<div class="decision"><h3>What the wizard found on this PC</h3><ul style="margin:0;padding-left:18px">${det.facts.map(f => `<li>${esc(f)}</li>`).join('')}</ul></div>`;
     return;
   }
   el.innerHTML = `${laySaved ? `<div class="row tight" style="margin:0 0 6px"><span class="small muted">Layout saved.</span>${lockBtn('layout')}</div>` : ''}<div class="cards2">
@@ -753,10 +770,8 @@ BODY.layout = async (s, el, x) => {
         <span class="muted small">Everything under one folder: program, <code>Settings\\10.9</code> and <code>Tables</code>. One folder to back up.</span></button>
     </div>
     <div id="lay-fields"></div>
-    <div id="lay-status" class="small"></div>`;
-  x.adv.innerHTML = `<div class="decision"><h3>What the wizard found on this PC</h3><ul style="margin:0;padding-left:18px">${det.facts.map(f => `<li>${esc(f)}</li>`).join('')}</ul>
-      <p class="small muted" style="margin:8px 0 0">${esc(det.why)}</p></div>
-    <div id="lay-preview"></div>
+    <div id="lay-status" class="small"></div>` + whyBox(det);
+  x.adv.innerHTML = `<div id="lay-preview"></div>
     <p class="small">Unified is not the old "legacy" layout VPX discourages: every table still gets its own folder and settings stay per VPX version. If VPX 10.9 is already installed, choosing another layout does not move it; the next install goes to the new folders.</p>`;
   const fields = el.querySelector('#lay-fields');
   const drawFields = () => {
