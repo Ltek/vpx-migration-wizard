@@ -300,6 +300,78 @@ def dof_twice(tables_108: Path | None, app_ini: Path | None) -> dict[str, Any]:
     return out
 
 
+# --------------------------------------------------------------------------- input set up in the wrong file
+
+
+INPUT_PLAYER = re.compile(r"^(lockbar|nudge|tilt|plunger|startupwizard)", re.IGNORECASE)
+
+
+def _input_items(vals: dict[str, dict[str, str]], raw: dict[str, dict[str, str]]) -> dict[tuple[str, str], str]:
+    out: dict[tuple[str, str], str] = {}
+    for sec, keys in raw.items():
+        if sec.casefold() == "input":
+            out.update({("Input", k): v for k, v in keys.items()})
+        elif sec.casefold() == "player":
+            out.update({("Player", k): v for k, v in keys.items() if INPUT_PLAYER.match(k)})
+    return out
+
+
+def _raw(text: str) -> dict[str, dict[str, str]]:
+    """Like ``_values`` but keeps the keys' spelling (to write them back)."""
+
+    out: dict[str, dict[str, str]] = {}
+    sec = ""
+    for line in text.splitlines():
+        m = _SECTION.match(line)
+        if m:
+            sec = m.group("name").strip()
+            continue
+        k = _KEY.match(line)
+        if k:
+            out.setdefault(sec, {})[k.group("key").strip()] = k.group("val").strip()
+    return out
+
+
+def input_drift(app_ini: Path | None, pref_ini: Path | None) -> dict[str, Any]:
+    """VPX was started without -PrefPath (the exe, not VPinballX.cmd) and the input set up there (plunger, nudge,
+    buttons, lockbar) went into ``%APPDATA%\\VPinballX\\10.9\\VPinballX.ini``, not the Unified file Popper uses.
+
+    ``{found, app, pref, diffs: [{section, key, unified, appdata}]}``; only when the AppData file is the newer one."""
+
+    out: dict[str, Any] = {"found": False, "app": str(app_ini or ""), "pref": str(pref_ini or ""), "diffs": []}
+    if app_ini is None or pref_ini is None or not app_ini.is_file() or not pref_ini.is_file():
+        return out
+    try:
+        if app_ini.resolve() == pref_ini.resolve() or app_ini.stat().st_mtime <= pref_ini.stat().st_mtime:
+            return out
+        a = _input_items({}, _raw(_read(app_ini)))
+        u = {(s, k.casefold()): v for (s, k), v in _input_items({}, _raw(_read(pref_ini))).items()}
+    except OSError:
+        return out
+    diffs = [{"section": s, "key": k, "unified": u.get((s, k.casefold())), "appdata": v}
+             for (s, k), v in sorted(a.items()) if u.get((s, k.casefold())) != v and not (v == "" and u.get((s, k.casefold())) is None)]
+    out.update(found=bool(diffs), diffs=diffs)
+    return out
+
+
+def copy_input(app_ini: Path, pref_ini: Path, merge_ini_section: Any) -> dict[str, Any]:
+    """Copy the input settings that differ from the AppData file into the Unified one, after a dated backup."""
+
+    d = input_drift(app_ini, pref_ini)
+    if not d["found"]:
+        return {"changed": 0, "message": "The input settings already match."}
+    text = _read(pref_ini)
+    bak = pref_ini.with_name(f"{pref_ini.name}.bak-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+    shutil.copy2(pref_ini, bak)
+    for sec in ("Input", "Player"):
+        vals = {x["key"]: x["appdata"] for x in d["diffs"] if x["section"] == sec}
+        if vals:
+            text = merge_ini_section(text, sec, vals)
+    _write(pref_ini, text)
+    return {"changed": len(d["diffs"]), "backup": str(bak),
+            "message": f"Copied {len(d['diffs'])} input setting(s) into {pref_ini.name} (the file Popper's launch uses). Backup: {bak.name}."}
+
+
 # --------------------------------------------------------------------------- self test
 
 
@@ -333,6 +405,20 @@ def self_test() -> None:
         assert dof_twice(t108, app)["risk"]
         app.write_text("[Plugin.DOF]\nEnable = 0\n", encoding="utf-8")
         assert not dof_twice(t108, app)["risk"]
+        # input set up in the AppData file instead of the Unified one
+        import os, time
+        pref = base / "pref.ini"; appd = base / "app.ini"
+        pref.write_text("[Input]\r\nMapping.Plunger0.Position = J;517;P\r\nMapping.Plunger0.Velocity = J;512;V\r\nMapping.PlungerPos = old\r\n[Player]\r\nDayNight = 40\r\n", encoding="utf-8")
+        appd.write_text("[Input]\nMapping.Plunger0.Position = J;514;P\nMapping.Plunger0.Velocity = \nMapping.Nudge0.AccX = J;512;A\n[Player]\nLockbarWidth = 70.0\nPlayfieldWidth = 2560\n", encoding="utf-8")
+        os.utime(pref, (time.time() - 60, time.time() - 60))
+        dd = input_drift(appd, pref)
+        assert dd["found"] and {x["key"] for x in dd["diffs"]} == {"Mapping.Plunger0.Position", "Mapping.Plunger0.Velocity", "Mapping.Nudge0.AccX", "LockbarWidth"}, dd
+        import sys
+        core = sys.modules.get("migrate_vpx109") or __import__("migrate_vpx109")
+        r2 = copy_input(appd, pref, core.merge_ini_section)
+        t2 = pref.read_bytes().decode("utf-8")
+        assert r2["changed"] == 4 and "J;514;P" in t2 and "Mapping.PlungerPos = old" in t2 and "DayNight = 40" in t2 and "PlayfieldWidth" not in t2 and "\r\n" in t2, t2
+        assert not input_drift(appd, pref)["found"]  # the Unified file is the newer one now
     print("vpx109_tableini self-test passed")
 
 

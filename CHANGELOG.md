@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.22.59
+
+- VPX Health Check, Unified layout: **Input set up in the wrong settings file**. Starting `VPinballX_BGFX64.exe` (instead of `VPinballX.cmd`) makes VPX read and save `%APPDATA%\VPinballX\10.9\VPinballX.ini`, so a plunger, nudge or button setup made there never reaches the Unified file Popper launches with: the plunger works when you start VPX yourself, but not from Popper. When the AppData file is the newer one and its input settings differ, the step lists them side by side (Popper's file now, your setup) and **Backup & Copy the input settings** copies only those (`[Input]`, and the lockbar, nudge, tilt and plunger settings of `[Player]`) into the Unified file; its windows, DMD and other settings stay. A new To do item keeps the step open until they match.
+
 ## v2026.12.21.58
 
 - **Next up**, under the steps at the top of every page: the first thing still to do (the first unfinished step and its first open To do item, with its hint) and **Go there**, which opens that step and scrolls to the part to work on. Every open To do item can be clicked the same way. When a step is done, its **Next** button turns green and names the next step (**Next: Before you start →**).

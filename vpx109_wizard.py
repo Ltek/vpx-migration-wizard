@@ -162,6 +162,7 @@ CABINET_ONLY_STEPS = ("install", "settings", "popper")
 CABINET_ONLY_ACTIONS = {
     "/api/guide/dmd-brightness-reset": "Clearing DMD brightness values",
     "/api/guide/table-ini-repair": "Changing table settings files",
+    "/api/guide/input-copy": "Copying the input settings",
     "/api/guide/install-execute": "Installing VPX 10.9",
     "/api/guide/popper-apply": "Changing Popper's database",
     "/api/guide/popper-hide-old": "Hiding the old Popper emulator",
@@ -948,6 +949,9 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
             {"text": "Folders in VPinballX.ini point at your 10.9 Tables folder", "hint": "They still point at an old folder: click Fix the folders just below (a backup is made first).", "done": bool(ini and ini.is_file()) and not ini_folder_problems(ini, layout.tables), "problems": ini_folder_problems(ini, layout.tables)},
             {"text": "Settings file has no repeated or unused settings", "hint": "Clean it up below: a dated backup is made first, and nothing changes in how VPX behaves.", "done": bool(ini and ini.is_file()) and not _ini_findings(ini)},
             {"text": "Health Check has nothing left to fix", "hint": "Run the Health Check and apply the fixes it ticks for you.", "done": done},
+            {"text": "Your plunger, nudge and button setup is in the settings file Popper uses",
+             "hint": "VPX was started with VPinballX_BGFX64.exe, so the setup went into %APPDATA%\\VPinballX\\10.9. Click Copy the input settings below, and start VPX with VPinballX.cmd from now on.",
+             "done": not input_drift(paths)["found"]},
         ]
     if sid == "popper":
         db = paths.get("source_popper_db", "")
@@ -1221,6 +1225,15 @@ def vpx_version_text(paths: dict[str, str]) -> str:
 
     v = lay.installed_version(lay.layout_from_paths(paths))
     return f"{v[0]}.{v[1]}.{v[2]} build {v[3]}" if v and v[3] else ""
+
+
+def input_drift(paths: dict[str, str]) -> dict[str, Any]:
+    """Input set up with the exe (AppData settings) instead of VPinballX.cmd (the Unified file Popper uses)."""
+
+    layout = lay.layout_from_paths(paths)
+    if layout.kind != "unified" or not layout.pref_path:
+        return {"found": False, "diffs": []}
+    return tini.input_drift(lay.appdata_ini(), Path(layout.pref_path) / lay.INI_NAME)
 
 
 def beta_brightness(ini: Path | None) -> list[str]:
@@ -1721,6 +1734,17 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
 
         job.start("wizard-update", up_work)
         return {"started": True, "asset": info.get("asset")}
+    if path == "/api/guide/input-drift":
+        return input_drift(state.paths)
+    if path == "/api/guide/input-copy":
+        require_cabinet(state, path)
+        if inst.running_blockers():
+            raise ValueError("Close VPX first.")
+        layout = lay.layout_from_paths(state.paths)
+        app = lay.appdata_ini()
+        if layout.kind != "unified" or not layout.pref_path or app is None:
+            raise ValueError("Only for the Unified layout.")
+        return tini.copy_input(app, Path(layout.pref_path) / lay.INI_NAME, core.merge_ini_section)
     if path in {"/api/guide/table-ini-review", "/api/guide/table-ini-repair"}:
         tables = Path(state.paths.get("dest_tables") or "")
         vpm = Path(state.paths["source_vpinmame"]) if state.paths.get("source_vpinmame") else None

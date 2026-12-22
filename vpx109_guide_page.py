@@ -252,7 +252,7 @@ let jobTimer = null;
 let removalResult = null;
 let installPlan = null;
 let popperPlan = null;
-const CABINET_WRITES = new Set(['br-clear', 'tini-fix', 'st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
+const CABINET_WRITES = new Set(['in-copy', 'br-clear', 'tini-fix', 'st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
 const WHERE = {cabinet:'On the vPin', remote:'On a remote PC (mapped drive)', backup:'Backup copy'};
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -326,7 +326,7 @@ const ANCHORS = {
   layout: ['.cards2', '#lay-fields, #lay-status'],
   before: ['#main', '#tick-backup, #main'],
   install: ['#main', '#in-zip', '#in-preview', '#rel-box'],
-  settings: ['#st-screens', '.advbox, #st-screens', '#st-folders', '#st-clean', '#st-check'],
+  settings: ['#st-screens', '.advbox, #st-screens', '#st-folders', '#st-clean', '#st-check', '#st-input, #st-screens'],
   popper: ['#main', '#pp-keys', '#pp-check, #pp-opts', '#pp-move'],
   migrate: ['#main', '#main', '#mig-scan', '#below'],
   test: ['#main', '#below'],
@@ -930,7 +930,7 @@ BODY.settings = async (s, el, x) => {
     </div>`)
     + `
     <div class="row"><button id="st-check" class="primary">Run the VPX Health Check</button></div>`;
-  x.below.innerHTML = '<div id="st-bright"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-nix"></div><div id="st-tini"></div><div id="st-clean"></div><div id="st-out"></div>';
+  x.below.innerHTML = '<div id="st-input"></div><div id="st-bright"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-nix"></div><div id="st-tini"></div><div id="st-clean"></div><div id="st-out"></div>';
   const fitem = (s.items || []).find(i => (i.problems || []).length);
   if (fitem) {  // right under the To do list: it is the first thing to fix
     el.insertAdjacentHTML('afterbegin', '<div id="st-folders"></div>');
@@ -969,6 +969,7 @@ BODY.settings = async (s, el, x) => {
   if (probs.length) x.below.querySelector('#st-problems').innerHTML = `<div class="decision"><h3>Display settings that do not match your screens</h3><table class="issues"><thead><tr><th>Found</th><th>What to do</th></tr></thead><tbody>${probs.map(p => `<tr><td>${esc(p.what)}</td><td>${esc(p.fix)}</td></tr>`).join('')}</tbody></table></div>`;
   if (saved.screens >= 2) drawPlace(x.below.querySelector('#st-place'), await api('/api/guide/display-place-plan', {}).catch(e => ({ok: false, reason: e.message})));
   drawNix(x.below.querySelector('#st-nix'), null);
+  drawInput(x.below.querySelector('#st-input'), await api('/api/guide/input-drift', {}).catch(() => null));
   drawTini(x.below.querySelector('#st-tini'), await api('/api/guide/table-ini-review', {}).catch(() => null));
   drawClean(x.below.querySelector('#st-clean'), await api('/api/guide/ini-clean-scan', {}));
   el.querySelector('#st-check').addEventListener('click', () => guard(async () => {
@@ -1118,6 +1119,16 @@ function dmdHtml(d) {
     ${d.scanned ? `<div class="row tight" style="margin:6px 0"><a class="btnlink" href="/api/guide/scoreview-report.csv" download><button type="button" class="btn-outline" title="Every table's DMD position result and recommendation (and the ScoreView layouts) in one CSV file">Export CSV</button></a><a class="btnlink" href="/api/guide/scoreview-report.html" download><button type="button" class="btn-outline" title="The same as an HTML page">Export HTML</button></a><span class="small muted">One report with the DMD positions and the ScoreView layouts.</span></div>` : ''}
     ${(d.rows || []).length ? `<div class="pills">${pills.filter(([k, , n]) => k === 'all' || n).map(([k, lab, n]) => `<button type="button" class="pill dmdf ${DMDF === k ? 'active' : ''}" data-f="${k}">${lab} (${n})</button>`).join('')}</div>` : ''}
     ${(d.rows || []).length ? `<div style="max-height:360px;overflow:auto"><table class="fixes"><thead><tr><th>Table</th><th>ROM</th><th>Result</th><th>Recommendation</th></tr></thead><tbody>${d.rows.filter(keep).map(x => `<tr><td><strong>${esc(x.table)}</strong></td><td class="kv small">${esc(x.rom)}</td><td class="small"><span class="${L[x.status][0]}">${L[x.status][1]}</span><div class="muted">${esc(x.text)}</div></td><td class="small">${x.verdict ? `<span class="${V[x.verdict][0]}">${V[x.verdict][1]}</span><div class="muted" style="margin-top:3px">${esc(x.advice || '')}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>` : (d.scanned ? '<p class="small muted">No table has its own DMD position in dmddevice.ini, so there was nothing to carry over.</p>' : '')}</div>`;
+}
+function drawInput(el, d) {
+  if (!d || !d.found) { el.innerHTML = ''; return; }
+  const nice = v => v == null ? '<span class="muted">(not set)</span>' : v === '' ? '<span class="muted">(empty)</span>' : `<code>${esc(v)}</code>`;
+  el.innerHTML = `<div class="decision" style="border-color:var(--warn)"><h3>Input set up in the wrong settings file <span class="stchip st-todo" style="vertical-align:middle">To do</span></h3>
+    <p class="small" style="margin:0">VPX 10.9 was started with <code>VPinballX_BGFX64.exe</code> instead of <code>VPinballX.cmd</code>, so its setup (plunger, nudge, buttons) went into <code>${esc(d.app)}</code>. Popper launches VPX with <code>${esc(d.pref)}</code>, which still has the old setup: that is why the plunger or nudge can work when you start VPX yourself and not from Popper.</p>
+    <details style="margin-top:6px"><summary class="small">${d.diffs.length} setting${d.diffs.length === 1 ? '' : 's'} differ</summary><table class="fixes"><thead><tr><th>Setting</th><th>Popper's file now</th><th>Your setup</th></tr></thead><tbody>
+      ${d.diffs.map(x => `<tr><td class="kv small">[${esc(x.section)}] ${esc(x.key)}</td><td class="small">${nice(x.unified)}</td><td class="small">${nice(x.appdata)}</td></tr>`).join('')}</tbody></table></details>
+    <div class="row"><button type="button" id="in-copy" class="primary">Backup &amp; Copy the input settings</button><span class="small muted">Only these input settings change in Popper's file; its windows, DMD and other settings stay. Close VPX first. From now on start VPX with <code>VPinballX.cmd</code> (or its Desktop shortcut).</span></div></div>`;
+  el.querySelector('#in-copy').addEventListener('click', () => guard(async () => { const r = await api('/api/guide/input-copy', {}); banner(r.message, 'ok'); await render(); }));
 }
 function drawTini(el, r) {
   if (!r) { el.innerHTML = ''; return; }
