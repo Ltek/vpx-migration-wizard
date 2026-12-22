@@ -1,5 +1,11 @@
 # Changelog
 
+## v2026.12.22.60
+
+- The **Next** button is gone: **Next up** at the top already says what to do and takes you there, and the two could point at different steps. A step's border turns green when it is done; the Next up bar says so.
+- A step that was done and is no longer (something changed since) shows an amber **Needs review** chip and border, instead of a red **Changed** one.
+- **Sync VPX settings: default location → your custom location** (VPX Health Check; named more accurately: it compares VPX's default `%APPDATA%\VPinballX\10.9\VPinballX.ini` with your Unified `Settings\10.9\VPinballX.ini`, which `VPinballX.cmd`, the Desktop shortcut and Popper use) shows whenever their plunger, nudge or button settings differ, not only when the AppData file was saved last (2026.12.22.59 hid it once anything wrote to the Unified file afterwards, for example a Health Check fix). When the AppData file is the newer one it is **To do**, otherwise **Check**; **Keep the custom location as it is** closes it until the settings differ in another way.
+
 ## v2026.12.22.59
 
 - VPX Health Check, Unified layout: **Input set up in the wrong settings file**. Starting `VPinballX_BGFX64.exe` (instead of `VPinballX.cmd`) makes VPX read and save `%APPDATA%\VPinballX\10.9\VPinballX.ini`, so a plunger, nudge or button setup made there never reaches the Unified file Popper launches with: the plunger works when you start VPX yourself, but not from Popper. When the AppData file is the newer one and its input settings differ, the step lists them side by side (Popper's file now, your setup) and **Backup & Copy the input settings** copies only those (`[Input]`, and the lockbar, nudge, tilt and plunger settings of `[Player]`) into the Unified file; its windows, DMD and other settings stay. A new To do item keeps the step open until they match.

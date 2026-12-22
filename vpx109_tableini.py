@@ -336,21 +336,26 @@ def input_drift(app_ini: Path | None, pref_ini: Path | None) -> dict[str, Any]:
     """VPX was started without -PrefPath (the exe, not VPinballX.cmd) and the input set up there (plunger, nudge,
     buttons, lockbar) went into ``%APPDATA%\\VPinballX\\10.9\\VPinballX.ini``, not the Unified file Popper uses.
 
-    ``{found, app, pref, diffs: [{section, key, unified, appdata}]}``; only when the AppData file is the newer one."""
+    ``{found, newer, sig, app, pref, diffs: [{section, key, unified, appdata}]}``.  ``newer``: the AppData file was
+    saved last (the setup was most likely made there); ``sig`` identifies this set of differences (to keep them)."""
 
-    out: dict[str, Any] = {"found": False, "app": str(app_ini or ""), "pref": str(pref_ini or ""), "diffs": []}
+    out: dict[str, Any] = {"found": False, "newer": False, "sig": "", "app": str(app_ini or ""), "pref": str(pref_ini or ""), "diffs": []}
     if app_ini is None or pref_ini is None or not app_ini.is_file() or not pref_ini.is_file():
         return out
     try:
-        if app_ini.resolve() == pref_ini.resolve() or app_ini.stat().st_mtime <= pref_ini.stat().st_mtime:
+        if app_ini.resolve() == pref_ini.resolve():
             return out
+        out["newer"] = app_ini.stat().st_mtime > pref_ini.stat().st_mtime
         a = _input_items({}, _raw(_read(app_ini)))
         u = {(s, k.casefold()): v for (s, k), v in _input_items({}, _raw(_read(pref_ini))).items()}
     except OSError:
         return out
     diffs = [{"section": s, "key": k, "unified": u.get((s, k.casefold())), "appdata": v}
              for (s, k), v in sorted(a.items()) if u.get((s, k.casefold())) != v and not (v == "" and u.get((s, k.casefold())) is None)]
-    out.update(found=bool(diffs), diffs=diffs)
+    import hashlib
+
+    sig = hashlib.sha1(repr([(x["section"], x["key"], x["appdata"]) for x in diffs]).encode("utf-8")).hexdigest()[:12] if diffs else ""
+    out.update(found=bool(diffs), diffs=diffs, sig=sig)
     return out
 
 
@@ -369,7 +374,7 @@ def copy_input(app_ini: Path, pref_ini: Path, merge_ini_section: Any) -> dict[st
             text = merge_ini_section(text, sec, vals)
     _write(pref_ini, text)
     return {"changed": len(d["diffs"]), "backup": str(bak),
-            "message": f"Copied {len(d['diffs'])} input setting(s) into {pref_ini.name} (the file Popper's launch uses). Backup: {bak.name}."}
+            "message": f"Copied {len(d['diffs'])} input setting(s) from VPX's default location into your custom location ({pref_ini}). Backup: {bak.name}."}
 
 
 # --------------------------------------------------------------------------- self test
@@ -418,7 +423,10 @@ def self_test() -> None:
         r2 = copy_input(appd, pref, core.merge_ini_section)
         t2 = pref.read_bytes().decode("utf-8")
         assert r2["changed"] == 4 and "J;514;P" in t2 and "Mapping.PlungerPos = old" in t2 and "DayNight = 40" in t2 and "PlayfieldWidth" not in t2 and "\r\n" in t2, t2
-        assert not input_drift(appd, pref)["found"]  # the Unified file is the newer one now
+        assert not input_drift(appd, pref)["found"]  # copied: they match
+        appd.write_text("[Input]\nMapping.Plunger0.Position = J;999;P\n", encoding="utf-8"); os.utime(appd, (time.time() - 600, time.time() - 600))
+        d3 = input_drift(appd, pref)
+        assert d3["found"] and not d3["newer"] and d3["sig"], d3  # an older AppData file that differs: shown, but only to check
     print("vpx109_tableini self-test passed")
 
 

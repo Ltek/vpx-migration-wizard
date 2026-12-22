@@ -43,7 +43,7 @@ PAGE = r"""<!doctype html>
              border:2px solid var(--border); color:var(--text); cursor:pointer; font:inherit; display:flex; flex-direction:column; justify-content:flex-start; gap:4px; }
   .stepbtn:hover { border-color:var(--accent); }
   .stepbtn.isdone { border-color:var(--ok); }
-  .stepbtn.ischanged { border-color:var(--err); }
+  .stepbtn.ischanged { border-color:var(--warn); }
   .stepbtn:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .stepbtn[aria-current=step] { background:#1d2a3f; box-shadow:0 0 0 2px var(--accent); }
   .stepbtn .r1 { display:flex; justify-content:space-between; align-items:center; gap:6px; }
@@ -52,6 +52,7 @@ PAGE = r"""<!doctype html>
   .stchip { font-size:11px; font-weight:700; padding:1px 8px; border-radius:20px; white-space:nowrap; border:1px solid; }
   .stchip.st-done { color:#0d1117; background:var(--ok); border-color:var(--ok); }
   .stchip.st-changed { color:#fff; background:#c93c37; border-color:var(--err); }
+  .stchip.st-review { color:#0d1117; background:var(--warn); border-color:var(--warn); }
   .stchip.st-todo { color:#0d1117; background:var(--warn); border-color:var(--warn); }
   .stchip.st-idle { color:var(--muted, #8b949e); background:transparent; border-color:var(--border); }
   #summary-strip { font-size:12.5px !important; padding:5px 10px !important; margin-bottom:0 !important; }
@@ -138,7 +139,7 @@ PAGE = r"""<!doctype html>
   dialog.fsdlg::backdrop { background:rgba(0,0,0,.55); }
   .fslist { max-height:50vh; overflow:auto; border:1px solid var(--border); border-radius:6px; margin:8px 0; }
   .fsitem { padding:5px 9px; cursor:pointer; font-size:14px; } .fsitem:hover { background:#1d2a3f; }
-  .notice.changed { border-color:var(--err) !important; background:#3b1519 !important; }
+  .notice.changed { border-color:var(--warn) !important; background:#2d2610 !important; }
   .notice { padding:10px 12px; border-radius:8px; border:1px solid var(--warn); background:#2d2610; margin:10px 0; }
   .nav { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:12px; padding:10px 0; border-top:1px solid var(--border); border-bottom:1px solid var(--border); }
   .nav .spacer { flex:1; }
@@ -200,6 +201,7 @@ PAGE = r"""<!doctype html>
   #nextup .nu { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:6px 0; padding:8px 12px; border:1px solid var(--accent); border-left-width:4px; border-radius:8px; background:var(--card2); }
   #nextup .nu .lab { font-size:12px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--accent); }
   #nextup .nu .what { font-size:15px; font-weight:600; }
+  #nextup .nu .legend { margin-left:auto; font-size:12px; color:var(--muted, #8b949e); }
   #nextup .nu .hint { flex-basis:100%; font-size:13px; color:var(--muted, #8b949e); margin-top:-4px; }
   #nextup .nu.alldone { border-color:var(--ok); } #nextup .nu.alldone .lab { color:var(--ok); }
   ul.chk li.go { cursor:pointer; } ul.chk li.go:hover .it { text-decoration:underline; }
@@ -273,10 +275,10 @@ async function guard(fn) { try { banner(''); await fn(); } catch (e) { banner(e.
 const fmt = n => { let v = Number(n)||0; for (const u of ['B','KB','MB','GB','TB']) { if (v < 1024 || u === 'TB') return u === 'B' ? Math.round(v)+' B' : v.toFixed(1)+' '+u; v /= 1024; } return n+' B'; };
 
 /* ---------- wizard frame: step bar, panel, summary strip ---------- */
-const STATE_LABEL = {done:'Done', todo:'To do', attention:'Check', changed:'Changed'};
+const STATE_LABEL = {done:'Done', todo:'To do', attention:'Check', changed:'Needs review'};
 const stepNo = id => S.steps.findIndex(x => x.id === id) + 1;
 const curStep = () => S.steps.find(x => x.id === CUR);
-const chipHtml = s => s.state === 'done' && s.more ? `<span class="stchip st-todo" title="Done, and ${s.more} more table(s) can still be moved">MORE</span>` : `<span class="stchip ${s.state === 'done' ? 'st-done' : s.state === 'changed' ? 'st-changed' : 'st-todo'}" title="${esc(s.state === 'done' ? (s.manual ? 'Done (marked by you)' : 'Done') : s.state === 'changed' ? 'Was done, but something changed since' : s.state === 'attention' ? 'Needs attention' : 'To do')}">${STATE_LABEL[s.state] || s.state}</span>`;
+const chipHtml = s => s.state === 'done' && s.more ? `<span class="stchip st-todo" title="Done, and ${s.more} more table(s) can still be moved">MORE</span>` : `<span class="stchip ${s.state === 'done' ? 'st-done' : s.state === 'changed' ? 'st-review' : 'st-todo'}" title="${esc(s.state === 'done' ? (s.manual ? 'Done (marked by you)' : 'Done') : s.state === 'changed' ? 'Was done, but something changed since' : s.state === 'attention' ? 'Needs attention' : 'To do')}">${STATE_LABEL[s.state] || s.state}</span>`;
 
 function drawBar() {
   const bar = document.getElementById('bar');
@@ -356,6 +358,7 @@ function drawNextUp() {
   const what = n.item ? n.item.text : n.step.summary;
   box.innerHTML = `<div class="nu"><span class="lab">Next up</span><span class="what">Step ${stepNo(n.step.id)} &middot; ${esc(n.step.label)}: ${esc(what)}</span>
     <button type="button" id="nu-go" class="primary">${CUR === n.step.id ? 'Show me' : 'Go there'}</button>
+    <span class="legend">A step's border turns <span class="ok">green</span> when it is done. <span class="stchip st-review">Needs review</span> means it was done, but something changed since.</span>
     ${n.item && n.item.hint ? `<span class="hint">${esc(n.item.hint)}${remote ? ' (on the vPin)' : ''}</span>` : ''}</div>`;
   box.querySelector('#nu-go').addEventListener('click', () => guard(() => goItem(n.step.id, Math.max(0, n.idx))));
 }
@@ -375,15 +378,6 @@ function drawHead() {
   if (skipBox) skipBox.addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_skip', value:e.target.checked}); await render(); }));
   document.getElementById('todo').innerHTML = `<h3>To do</h3><ul class="chk">${s.items.map((i, n) => `<li class="${i.done ? 'on' : 'go'}" data-n="${n}" ${i.done ? '' : 'title="Show me where"'}><span class="mk">${i.done ? '\u2713' : '\u25CB'}</span><span><span class="it">${esc(i.text)}</span>${i.hint && !i.done ? `<span class="hint">${esc(i.hint)}</span>` : ''}</span></li>`).join('')}</ul>`;
   document.querySelectorAll('#todo li.go').forEach(li => li.addEventListener('click', () => guard(() => goItem(s.id, Number(li.dataset.n)))));
-  const nx = document.getElementById('nav-next');
-  if (nx) {
-    const ready = s.state === 'done';
-    const nxt = S.steps[S.steps.indexOf(s) + 1];
-    nx.className = ready ? 'next-go' : 'next-no';
-    nx.textContent = ready && nxt ? `Next: ${nxt.label} \u2192` : 'Next';
-    const left = (s.items.find(i => !i.done) || {}).text;
-    nx.title = ready ? 'Go to the next step' : 'Not finished yet' + (left ? ': ' + left : '');
-  }
 }
 async function drawPanel() {
   const s = curStep(), panel = document.getElementById('panel');
@@ -392,11 +386,10 @@ async function drawPanel() {
   panel.innerHTML = `<div class="phead"><div class="ptitle" id="ptitle"></div>
       <div class="todo" id="todo"></div>
       <div class="pact">
-        ${last ? '' : '<div class="r"><button id="nav-next">Next</button></div>'}
         <div class="r"><label class="small"><input type="checkbox" id="man" ${s.manual ? 'checked' : ''}> I did this another way: mark it done</label>
           <input type="text" id="man-note" placeholder="Note (optional)" ${s.manual ? '' : 'disabled'}></div>
       </div></div>
-    ${s.state === 'changed' ? `<div class="notice changed"><strong>This step was done, but something changed since.</strong> Before: ${esc((s.changed_from || 'done').replace(/\.$/, ''))}.
+    ${s.state === 'changed' ? `<div class="notice changed"><strong>Needs review: this step was done, but something changed since.</strong> Before: ${esc((s.changed_from || 'done').replace(/\.$/, ''))}.
       ${(s.changed_items || []).length ? `<div style="margin-top:4px">No longer done:</div><ul style="margin:2px 0 0;padding-left:18px">${s.changed_items.map(i => `<li><strong>${esc(i.text)}</strong>${i.hint ? ` <span class="small">${esc(i.hint)}</span>` : ''}</li>`).join('')}</ul>` : ` Now: ${esc(s.summary)}`}
       <div class="row tight" style="margin-top:6px"><button type="button" id="chg-again" class="btn-outline">Check again</button><span class="small muted">Reads the files and Popper's database again. Fix what is listed above, then check again.</span></div></div>` : ''}
     ${s.cabinet_only ? `<div class="notice">${S.where === 'remote' ? 'The wizard is running on a remote PC.' : 'The wizard is running on a backup copy.'} This step changes the vPin itself, so it is switched off here. Do it on the vPin (run the wizard there), or mark it done below if you did it another way.</div>` : ''}
@@ -406,13 +399,6 @@ async function drawPanel() {
   drawHead();
   const note = panel.querySelector('#man-note');
   note.value = s.manual ? s.summary.replace(/^Done \(by you\):?\s*/, '').replace(/\.$/, '') : '';
-  const nx = panel.querySelector('#nav-next');
-  if (nx) nx.addEventListener('click', () => {
-    const cur = curStep();
-    if (cur.state === 'done') { gotoStep(S.steps[idx + 1].id); return; }
-    const left = cur.items.filter(i => !i.done).map(i => i.text);
-    banner('Not finished yet. Still to do: ' + (left.join('; ') || 'see above') + '. Or tick "I did this another way" to go on.', 'err');
-  });
   const again = panel.querySelector('#chg-again');
   if (again) again.addEventListener('click', () => guard(async () => { await render(); banner('Checked again.', 'ok'); }));
   const man = panel.querySelector('#man');
@@ -1121,14 +1107,17 @@ function dmdHtml(d) {
     ${(d.rows || []).length ? `<div style="max-height:360px;overflow:auto"><table class="fixes"><thead><tr><th>Table</th><th>ROM</th><th>Result</th><th>Recommendation</th></tr></thead><tbody>${d.rows.filter(keep).map(x => `<tr><td><strong>${esc(x.table)}</strong></td><td class="kv small">${esc(x.rom)}</td><td class="small"><span class="${L[x.status][0]}">${L[x.status][1]}</span><div class="muted">${esc(x.text)}</div></td><td class="small">${x.verdict ? `<span class="${V[x.verdict][0]}">${V[x.verdict][1]}</span><div class="muted" style="margin-top:3px">${esc(x.advice || '')}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>` : (d.scanned ? '<p class="small muted">No table has its own DMD position in dmddevice.ini, so there was nothing to carry over.</p>' : '')}</div>`;
 }
 function drawInput(el, d) {
-  if (!d || !d.found) { el.innerHTML = ''; return; }
+  if (!d || !d.found || d.kept) { el.innerHTML = ''; return; }
   const nice = v => v == null ? '<span class="muted">(not set)</span>' : v === '' ? '<span class="muted">(empty)</span>' : `<code>${esc(v)}</code>`;
-  el.innerHTML = `<div class="decision" style="border-color:var(--warn)"><h3>Input set up in the wrong settings file <span class="stchip st-todo" style="vertical-align:middle">To do</span></h3>
-    <p class="small" style="margin:0">VPX 10.9 was started with <code>VPinballX_BGFX64.exe</code> instead of <code>VPinballX.cmd</code>, so its setup (plunger, nudge, buttons) went into <code>${esc(d.app)}</code>. Popper launches VPX with <code>${esc(d.pref)}</code>, which still has the old setup: that is why the plunger or nudge can work when you start VPX yourself and not from Popper.</p>
-    <details style="margin-top:6px"><summary class="small">${d.diffs.length} setting${d.diffs.length === 1 ? '' : 's'} differ</summary><table class="fixes"><thead><tr><th>Setting</th><th>Popper's file now</th><th>Your setup</th></tr></thead><tbody>
-      ${d.diffs.map(x => `<tr><td class="kv small">[${esc(x.section)}] ${esc(x.key)}</td><td class="small">${nice(x.unified)}</td><td class="small">${nice(x.appdata)}</td></tr>`).join('')}</tbody></table></details>
-    <div class="row"><button type="button" id="in-copy" class="primary">Backup &amp; Copy the input settings</button><span class="small muted">Only these input settings change in Popper's file; its windows, DMD and other settings stay. Close VPX first. From now on start VPX with <code>VPinballX.cmd</code> (or its Desktop shortcut).</span></div></div>`;
+  el.innerHTML = `<div class="decision" style="border-color:var(--warn)"><h3>Sync VPX settings: default location &rarr; your custom location <span class="stchip st-todo" style="vertical-align:middle">${d.newer ? 'To do' : 'Check'}</span></h3>
+    <p class="small" style="margin:0">VPX 10.9 has two settings files here. Its <strong>default location</strong> <code>${esc(d.app)}</code> is used when VPX is started without <code>-PrefPath</code> (for example <code>VPinballX_BGFX64.exe</code> on its own). Your <strong>custom location</strong> <code>${esc(d.pref)}</code> (the Unified layout) is used by <code>VPinballX.cmd</code>, the Desktop shortcut and Popper. Their plunger, nudge or button settings differ.
+      ${d.newer ? '<strong>The default-location file was saved last, so your setup is most likely there</strong>: that is why it can work when you start the exe, and not from Popper or <code>VPinballX.cmd</code>.' : 'The custom-location file was saved last. If the plunger, nudge and buttons work from Popper, keep it as it is.'}</p>
+    <table class="fixes" style="margin-top:6px"><thead><tr><th>Setting</th><th>Custom location (now)</th><th>Default location</th></tr></thead><tbody>
+      ${d.diffs.map(x => `<tr><td class="kv small">[${esc(x.section)}] ${esc(x.key)}</td><td class="small">${nice(x.unified)}</td><td class="small">${nice(x.appdata)}</td></tr>`).join('')}</tbody></table>
+    <div class="row"><button type="button" id="in-copy" class="${d.newer ? 'primary' : 'btn-outline'}">Backup &amp; Copy into the custom location</button><button type="button" id="in-keep" class="btn-outline">Keep the custom location as it is</button>
+      <span class="small muted">Copies only these input settings (<code>[Input]</code>, and the lockbar, nudge, tilt and plunger settings); the windows, DMD and other settings stay. Close VPX first. From now on start VPX with <code>VPinballX.cmd</code> (or its Desktop shortcut).</span></div></div>`;
   el.querySelector('#in-copy').addEventListener('click', () => guard(async () => { const r = await api('/api/guide/input-copy', {}); banner(r.message, 'ok'); await render(); }));
+  el.querySelector('#in-keep').addEventListener('click', () => guard(async () => { const r = await api('/api/guide/input-keep', {}); banner(r.message, 'ok'); await render(); }));
 }
 function drawTini(el, r) {
   if (!r) { el.innerHTML = ''; return; }

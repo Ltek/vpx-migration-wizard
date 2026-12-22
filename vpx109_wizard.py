@@ -949,9 +949,9 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
             {"text": "Folders in VPinballX.ini point at your 10.9 Tables folder", "hint": "They still point at an old folder: click Fix the folders just below (a backup is made first).", "done": bool(ini and ini.is_file()) and not ini_folder_problems(ini, layout.tables), "problems": ini_folder_problems(ini, layout.tables)},
             {"text": "Settings file has no repeated or unused settings", "hint": "Clean it up below: a dated backup is made first, and nothing changes in how VPX behaves.", "done": bool(ini and ini.is_file()) and not _ini_findings(ini)},
             {"text": "Health Check has nothing left to fix", "hint": "Run the Health Check and apply the fixes it ticks for you.", "done": done},
-            {"text": "Your plunger, nudge and button setup is in the settings file Popper uses",
-             "hint": "VPX was started with VPinballX_BGFX64.exe, so the setup went into %APPDATA%\\VPinballX\\10.9. Click Copy the input settings below, and start VPX with VPinballX.cmd from now on.",
-             "done": not input_drift(paths)["found"]},
+            {"text": "VPX settings synced: default location and your custom location have the same input setup",
+             "hint": "The plunger, nudge or button settings in VPX's default location (%APPDATA%\\VPinballX\\10.9, used when VPinballX_BGFX64.exe is started on its own) differ from your custom location (Settings\\10.9, used by VPinballX.cmd and Popper). Copy them across, or keep the custom location as it is, below.",
+             "done": not input_drift_open(paths, data)},
         ]
     if sid == "popper":
         db = paths.get("source_popper_db", "")
@@ -1234,6 +1234,13 @@ def input_drift(paths: dict[str, str]) -> dict[str, Any]:
     if layout.kind != "unified" or not layout.pref_path:
         return {"found": False, "diffs": []}
     return tini.input_drift(lay.appdata_ini(), Path(layout.pref_path) / lay.INI_NAME)
+
+
+def input_drift_open(paths: dict[str, str], data: dict[str, Any]) -> bool:
+    """The input settings differ and the user has not chosen to keep Popper's file as it is."""
+
+    d = input_drift(paths)
+    return bool(d["found"]) and data.get("ui", {}).get("input_keep") != d.get("sig")
 
 
 def beta_brightness(ini: Path | None) -> list[str]:
@@ -1735,7 +1742,14 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         job.start("wizard-update", up_work)
         return {"started": True, "asset": info.get("asset")}
     if path == "/api/guide/input-drift":
-        return input_drift(state.paths)
+        d = input_drift(state.paths)
+        d["kept"] = bool(d["found"]) and load_status(state).get("ui", {}).get("input_keep") == d.get("sig")
+        return d
+    if path == "/api/guide/input-keep":
+        data = load_status(state)
+        data["ui"]["input_keep"] = input_drift(state.paths).get("sig", "")
+        save_status(core, state, data)
+        return {"ok": True, "message": "Kept the custom-location settings file as it is."}
     if path == "/api/guide/input-copy":
         require_cabinet(state, path)
         if inst.running_blockers():

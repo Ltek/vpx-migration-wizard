@@ -130,9 +130,10 @@ Most of it is hands-off:
 | 8 | **Table Audit & Testing** | The checklist for each table, the after-migration checklist, the audit, and the audit report grouped by cause. |
 | 9 | **Ready to remove 10.8?** | The read-only check of what still depends on 10.8. |
 
-Each step shows **Done** (green), **To do** (yellow), **MORE** (yellow: done, with more that can be done) or **Changed** (red: it was done, and something changed since,
+Each step shows **Done** (green), **To do** (yellow), **MORE** (yellow: done, with more that can be done) or **Needs review** (amber: it was done, and something changed since,
 for example a folder moved). The **To do** list at the top of each step says what is left and what to decide.
-"Your choices so far" under the steps shows the folders and choices you've made.
+"Your choices so far" under the steps shows the folders and choices you've made, and **Next up** names the next thing
+to do; **Go there** opens that step at the right place.
 
 If some tables are migrated and others aren't, a yellow notice at the top of every page says how many, and step 5
 lists each missing table with the reason. A table you don't want in 10.9 can be **left out**.
