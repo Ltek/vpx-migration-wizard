@@ -254,7 +254,7 @@ let jobTimer = null;
 let removalResult = null;
 let installPlan = null;
 let popperPlan = null;
-const CABINET_WRITES = new Set(['pd-go', 'pd-undo', 'pd-global', 'ba-go', 'ba-undo', 'in-copy', 'br-clear', 'tini-fix', 'st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
+const CABINET_WRITES = new Set(['ml-go', 'ml-undo', 'ml-global', 'ml-install', 'pd-go', 'pd-undo', 'pd-global', 'ba-go', 'ba-undo', 'in-copy', 'br-clear', 'tini-fix', 'st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
 const WHERE = {cabinet:'On the vPin', remote:'On a remote PC (mapped drive)', backup:'Backup copy'};
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -943,7 +943,7 @@ BODY.settings = async (s, el, x) => {
       ? `Checked at ${esc(CHECKS_AT)}. Each part below shows what it found; work down the page, in this order.`
       : 'Runs every check on this page, in the order to work through them: VPinballX.ini, your screens and windows, the table settings, the ScoreView layouts and the backglasses. Reads only; nothing changes until you click a fix.'}${scanned ? '' : ' <strong>No table scan yet since the wizard started:</strong> it scans your tables first (as in step 5, with your step 5 options), which takes a moment.'}</span></div>`
     + '<div id="st-folders"></div><div id="st-input"></div><div id="st-clean"></div>' + scrHtml
-    + '<div id="st-health"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-bright"></div><div id="st-tini"></div><div id="st-pupdmd"></div><div id="st-nix"></div><div id="st-b2sart"></div>';
+    + '<div id="st-health"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-bright"></div><div id="st-tini"></div><div id="st-pupdmd"></div><div id="st-medialoop"></div><div id="st-nix"></div><div id="st-b2sart"></div>';
   x.below.innerHTML = '';
   const fitem = (s.items || []).find(i => (i.problems || []).length);
   if (fitem) {  // the first thing to fix
@@ -991,6 +991,7 @@ BODY.settings = async (s, el, x) => {
   if (saved.screens >= 2) drawPlace(q('#st-place'), await api('/api/guide/display-place-plan', {}).catch(e => ({ok: false, reason: e.message})));
   drawTini(q('#st-tini'), await api('/api/guide/table-ini-review', {}).catch(() => null));
   drawPupDmd(q('#st-pupdmd'), await api('/api/guide/pupdmd-review', {}).catch(() => null));
+  if ((S.ui || {})['labs:medialoop']) drawMediaLoop(q('#st-medialoop'), await api('/api/guide/medialoop-review', {}).catch(e => ({ok: false, reason: e.message})));
   drawNix(q('#st-nix'), CHECKS_AT ? await api('/api/guide/nix-review', {}).catch(() => null) : null);
   drawB2sArt(q('#st-b2sart'), await api('/api/guide/b2sart-review', {}).catch(() => null));
   const runChecks = rescan => guard(async () => {
@@ -998,6 +999,7 @@ BODY.settings = async (s, el, x) => {
       CHECKS_AT = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
       B2SART_SEL = null;
       PUPDMD_SEL = null;
+      MEDIALOOP_SEL = null;
       await render();
       banner('Checks done: each part below shows what it found.' + (note || ''), 'ok');
     };
@@ -1158,6 +1160,86 @@ function dmdHtml(d) {
     ${d.scanned ? `<div class="row tight" style="margin:6px 0"><a class="btnlink" href="/api/guide/scoreview-report.csv" download><button type="button" class="btn-outline" title="Every table's DMD position result and recommendation (and the ScoreView layouts) in one CSV file">Export CSV</button></a><a class="btnlink" href="/api/guide/scoreview-report.html" download><button type="button" class="btn-outline" title="The same as an HTML page">Export HTML</button></a><span class="small muted">One report with the DMD positions and the ScoreView layouts.</span></div>` : ''}
     ${(d.rows || []).length ? `<div class="pills">${pills.filter(([k, , n]) => k === 'all' || n).map(([k, lab, n]) => `<button type="button" class="pill dmdf ${DMDF === k ? 'active' : ''}" data-f="${k}">${lab} (${n})</button>`).join('')}</div>` : ''}
     ${(d.rows || []).length ? `<div style="max-height:360px;overflow:auto"><table class="fixes"><thead><tr><th>Table</th><th>ROM</th><th>Result</th><th>Recommendation</th></tr></thead><tbody>${d.rows.filter(keep).map(x => `<tr><td><strong>${esc(x.table)}</strong></td><td class="kv small">${esc(x.rom)}</td><td class="small"><span class="${L[x.status][0]}">${L[x.status][1]}</span><div class="muted">${esc(x.text)}</div></td><td class="small">${x.verdict ? `<span class="${V[x.verdict][0]}">${V[x.verdict][1]}</span><div class="muted" style="margin-top:3px">${esc(x.advice || '')}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>` : (d.scanned ? '<p class="small muted">No table has its own DMD position in dmddevice.ini, so there was nothing to carry over.</p>' : '')}</div>`;
+}
+// Hidden test feature: the MediaLoop section shows after Ctrl+Alt+L (and hides again); kept in the status file
+document.addEventListener('keydown', e => {
+  if (!(e.ctrlKey && e.altKey && e.code === 'KeyL') || e.repeat) return;
+  e.preventDefault();
+  guard(async () => {
+    const on = !(S.ui || {})['labs:medialoop'];
+    await api('/api/guide/open', {id: 'labs:medialoop', open: on});
+    S.ui = S.ui || {}; S.ui['labs:medialoop'] = on;
+    banner(on ? 'MediaLoop test section shown (Health Check). Ctrl+Alt+L hides it.' : 'MediaLoop test section hidden.', 'ok');
+    if (CUR === 'settings') await render();
+  });
+});
+let MEDIALOOP_SEL = null, MEDIALOOP_ONLINE = null;
+function drawMediaLoop(el, r) {
+  if (!r) { el.innerHTML = ''; return; }
+  const head = `<h3>DMD &amp; FullDMD: tables without a PuP pack (MediaLoop) <span class="stchip st-idle" style="vertical-align:middle">Test</span> <span class="small muted" style="text-transform:none;letter-spacing:0">hidden section: Ctrl+Alt+L</span></h3>`;
+  const pi = r.plugin || {}, on = MEDIALOOP_ONLINE;
+  const newer = on && on.version && (!pi.version || on.version.split('.').map(Number).join('.') !== pi.version.split('.').map(Number).join('.'));
+  const plugRow = `<div class="tini"><div class="row tight" style="margin:0"><span><strong>MediaLoop plugin:</strong> ${pi.installed ? `installed, version ${esc(pi.version || '?')} <span class="small muted">(${esc(pi.folder)})</span>` : '<span class="warn">not installed</span>'}${on ? ` <span class="small muted">&middot; newest on GitHub: ${esc(on.version)}</span>` : ''}</span>
+      <button type="button" id="ml-online" class="btn-outline small-btn">Check GitHub</button>
+      ${on && (newer || !pi.installed) ? `<button type="button" id="ml-install" class="primary small-btn">${pi.installed ? 'Update' : 'Install'} MediaLoop ${esc(on.version)}</button>` : ''}</div>
+      <div class="small muted" style="margin-top:4px">From the release-files branch of Ltek/vpx-medialoop, into VPX's <code>plugins\\medialoop</code>; an existing copy moves to <code>_previous</code>. Close VPX first.</div></div>`;
+  if (!r.ok) { el.innerHTML = `<div class="decision">${head}${plugRow}<p class="small muted" style="margin:8px 0 0">${esc(r.reason || '')}</p></div>`; bindML(el, r); return; }
+  const fix = r.fix || [], good = r.good || [], other = r.other || [], applied = r.applied || [], g = r.global;
+  if (MEDIALOOP_SEL === null) MEDIALOOP_SEL = new Set(fix.map(x => x.table));
+  const todo = fix.length + (g && g.needs ? 1 : 0);
+  const plan = x => [x.plan.remove ? 'make the DMD screen whole (remove the window lines)' : '', x.plan.dmd ? `ScoreView.DMD = ${x.plan.dmd}` : '', x.plan.none ? 'ScoreView = none (MediaLoop steps aside)' : ''].filter(Boolean).join('; ');
+  el.innerHTML = `<div class="decision"${todo ? ' style="border-color:var(--warn)"' : ''}>${head}
+    <p class="small" style="margin:0">For tables without a PuP pack on the DMD screen: MediaLoop loops the table's <code>medias\\(ScoreView)</code> video (Popper's FullDMD video) on the whole DMD screen, with the live DMD where your 10.8 <code>DmdDevice.ini</code> put it.</p>
+    <details class="adv" style="margin-top:10px"><summary>More info</summary><div class="small"><ul style="margin:4px 0 0;padding-left:18px">
+      <li>MediaLoop reads <code>[Plugin.MediaLoop]</code> in the table's own <code>.ini</code> itself, so it works the same from Popper and from VPX's table menu.</li>
+      <li><strong>Whole screen:</strong> the DMD-window lines in the table's <code>.ini</code> are removed; <strong>the DMD's place:</strong> <code>ScoreView.DMD</code> from the table's <code>DmdDevice.ini</code> section, else <code>[virtualdmd]</code>.</li>
+      <li>Tables whose DMD screen belongs to B2S (backglass art, a self-contained B2S DMD) or to their own <code>.nix</code> layout get <code>ScoreView = none</code>.</li>
+      <li>Tables without a <code>(ScoreView)</code> video keep their DMD window. Segment (alphanumeric) tables are left to Nixie by MediaLoop itself.</li>
+      <li>Globally: <code>[Plugin.MediaLoop] Enable = 1</code> and <code>[ScoreView] Priority.MediaLoop = 35</code> (above Nixie 30, below PuP).</li>
+      <li>Each table's <code>.ini</code> is copied to <code>vpxwiz-backup</code> first; <strong>Put ticked back as before</strong> undoes it.</li></ul></div></details>
+    ${plugRow}
+    ${g && g.needs ? `<div class="tini"><strong>VPinballX.ini:</strong> <span class="small">${Object.entries(g.updates).map(([sec, kv]) => `[${esc(sec)}] ` + Object.entries(kv).map(([k, v]) => `${esc(k)} = ${esc(v)}`).join(', ')).join('; ')}</span>
+      <div class="row tight"><button type="button" id="ml-global" class="primary">Backup &amp; Switch MediaLoop on</button><span class="small muted">Close VPX first.</span></div></div>` : ''}
+    ${g && g.pup_below ? `<p class="small warn" style="margin:6px 0 0">[ScoreView] Priority.PUP (${g.pup}) is not above MediaLoop's 35: fix it in the PuP section above first, or MediaLoop covers PuP FullDMD videos.</p>` : ''}
+    ${fix.length ? `<div class="tini"><div class="row tight" style="margin:0"><strong>${fix.length} table${fix.length === 1 ? '' : 's'} to change</strong><button type="button" class="btn-outline small-btn" id="ml-all">Tick all</button><button type="button" class="btn-outline small-btn" id="ml-none">Untick all</button></div>
+      <div style="max-height:360px;overflow:auto"><table class="fixes"><thead><tr><th></th><th>Table</th><th>Found</th><th>Change</th></tr></thead><tbody>
+      ${fix.map(x => `<tr><td class="ck"><input type="checkbox" class="mlchk" data-t="${esc(x.table)}" ${MEDIALOOP_SEL.has(x.table) ? 'checked' : ''}></td><td><strong>${esc(x.table)}</strong>${x.media ? `<div class="small muted">${esc(x.media)}</div>` : ''}</td>
+        <td class="small">${x.issues.map(i => `<div>${esc(i)}</div>`).join('')}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}</td><td class="small">${plan(x)}${x.from ? `<div class="muted">${esc(x.from)}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>
+      <div class="row"><button type="button" id="ml-go" class="primary">Backup &amp; Change ticked</button><span class="small muted">Close VPX first.</span></div></div>` : ''}
+    ${good.length ? `<details class="tini"><summary class="small"><strong>${good.length} table${good.length === 1 ? ' is' : 's are'} set up</strong></summary>
+      <ul class="small files">${good.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${x.why ? esc(x.why) + ': MediaLoop steps aside' : 'DMD at ' + esc(x.have || 'auto')}${x.note ? ' &middot; ' + esc(x.note) : ''}</span></li>`).join('')}</ul></details>` : ''}
+    ${other.length ? `<details class="tini"><summary class="small"><strong>${other.length} table${other.length === 1 ? '' : 's'} not changed</strong></summary>
+      <ul class="small files">${other.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${esc(x.why)}</span></li>`).join('')}</ul></details>` : ''}
+    ${applied.length ? `<div class="tini"><strong>${applied.length} table${applied.length === 1 ? '' : 's'} changed for MediaLoop</strong>
+      <ul class="small files">${applied.map(x => `<li><label><input type="checkbox" class="mlundo" data-t="${esc(x.table)}"> ${esc(x.table)}</label></li>`).join('')}</ul>
+      <div class="row tight"><button type="button" id="ml-undo" class="btn-outline">Put ticked back as before</button><span class="small muted">Restores each table's .ini from <code>vpxwiz-backup</code>.</span></div></div>` : ''}
+  </div>`;
+  bindML(el, r);
+}
+function bindML(el, r) {
+  const fix = (r && r.fix) || [];
+  const again = async () => { MEDIALOOP_SEL = null; drawMediaLoop(el, await api('/api/guide/medialoop-review', {}).catch(e => ({ok: false, reason: e.message}))); };
+  el.querySelectorAll('.mlchk').forEach(c => c.addEventListener('change', () => { c.checked ? MEDIALOOP_SEL.add(c.dataset.t) : MEDIALOOP_SEL.delete(c.dataset.t); }));
+  const all = el.querySelector('#ml-all'); if (all) all.addEventListener('click', () => { MEDIALOOP_SEL = new Set(fix.map(x => x.table)); drawMediaLoop(el, r); });
+  const none = el.querySelector('#ml-none'); if (none) none.addEventListener('click', () => { MEDIALOOP_SEL = new Set(); drawMediaLoop(el, r); });
+  const onl = el.querySelector('#ml-online');
+  if (onl) onl.addEventListener('click', () => guard(async () => { MEDIALOOP_ONLINE = await api('/api/guide/medialoop-online', {}); drawMediaLoop(el, r); }));
+  const ins = el.querySelector('#ml-install');
+  if (ins) ins.addEventListener('click', () => guard(async () => { const res = await api('/api/guide/medialoop-install', {}); banner(res.message, 'ok'); await again(); }));
+  const gb = el.querySelector('#ml-global');
+  if (gb) gb.addEventListener('click', () => guard(async () => { const res = await api('/api/guide/medialoop-global', {}); banner(res.message, 'ok'); await again(); }));
+  const go = el.querySelector('#ml-go');
+  if (go) go.addEventListener('click', () => guard(async () => {
+    const t = [...MEDIALOOP_SEL].filter(x => fix.some(o => o.table === x));
+    if (!t.length) { banner('Tick at least one table.', 'err'); return; }
+    const res = await api('/api/guide/medialoop-apply', {tables: t}); banner(res.message, 'ok'); await again();
+  }));
+  const un = el.querySelector('#ml-undo');
+  if (un) un.addEventListener('click', () => guard(async () => {
+    const t = [...el.querySelectorAll('.mlundo:checked')].map(c => c.dataset.t);
+    if (!t.length) { banner('Tick at least one table to put back.', 'err'); return; }
+    const res = await api('/api/guide/medialoop-undo', {tables: t}); banner(res.message, 'ok'); await again();
+  }));
 }
 let PUPDMD_SEL = null;
 function drawPupDmd(el, r) {

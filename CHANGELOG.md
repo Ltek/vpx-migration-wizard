@@ -1,5 +1,12 @@
 # Changelog
 
+## v2026.12.22.68
+
+- Health Check, hidden test section **DMD & FullDMD: tables without a PuP pack (MediaLoop)**, shown and hidden with **Ctrl+Alt+L** on the guide page (remembered in the status file; its buttons are refused while it is hidden). For the MediaLoop plugin (Ltek/vpx-medialoop, not released yet):
+  - **Install / Update MediaLoop** from the release-files branch of Ltek/vpx-medialoop into VPX's `plugins\medialoop` (the ZIP is checked first; an existing copy moves to `_previous`, not inside `plugins`, where VPX would load it twice). **Check GitHub** shows the newest version.
+  - **Backup & Switch MediaLoop on**: `[Plugin.MediaLoop] Enable = 1` and `[ScoreView] Priority.MediaLoop = 35`; a warning when `Priority.PUP` is not above it.
+  - Per table without a PuP pack on the DMD screen, with a `(ScoreView)` video: the DMD-window lines are removed from its `.ini` and `[Plugin.MediaLoop] ScoreView.DMD` is set from its `DmdDevice.ini` section (else `[virtualdmd]`). Tables whose DMD screen belongs to B2S (`Priority.B2S` 40 or more) or to their own `.nix` get `ScoreView = none`. Tables without a `(ScoreView)` video are listed and keep their DMD window. Backups in `vpxwiz-backup`; **Put ticked back as before** undoes it.
+
 ## v2026.12.22.67
 
 - Health Check, new section **DMD & FullDMD: tables with a PuP pack**. For each migrated table whose PuP pack draws the DMD screen (an active FullDMD screen 5 or DMD screen 1), it checks and, after a backup, fixes:
