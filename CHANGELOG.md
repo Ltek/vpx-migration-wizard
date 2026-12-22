@@ -1,5 +1,12 @@
 # Changelog
 
+## v2026.12.22.69
+
+- **On start, the wizard checks GitHub for a newer VPX 10.9 build** than the installed one. If there is one, a notice at the top names it (for example RC2, build 7468) with **Download & Install**, **Show me** (step 4) and **What's new**.
+- **Download & Install** (in that notice and in Install VPX 10.9, next to the version info): after one confirmation, it downloads the release from GitHub, checks it (the SHA-256 against GitHub's) and its install plan, and installs it. Settings and tables are kept; replaced program files move to `_previous`. A plan with a problem stops there and opens step 4. **Download only** keeps the old way (you review the plan and install it yourself).
+- VPinballX.ini settings to fix, **ScoreView Renderer Priorities** now sets `Priority.PUP = 45` (was 10), above Nixie (30) and B2S (20). PuP only takes the DMD screen when the table's PuP pack uses it, and VPX 10.9 RC1 ignores a table's own priorities when it is started from VPX's table menu. Before, this fix and the PuP repair's global priority undid each other, which reopened the Health Check.
+- The Health Check's status says which VPinballX.ini fixes are open (for example "VPinballX.ini needs 1 recommended fix: ScoreView Renderer Priorities"), and so does its To do item. The **Needs review** box reads more plainly: what changed, the items open again, and Check again.
+
 ## v2026.12.22.68
 
 - Health Check, hidden test section **DMD & FullDMD: tables without a PuP pack (MediaLoop)**, shown and hidden with **Ctrl+Alt+L** on the guide page (remembered in the status file; its buttons are refused while it is hidden). For the MediaLoop plugin (Ltek/vpx-medialoop, not released yet):

@@ -832,13 +832,15 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
                 v = verdicts.get(fx.id, {}).get("verdict")
                 return v == "recommended" if v else fx.tier == 1
 
-            pending = sum(1 for fx in chk.fixes if fx.needs_fix and wanted(fx))
-            pending += len(ini_folder_problems(ini, layout.tables))
+            pend_names = [re.sub(r"\s*\(.*\)\s*$", "", fx.title) for fx in chk.fixes if fx.needs_fix and wanted(fx)]
+            pending = len(pend_names) + len(ini_folder_problems(ini, layout.tables))
         except Exception:  # noqa: BLE001 - a broken file must not break the guide
-            pending = 0
+            pending, pend_names = 0, []
         out.append(
             _step("settings", "done" if pending == 0 else "attention",
-                  "Settings file is good." if pending == 0 else f"{pending} recommended fix(es) in the Health Check.")
+                  "Settings file is good." if pending == 0
+                  else f"VPinballX.ini needs {pending} recommended fix{'' if pending == 1 else 'es'}" + (f": {', '.join(pend_names)}." if pend_names else "."),
+                  pending_fixes=pend_names)
         )
     else:
         out.append(_step("settings", "todo", "No settings file yet (the install creates it)." if layout.kind == "unified" else "No settings file yet: start VPX 10.9 once (the install creates it from your 10.8 settings)."))
@@ -963,7 +965,9 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
              "done": not input_drift_open(paths, data)},
             {"text": "Settings file has no repeated or unused settings", "hint": "Clean it up below: a dated backup is made first, and nothing changes in how VPX behaves.", "done": bool(ini and ini.is_file()) and not _ini_findings(ini)},
             {"text": "Your screens confirmed", "hint": "Check the screens the wizard found and pick your setup below. The checks after it then only recommend what fits it.", "done": bool((cfg.get("display") or {}).get("screens"))},
-            {"text": "VPinballX.ini has nothing left to fix", "hint": "Click Run Checks at the top, then apply the fixes ticked for you under VPinballX.ini settings to fix.", "done": done},
+            {"text": "VPinballX.ini has nothing left to fix",
+             "hint": (f"To fix now: {', '.join(step.get('pending_fixes') or [])}. " if step.get("pending_fixes") else "")
+                     + "Click Run Checks at the top, then Apply ticked fixes under VPinballX.ini settings to fix.", "done": done},
         ]
     if sid == "popper":
         db = paths.get("source_popper_db", "")

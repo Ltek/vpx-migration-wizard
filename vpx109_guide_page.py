@@ -208,6 +208,7 @@ PAGE = r"""<!doctype html>
   .flash { outline:3px solid var(--warn); outline-offset:3px; transition:outline-color 1.2s; }
   button.next-go { background:var(--ok); border-color:var(--ok); color:#0d1117; font-weight:700; }
   #migwarn .notice, #popwarn .notice { margin:6px 0; cursor:pointer; }
+  #vpxupd .notice { margin:6px 0; }
   [hidden] { display:none !important; }
   .finding { margin:8px 0; }
   details.pathbox > summary { cursor:pointer; list-style:revert; } details.pathbox[open] > summary { margin-bottom:6px; }
@@ -237,7 +238,7 @@ PAGE = r"""<!doctype html>
   <nav id="bar" aria-label="Wizard steps"></nav>
   <div id="summary-strip"></div>
   <div id="nextup"></div>
-  <div id="migwarn"></div><div id="popwarn"></div>
+  <div id="vpxupd"></div><div id="migwarn"></div><div id="popwarn"></div>
   <div id="banner"></div>
 </header>
 <section id="panel" aria-live="polite"></section>
@@ -254,7 +255,7 @@ let jobTimer = null;
 let removalResult = null;
 let installPlan = null;
 let popperPlan = null;
-const CABINET_WRITES = new Set(['ml-go', 'ml-undo', 'ml-global', 'ml-install', 'pd-go', 'pd-undo', 'pd-global', 'ba-go', 'ba-undo', 'in-copy', 'br-clear', 'tini-fix', 'st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
+const CABINET_WRITES = new Set(['rel-dlin', 'vpxupd-go', 'ml-go', 'ml-undo', 'ml-global', 'ml-install', 'pd-go', 'pd-undo', 'pd-global', 'ba-go', 'ba-undo', 'in-copy', 'br-clear', 'tini-fix', 'st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
 const WHERE = {cabinet:'On the vPin', remote:'On a remote PC (mapped drive)', backup:'Backup copy'};
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -389,9 +390,9 @@ async function drawPanel() {
         <div class="r"><label class="small"><input type="checkbox" id="man" ${s.manual ? 'checked' : ''}> I did this another way: mark it done</label>
           <input type="text" id="man-note" placeholder="Note (optional)" ${s.manual ? '' : 'disabled'}></div>
       </div></div>
-    ${s.state === 'changed' ? `<div class="notice changed"><strong>Needs review: this step was done, but something changed since.</strong> Before: ${esc((s.changed_from || 'done').replace(/\.$/, ''))}.
-      ${(s.changed_items || []).length ? `<div style="margin-top:4px">No longer done:</div><ul style="margin:2px 0 0;padding-left:18px">${s.changed_items.map(i => `<li><strong>${esc(i.text)}</strong>${i.hint ? ` <span class="small">${esc(i.hint)}</span>` : ''}</li>`).join('')}</ul>` : ` Now: ${esc(s.summary)}`}
-      <div class="row tight" style="margin-top:6px"><button type="button" id="chg-again" class="btn-outline">Check again</button><span class="small muted">Reads the files and Popper's database again. Fix what is listed above, then check again.</span></div></div>` : ''}
+    ${s.state === 'changed' ? `<div class="notice changed"><strong>Needs review:</strong> this step was done, but a file has changed since${(s.changed_items || []).length ? ' and these items are open again' : ''}.
+      ${(s.changed_items || []).length ? `<ul style="margin:4px 0 0;padding-left:18px">${s.changed_items.map(i => `<li><strong>${esc(i.text)}</strong>${i.hint ? ` <span class="small">${esc(i.hint)}</span>` : ''}</li>`).join('')}</ul>` : `<div style="margin-top:4px">Now: ${esc(s.summary)}</div>`}
+      <div class="row tight" style="margin-top:6px"><button type="button" id="chg-again" class="btn-outline">Check again</button><span class="small muted">After fixing the items above, this reads the files and Popper's database again.</span></div></div>` : ''}
     ${s.cabinet_only ? `<div class="notice">${S.where === 'remote' ? 'The wizard is running on a remote PC.' : 'The wizard is running on a backup copy.'} This step changes the vPin itself, so it is switched off here. Do it on the vPin (run the wizard there), or mark it done below if you did it another way.</div>` : ''}
     <details class="adv" id="adv" ${advOpen ? 'open' : ''}><summary>Details</summary><div id="adv-body"></div></details>
     <div class="main" id="main"></div>
@@ -437,6 +438,42 @@ async function render() {
     CUR = S.steps.some(s => s.id === S.current) ? S.current : (S.steps.find(s => s.state !== 'done') || S.steps[0]).id;
   }
   drawBar(); drawSummary(); drawNextUp(); await drawPanel();
+  if (!VPXUPD_CHECKED) { VPXUPD_CHECKED = true; checkVpxUpdate(); }
+}
+// On start: is a newer VPX 10.9 build on GitHub than the installed one?
+let VPXUPD_CHECKED = false;
+function checkVpxUpdate() {
+  api('/api/guide/release-info', {}).then(r => {
+    const box = document.getElementById('vpxupd');
+    if (!box || !r || r.error || !r.installed_build || r.newer !== true) return;
+    box.innerHTML = `<div class="notice"><strong>A newer VPX 10.9 is available:</strong> ${esc(r.name || r.tag)} (build ${r.release_build}). You have build ${r.installed_build}.
+      <div class="row tight" style="margin-top:6px"><button type="button" id="vpxupd-go" class="primary">Download &amp; Install</button><button type="button" id="vpxupd-show" class="btn-outline">Show me (step ${stepNo('install')})</button>
+      <a href="${esc(r.page)}" target="_blank" rel="noopener">What's new</a><button type="button" id="vpxupd-x" class="btn-outline small-btn" style="margin-left:auto">Later</button></div></div>`;
+    box.querySelector('#vpxupd-go').addEventListener('click', () => downloadAndInstall(r));
+    box.querySelector('#vpxupd-show').addEventListener('click', () => guard(() => gotoStep('install')));
+    box.querySelector('#vpxupd-x').addEventListener('click', () => { box.innerHTML = ''; });
+  }).catch(() => {});
+}
+// Download the newest release from GitHub, review its install plan, and install it (after one confirmation)
+function downloadAndInstall(r) {
+  const root = (S.layout && S.layout.root) || S.paths.vpx109_root || '';
+  if (!root) { banner('Choose your layout first (step 3).', 'err'); return; }
+  if (!confirm(`Download ${r.name || r.tag} from GitHub and install it into ${root}?\n\nYour settings and tables are kept; the program files it replaces move to _previous. Close VPX and Popper first.`)) return;
+  guard(async () => {
+    await api('/api/guide/download', {});
+    watchJob(async j => {
+      const zip = j && j.result && j.result.path;
+      if (!zip) { banner('The download did not finish.', 'err'); return; }
+      const plan = await api('/api/guide/install-plan', {root, zip_path: zip, verify: true});
+      if (!plan.ok || (plan.errors || []).length) {
+        installPlan = plan; await gotoStep('install');
+        banner('Downloaded, but the install plan has a problem: see step ' + stepNo('install') + '.', 'err');
+        return;
+      }
+      await api('/api/guide/install-execute', {root, zip_path: zip, verify: true, confirm: true});
+      watchJob(async () => { document.getElementById('vpxupd').innerHTML = ''; installPlan = null; await render(); banner(`Installed ${r.name || r.tag}.`, 'ok'); });
+    });
+  });
 }
 /* ---------- native scan & migrate (steps 1 and 5): the migrator's own API ---------- */
 const OPT_GROUPS = __OPTGROUPS__;
@@ -877,11 +914,13 @@ BODY.install = async (s, el, x) => {
       </div>
       ${ib && ib < rc ? `<p class="warn" style="margin:12px 0 0">Build ${ib} is older than ${rc} (the Release Candidate). ${rc} fixes Popper's keys (no more low-level keyboard mode), stops the backglass and DMD windows stalling the playfield, and brings the new DMD look. Update to it.</p>` : ''}
       <div class="relstat"><span class="st ${stat[0]}">${stat[1]}</span>
-        <button id="rel-dl" class="${newer ? 'dl-go' : 'dl-idle'}" title="${newer ? 'Download the newest build from GitHub' : 'You have the newest build; this downloads it again'}">Download it for me</button>
+        ${have && newer ? `<button id="rel-dlin" class="primary" title="Download the newest build, check its install plan and install it, after one confirmation">Download &amp; Install</button>` : ''}
+        <button id="rel-dl" class="${newer && !have ? 'dl-go' : 'dl-idle'}" title="${newer ? 'Download the newest build from GitHub; you review the plan and install it below' : 'You have the newest build; this downloads it again'}">${have && newer ? 'Download only' : 'Download it for me'}</button>
         <a href="${esc(r.page)}" target="_blank" rel="noopener">Release page</a>
         <span class="spacer"></span><button type="button" id="rel-refresh" class="btn-outline" title="Read the installed VPinballX_BGFX64.exe and GitHub's newest release again (after you updated VPX by hand, for example)">&#x21BB; Refresh version info</button></div>`;
     box.querySelector('#rel-refresh').addEventListener('click', () => guard(async () => { await api('/api/guide/release-info', {fresh: true}); await render(); banner('Version info read again.', 'ok'); }));
     box.querySelector('#rel-dl').addEventListener('click', () => guard(async () => { await api('/api/guide/download', {}); watchJob(async () => { installPlan = null; await render(); }); }));
+    const dlin = box.querySelector('#rel-dlin'); if (dlin) dlin.addEventListener('click', () => downloadAndInstall(r));
   }).catch(() => {});
 };
 

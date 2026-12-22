@@ -4094,17 +4094,19 @@ def inspect_vpx109_ini(
     fixes.append(
         _make_fix(
             "scoreview_priorities",
-            "ScoreView Renderer Priorities (Nixie=30, B2S=20, PUP=10, Frontend=0)",
+            "ScoreView Renderer Priorities (PUP=45, Nixie=30, B2S=20, Frontend=0)",
             1,
             "ScoreView",
             {
                 "Priority.Nixie": "30",
                 "Priority.B2S": "20",
-                "Priority.PUP": "10",
+                "Priority.PUP": "45",
                 "Priority.VPX.Frontend": "0",
             },
             "Keeps PinMAME/FlexDMD DMDs visible on 2-screen and frame-only 3-screen B2S tables; "
-            "self-contained 3-screen B2S tables (like Taxi/Diner) override with per-table Priority.B2S = 40.",
+            "self-contained 3-screen B2S tables (like Taxi/Diner) override with per-table Priority.B2S = 40. "
+            "PuP is above them all: it only takes the DMD screen when the table's PuP pack uses it, and VPX 10.9 RC1 "
+            "ignores a table's own priorities when the table is started from VPX's table menu.",
         )
     )
 
@@ -8379,7 +8381,7 @@ def write_html_report(
         ),
         (
             "configure-scoreview",
-            f"<strong>Set Display &amp; Renderer Priorities once globally (Windowed ScoreView):</strong> VPX 10.9 renders PinMAME, FlexDMD, and 3-screen B2S DMDs through its built-in <strong>ScoreView</strong> window (not Freezy's <code>DmdDevice.ini</code>). Launch a B2S table, press <strong>F12</strong> (so <strong>B2S Backglass &amp; FullDMD</strong> appears), keep ScoreView in <strong>Windowed</strong> mode, and set global <strong>Renderer priorities</strong>: <strong>ScoreView</strong> (<code>Nixie = 30</code>, <code>B2S = 20</code>, <code>PUP = 10</code>, <code>Frontend = 0</code>; self-contained 3-screen B2S tables like Taxi/Diner get per-table <code>Priority.B2S = 40</code>), <strong>Backglass</strong> (<code>PUP = 30</code>, <code>B2S = 20</code>, <code>Nixie = 10</code>, <code>Frontend = 0</code> so Frontend images never cover live B2S/PUP backglasses), and <strong>Topper</strong> (<code>PUP = 20</code>, <code>Nixie = 10</code>, <code>Frontend = 0</code>). <strong>Save globally</strong> to <code>VPinballX.ini</code>.{dmd_note}",
+            f"<strong>Set Display &amp; Renderer Priorities once globally (Windowed ScoreView):</strong> VPX 10.9 renders PinMAME, FlexDMD, and 3-screen B2S DMDs through its built-in <strong>ScoreView</strong> window (not Freezy's <code>DmdDevice.ini</code>). Launch a B2S table, press <strong>F12</strong> (so <strong>B2S Backglass &amp; FullDMD</strong> appears), keep ScoreView in <strong>Windowed</strong> mode, and set global <strong>Renderer priorities</strong>: <strong>ScoreView</strong> (<code>PUP = 45</code>, <code>Nixie = 30</code>, <code>B2S = 20</code>, <code>Frontend = 0</code>; self-contained 3-screen B2S tables like Taxi/Diner get per-table <code>Priority.B2S = 40</code>), <strong>Backglass</strong> (<code>PUP = 30</code>, <code>B2S = 20</code>, <code>Nixie = 10</code>, <code>Frontend = 0</code> so Frontend images never cover live B2S/PUP backglasses), and <strong>Topper</strong> (<code>PUP = 20</code>, <code>Nixie = 10</code>, <code>Frontend = 0</code>). <strong>Save globally</strong> to <code>VPinballX.ini</code>.{dmd_note}",
             None,
         ),
         (
@@ -8861,7 +8863,7 @@ PinUP Popper checklist (this script does not edit PUPDatabase.db)
      Display Settings (keep ScoreView in Windowed mode). While a B2S table is
      running, set global Renderer priorities in F12 -> Display Settings and save
      globally:
-       ScoreView: Nixie = 30, B2S = 20, PUP = 10, Frontend = 0 (self-contained
+       ScoreView: PUP = 45, Nixie = 30, B2S = 20, Frontend = 0 (self-contained
                   3-screen B2S tables like Taxi/Diner use per-table Priority.B2S = 40)
        Backglass: PUP = 30, B2S = 20, Nixie = 10, Frontend = 0 (prevents static
                   Frontend images from covering live B2S/PUP backglasses)
@@ -10811,7 +10813,7 @@ def run_self_test() -> int:
         updated_txt = read_text(fake_vpx_ini)
         assert "SyncMode = 3" in updated_txt
         assert "Priority.Nixie = 30" in updated_txt and "Priority.B2S = 20" in updated_txt
-        assert "Priority.PUP = 10" in updated_txt and "Priority.VPX.Frontend = 0" in updated_txt
+        assert "Priority.PUP = 45" in updated_txt and "Priority.VPX.Frontend = 0" in updated_txt
         assert "[Backglass]" in updated_txt and "Priority.PUP = 30" in updated_txt
         assert "[Topper]" in updated_txt and "Priority.PUP = 20" in updated_txt
         assert "ScoreViewFullScreen = 0" in updated_txt
