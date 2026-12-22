@@ -1,5 +1,12 @@
 # Changelog
 
+## v2026.12.22.61
+
+- VPX Health Check, new box **DMD screen: backglass art** (three or four screens, no real DMD, VPX 10.9 build 7447 or newer). Some backglasses bring their own picture for the DMD screen with an empty DMD window drawn in it; the B2S plugin of VPX 10.9 puts the live DMD in it only where the `.directb2s` has a ScoreView DMD entry.
+  - **Empty DMD windows**: lists the tables where B2S wins the ScoreView (its priority above Nixie's, in VPinballX.ini or the table's own `.ini`) with such a backglass and no entry, so the DMD screen shows the picture with a black DMD window.
+  - **Use the backglass art for ticked**: offered for tables whose backglass has that picture, with a 10.8 DMD position in `DmdDevice.ini`, no PuP pack that draws on the ScoreView and no `.nix` layout of their own. What a ticked table then shows on the DMD screen: the backglass picture over the whole screen with the live DMD in its window, instead of Popper's FullDMD video around a DMD window. The DMD's place is the table's 10.8 position scaled from the DMD screen onto the picture; the table's `.ini` gets `Priority.B2S = 40` and a full-screen ScoreView. The original backglass and `.ini` are copied to `vpxwiz-backup` in the table folder, and the backglass is written as a new file, so a hardlinked 10.8 copy keeps the original. Off by default when Popper is used (it keeps showing its FullDMD video there), all ticked otherwise.
+  - **Put ticked back as before** restores the backglass and the table settings from `vpxwiz-backup`.
+
 ## v2026.12.22.60
 
 - The **Next** button is gone: **Next up** at the top already says what to do and takes you there, and the two could point at different steps. A step's border turns green when it is done; the Next up bar says so.

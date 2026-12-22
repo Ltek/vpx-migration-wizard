@@ -254,7 +254,7 @@ let jobTimer = null;
 let removalResult = null;
 let installPlan = null;
 let popperPlan = null;
-const CABINET_WRITES = new Set(['in-copy', 'br-clear', 'tini-fix', 'st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
+const CABINET_WRITES = new Set(['ba-go', 'ba-undo', 'in-copy', 'br-clear', 'tini-fix', 'st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
 const WHERE = {cabinet:'On the vPin', remote:'On a remote PC (mapped drive)', backup:'Backup copy'};
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -916,7 +916,7 @@ BODY.settings = async (s, el, x) => {
     </div>`)
     + `
     <div class="row"><button id="st-check" class="primary">Run the VPX Health Check</button></div>`;
-  x.below.innerHTML = '<div id="st-input"></div><div id="st-bright"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-nix"></div><div id="st-tini"></div><div id="st-clean"></div><div id="st-out"></div>';
+  x.below.innerHTML = '<div id="st-input"></div><div id="st-bright"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-nix"></div><div id="st-b2sart"></div><div id="st-tini"></div><div id="st-clean"></div><div id="st-out"></div>';
   const fitem = (s.items || []).find(i => (i.problems || []).length);
   if (fitem) {  // right under the To do list: it is the first thing to fix
     el.insertAdjacentHTML('afterbegin', '<div id="st-folders"></div>');
@@ -955,6 +955,7 @@ BODY.settings = async (s, el, x) => {
   if (probs.length) x.below.querySelector('#st-problems').innerHTML = `<div class="decision"><h3>Display settings that do not match your screens</h3><table class="issues"><thead><tr><th>Found</th><th>What to do</th></tr></thead><tbody>${probs.map(p => `<tr><td>${esc(p.what)}</td><td>${esc(p.fix)}</td></tr>`).join('')}</tbody></table></div>`;
   if (saved.screens >= 2) drawPlace(x.below.querySelector('#st-place'), await api('/api/guide/display-place-plan', {}).catch(e => ({ok: false, reason: e.message})));
   drawNix(x.below.querySelector('#st-nix'), null);
+  drawB2sArt(x.below.querySelector('#st-b2sart'), await api('/api/guide/b2sart-review', {}).catch(() => null));
   drawInput(x.below.querySelector('#st-input'), await api('/api/guide/input-drift', {}).catch(() => null));
   drawTini(x.below.querySelector('#st-tini'), await api('/api/guide/table-ini-review', {}).catch(() => null));
   drawClean(x.below.querySelector('#st-clean'), await api('/api/guide/ini-clean-scan', {}));
@@ -1105,6 +1106,44 @@ function dmdHtml(d) {
     ${d.scanned ? `<div class="row tight" style="margin:6px 0"><a class="btnlink" href="/api/guide/scoreview-report.csv" download><button type="button" class="btn-outline" title="Every table's DMD position result and recommendation (and the ScoreView layouts) in one CSV file">Export CSV</button></a><a class="btnlink" href="/api/guide/scoreview-report.html" download><button type="button" class="btn-outline" title="The same as an HTML page">Export HTML</button></a><span class="small muted">One report with the DMD positions and the ScoreView layouts.</span></div>` : ''}
     ${(d.rows || []).length ? `<div class="pills">${pills.filter(([k, , n]) => k === 'all' || n).map(([k, lab, n]) => `<button type="button" class="pill dmdf ${DMDF === k ? 'active' : ''}" data-f="${k}">${lab} (${n})</button>`).join('')}</div>` : ''}
     ${(d.rows || []).length ? `<div style="max-height:360px;overflow:auto"><table class="fixes"><thead><tr><th>Table</th><th>ROM</th><th>Result</th><th>Recommendation</th></tr></thead><tbody>${d.rows.filter(keep).map(x => `<tr><td><strong>${esc(x.table)}</strong></td><td class="kv small">${esc(x.rom)}</td><td class="small"><span class="${L[x.status][0]}">${L[x.status][1]}</span><div class="muted">${esc(x.text)}</div></td><td class="small">${x.verdict ? `<span class="${V[x.verdict][0]}">${V[x.verdict][1]}</span><div class="muted" style="margin-top:3px">${esc(x.advice || '')}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>` : (d.scanned ? '<p class="small muted">No table has its own DMD position in dmddevice.ini, so there was nothing to carry over.</p>' : '')}</div>`;
+}
+let B2SART_SEL = null;
+function drawB2sArt(el, r) {
+  if (!r || !r.ok || (!r.offer.length && !r.empty.length && !r.applied.length && !r.reason)) { el.innerHTML = ''; return; }
+  if (r.reason && !r.empty.length && !r.applied.length && !r.offer.length) { el.innerHTML = ''; return; }
+  if (B2SART_SEL === null) B2SART_SEL = new Set(r.popper ? [] : r.offer.map(x => x.table));  // Popper keeps its FullDMD video: off by default
+  const n = r.offer.length;
+  el.innerHTML = `<div class="decision"${r.empty.length ? ' style="border-color:var(--warn)"' : ''}><h3>DMD screen: backglass art ${r.empty.length ? `<span class="stchip st-todo" style="vertical-align:middle">${r.empty.length} empty DMD window${r.empty.length === 1 ? '' : 's'}</span>` : ''}</h3>
+    <p class="small" style="margin:0">Some backglasses (<code>.directb2s</code>) bring their own picture for the DMD screen, with an empty DMD window drawn in it. <strong>What a ticked table then shows on your DMD screen:</strong> that picture over the whole screen, with the live DMD inside its window, instead of ${r.popper ? 'Popper\'s FullDMD video around a DMD window' : 'a DMD window on a black screen'}. Unticked tables stay as they are.${r.popper ? ' Popper keeps showing its FullDMD video on that screen while you play, so this is off unless you tick a table.' : ''}</p>
+    ${r.empty.length ? `<div class="tini"><strong>${r.empty.length} table${r.empty.length === 1 ? ' shows' : 's show'} an empty DMD window today:</strong> <span class="small">B2S draws the backglass picture on the DMD screen, but the backglass has no place for the DMD in it, so the DMD is not shown. Tick ${r.empty.length === 1 ? 'it' : 'them'} below (when listed), or lower <code>Priority.B2S</code> below Nixie for ${r.empty.length === 1 ? 'it' : 'them'}.</span>
+      <ul class="small files">${r.empty.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${esc(x.why)}</span></li>`).join('')}</ul></div>` : ''}
+    ${n ? `<div class="tini"><div class="row tight" style="margin:0"><strong>${n} table${n === 1 ? '' : 's'} can show ${n === 1 ? 'its' : 'their'} backglass art</strong><button type="button" class="btn-outline small-btn" id="ba-all">Tick all</button><button type="button" class="btn-outline small-btn" id="ba-none">Untick all</button></div>
+      <div style="max-height:320px;overflow:auto"><table class="fixes"><thead><tr><th></th><th>Table</th><th>DMD in the picture</th></tr></thead><tbody>
+      ${r.offer.map(x => `<tr><td class="ck"><input type="checkbox" class="bachk" data-t="${esc(x.table)}" ${B2SART_SEL.has(x.table) ? 'checked' : ''}></td><td><strong>${esc(x.table)}</strong></td><td class="small kv">${x.rect[2]} &times; ${x.rect[3]} at ${x.rect[0]}, ${x.rect[1]} <span class="muted">(picture ${x.size[0]} &times; ${x.size[1]}, from ${esc(x.from)})</span></td></tr>`).join('')}</tbody></table></div>
+      <div class="row"><button type="button" id="ba-go" class="primary">Backup &amp; Use the backglass art for ticked</button><span class="small muted">Adds the DMD's place to each backglass (a copy of the original goes to <code>vpxwiz-backup</code>; a hardlinked 10.8 backglass is not changed) and gives the table a full-screen ScoreView with B2S first. Close VPX first. Fine-tune a position in VPX with F12 &gt; B2S.</span></div></div>`
+      : (r.reason ? `<p class="small muted" style="margin:8px 0 0">${esc(r.reason)}</p>` : '')}
+    ${r.applied.length ? `<div class="tini"><strong>${r.applied.length} table${r.applied.length === 1 ? ' uses' : 's use'} the backglass art</strong> <span class="small muted">(set by the wizard)</span>
+      <ul class="small files">${r.applied.map(x => `<li><label><input type="checkbox" class="baundo" data-t="${esc(x.table)}"> ${esc(x.table)}</label></li>`).join('')}</ul>
+      <div class="row tight"><button type="button" id="ba-undo" class="btn-outline">Put ticked back as before</button><span class="small muted">Restores the original backglass and table settings from <code>vpxwiz-backup</code>.</span></div></div>` : ''}
+  </div>`;
+  const redraw = () => drawB2sArt(el, r);
+  el.querySelectorAll('.bachk').forEach(c => c.addEventListener('change', () => { c.checked ? B2SART_SEL.add(c.dataset.t) : B2SART_SEL.delete(c.dataset.t); }));
+  const all = el.querySelector('#ba-all'); if (all) all.addEventListener('click', () => { B2SART_SEL = new Set(r.offer.map(x => x.table)); redraw(); });
+  const none = el.querySelector('#ba-none'); if (none) none.addEventListener('click', () => { B2SART_SEL = new Set(); redraw(); });
+  const go = el.querySelector('#ba-go');
+  if (go) go.addEventListener('click', () => guard(async () => {
+    const t = [...B2SART_SEL].filter(x => r.offer.some(o => o.table === x));
+    if (!t.length) { banner('Tick at least one table.', 'err'); return; }
+    const res = await api('/api/guide/b2sart-apply', {tables: t}); banner(res.message, 'ok'); B2SART_SEL = null;
+    drawB2sArt(el, await api('/api/guide/b2sart-review', {}));
+  }));
+  const un = el.querySelector('#ba-undo');
+  if (un) un.addEventListener('click', () => guard(async () => {
+    const t = [...el.querySelectorAll('.baundo:checked')].map(c => c.dataset.t);
+    if (!t.length) { banner('Tick at least one table to put back.', 'err'); return; }
+    const res = await api('/api/guide/b2sart-undo', {tables: t}); banner(res.message, 'ok');
+    drawB2sArt(el, await api('/api/guide/b2sart-review', {}));
+  }));
 }
 function drawInput(el, d) {
   if (!d || !d.found || d.kept) { el.innerHTML = ''; return; }

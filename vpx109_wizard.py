@@ -32,6 +32,7 @@ import vpx109_displays as disp
 import vpx109_finish as fin
 import vpx109_nix as nixr
 import vpx109_tableini as tini
+import vpx109_b2sart as b2art
 import vpx109_popper_move as pmove
 import vpx109_iniclean as iniclean
 import vpx109_install as inst
@@ -163,6 +164,8 @@ CABINET_ONLY_ACTIONS = {
     "/api/guide/dmd-brightness-reset": "Clearing DMD brightness values",
     "/api/guide/table-ini-repair": "Changing table settings files",
     "/api/guide/input-copy": "Copying the input settings",
+    "/api/guide/b2sart-apply": "Changing backglasses",
+    "/api/guide/b2sart-undo": "Changing backglasses",
     "/api/guide/install-execute": "Installing VPX 10.9",
     "/api/guide/popper-apply": "Changing Popper's database",
     "/api/guide/popper-hide-old": "Hiding the old Popper emulator",
@@ -1457,6 +1460,48 @@ def nix_review(core: Any, state: Any, tables: Path) -> dict[str, Any]:
     return rev
 
 
+def b2s_art_review(core: Any, state: Any) -> dict[str, Any]:
+    """The tables that can show their backglass's FullDMD art with the DMD inside it, and the ones that show
+    an empty DMD window today (step 6)."""
+
+    data = load_status(state)
+    build = vpx_build_number(state.paths)
+    disp_saved = data.get("settings", {}).get("display") or {}
+    out: dict[str, Any] = {"ok": False, "reason": "", "offer": [], "empty": [], "applied": [], "build": build,
+                           "popper": bool(state.paths.get("source_popper_db")) and not data["steps"].get("popper_skip", {}).get("done")}
+    plans = getattr(state, "last_plans", None) or []
+    tables = Path(state.paths.get("dest_tables") or "")
+    if not plans or not tables.is_dir():
+        out["reason"] = "Scan your tables in step 5 first."
+        return out
+    vm = (state.paths.get("source_vpinmame") or "").strip()
+    g_ov, per_rom = core.load_dmddevice_overrides(Path(vm)) if vm and Path(vm).is_dir() else (None, {})
+    mons = disp.detect(core, state).get("monitors") or []
+    app = settings_ini(state)
+    av = core.read_ini_values(app) if app is not None and app.is_file() else {}
+    app_prio: dict[str, int] = {}
+    for r in ("nixie", "b2s", "pup"):
+        try:
+            app_prio[r] = int(float(av.get("scoreview", {}).get(f"priority.{r}", "") or 0))
+        except ValueError:
+            app_prio[r] = 0
+
+    def pup_sv(plan: Any) -> bool:
+        pd = getattr(plan, "pup_dir", None)
+        return bool(pd is not None and core.inspect_pup_screens(pd).has_active_scoreview)
+
+    rv = b2art.review(tables, plans, per_rom, g_ov, mons, lambda p: core.read_ini_values(p) if p is not None and p.is_file() else {}, app_prio, pup_sv)
+    out.update(rv)
+    if (disp_saved.get("screens") or 0) < 3 or disp_saved.get("real_dmd"):
+        out["reason"] = "Only for a DMD screen (three or four screens, no real DMD): pick your setup above."
+        out["offer"] = []
+    elif build is not None and build < b2art.MIN_BUILD:
+        out["reason"] = f"Needs VPX 10.9 build {b2art.MIN_BUILD} or newer (you have {build}): the B2S plugin of older builds does not read the DMD entry."
+        out["offer"] = []
+    out["ok"] = True
+    return out
+
+
 def handle_get(state: Any, path: str, query: dict[str, list[str]]) -> tuple[int, Any, str]:
     """``(status, payload, kind)``; kind is ``json`` or ``csv``."""
 
@@ -1741,6 +1786,19 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
 
         job.start("wizard-update", up_work)
         return {"started": True, "asset": info.get("asset")}
+    if path == "/api/guide/b2sart-review":
+        return b2s_art_review(core, state)
+    if path in {"/api/guide/b2sart-apply", "/api/guide/b2sart-undo"}:
+        require_cabinet(state, path)
+        if inst.running_blockers():
+            raise ValueError("Close VPX first.")
+        want = {str(x) for x in (body.get("tables") or [])}
+        rv = b2s_art_review(core, state)
+        rows = [r for r in (rv["offer"] if path.endswith("apply") else rv["applied"]) if r["table"] in want]
+        if not rows:
+            raise ValueError("Tick at least one table." if path.endswith("apply") else "Nothing to put back.")
+        fn_ = b2art.apply if path.endswith("apply") else b2art.undo
+        return fn_(rows, core.merge_ini_section, core.INI_DELETE_KEY)
     if path == "/api/guide/input-drift":
         d = input_drift(state.paths)
         d["kept"] = bool(d["found"]) and load_status(state).get("ui", {}).get("input_keep") == d.get("sig")
