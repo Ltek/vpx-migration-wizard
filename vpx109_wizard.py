@@ -49,7 +49,7 @@ STEPS: list[tuple[str, str]] = [
     ("layout", "Choose your layout"),
     ("install", "Install VPX 10.9"),
     ("migrate", "Migrate tables"),
-    ("settings", "VPX Health Check"),  # after Migrate (the folders exist), before Popper (a table must look right first)
+    ("settings", "Health Check"),  # after Migrate (the folders exist), before Popper (a table must look right first)
     ("popper", "PinUP Popper"),  # everything Popper: keys, the 10.9 emulator and its check, moving the games
     ("test", "Table Audit & Testing"),
     ("remove", "Ready to remove 10.8?"),
@@ -2599,7 +2599,7 @@ def self_test(core: Any) -> None:
             assert ds["saved"]["screens"] == 3 and ds["advice"]["fixes"]["topper_priorities"]["verdict"] == "not_needed"
             item = next(i for i in {x["id"]: x for x in ds["state"]["steps"]}["settings"]["items"] if i["text"] == "Your screens confirmed")
             assert item["done"]
-            assert {x["id"]: x for x in ds["state"]["steps"]}["settings"]["label"] == "VPX Health Check"
+            assert {x["id"]: x for x in ds["state"]["steps"]}["settings"]["label"] == "Health Check"
 
             # moved install: found next to the old folder, one click uses it, then the stale ini folders
             # and the Popper row are caught and fixed; the steps that were done turn "changed" meanwhile

@@ -288,7 +288,7 @@ def scan_ini_pointers(ini: Path, folders: list[Path]) -> list[Finding]:
                     f"{ini} [{section}] {key.strip()}",
                     f"{val.strip()} (inside {hits[0]})",
                     "Only VPX's list of recently opened tables (File menu); nothing loads it. Fix the folders in the "
-                    "VPX Health Check points it at the migrated table, or drops it.",
+                    "Health Check points it at the migrated table, or drops it.",
                     "ini-fix-folders",
                 )
             )
@@ -597,7 +597,7 @@ def format_cli(res: FinishResult) -> str:
                 out.append(f"          -> {f.fix}")
     if res.minor:
         out.append(f"  Breaks nothing, but points into 10.8 ({len(res.minor)}): VPX's recently opened tables. "
-                   "Fix the folders in the VPX Health Check, or 'Fix them now' in step 9.")
+                   "Fix the folders in the Health Check, or 'Fix them now' in step 9.")
     if res.must_keep:
         out.append("  DO NOT DELETE WITH 10.8:")
         for f in res.must_keep:

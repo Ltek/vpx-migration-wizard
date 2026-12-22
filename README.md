@@ -25,7 +25,7 @@
 - 🧭 **A 9-step wizard** across the top of the page: each step says what to do, ticks itself off when it's done, and remembers where you are for the days or weeks the move takes
 - 🛡️ **10.8 keeps working** the whole time: nothing in 10.8 is moved or changed, and Popper can launch both versions
 - 📦 **Installs VPX 10.9 for you** from the official release ZIP (downloads it from GitHub and checks its SHA-256)
-- 🩺 **VPX Health Check** for your screen setup (1 to 4 screens, real DMD or not): places the backglass, DMD and topper windows on the right monitors, with fixes marked Recommended, Optional or Not needed, and a clean-up of old settings
+- 🩺 **Health Check** for your screen setup (1 to 4 screens, real DMD or not): places the backglass, DMD and topper windows on the right monitors, with fixes marked Recommended, Optional or Not needed, and a clean-up of old settings
 - 🟦 **ScoreView and DMD review**: finds `.nix` layouts VPX 10.9 would ignore and B2S DMDs that would be squeezed, repairs them after a backup, and shows what happened to every `DmdDevice.ini` position from 10.8 (exportable as CSV or HTML)
 - 🎰 **Migrates every table into its own folder** the 10.9 way: ROMs, saves, high scores, backglass, PuP packs, colorization, DMD positions and Popper media
 - 🔗 **Hardlinks** when 10.8 and 10.9 are on one NTFS drive: 176 tables take almost no extra space
@@ -76,7 +76,7 @@ The screenshots below show a made-up 12-table vPin.
   </tr>
   <tr>
     <td align="center" valign="top" width="50%">
-      <a href="docs/screenshots/06-health-check.png"><img src="docs/screenshots/06-health-check.png" width="100%" alt="Step 6: VPX Health Check: your screens (locked once set), ScoreView layouts and DMD positions"></a><br><sub>Step 6: VPX Health Check: your screens (locked once set), ScoreView layouts and DMD positions</sub>
+      <a href="docs/screenshots/06-health-check.png"><img src="docs/screenshots/06-health-check.png" width="100%" alt="Step 6: Health Check: your screens (locked once set), ScoreView layouts and DMD positions"></a><br><sub>Step 6: Health Check: your screens (locked once set), ScoreView layouts and DMD positions</sub>
     </td>
     <td align="center" valign="top" width="50%">
       <a href="docs/screenshots/07-pinup-popper.png"><img src="docs/screenshots/07-pinup-popper.png" width="100%" alt="Step 7: PinUP Popper: tables moved to the 10.9 emulator, with MORE while some are left"></a><br><sub>Step 7: PinUP Popper: tables moved to the 10.9 emulator, with MORE while some are left</sub>
@@ -125,7 +125,7 @@ Most of it is hands-off:
 | 3 | **Choose your layout** | **Default** (VPX's own) or **Unified** (program, settings and tables under one folder). |
 | 4 | **Install VPX 10.9** | Unpacks the release ZIP into your layout; can download it from GitHub and checks its SHA-256. |
 | 5 | **Migrate tables** | Scans every 10.8 table, shows what each needs, and migrates them (Hardlink, Copy or Move). |
-| 6 | **VPX Health Check** | Reads your screens from Windows and Popper, places the windows, checks `VPinballX.ini` for that setup and fixes it (with a backup), and reviews the ScoreView layouts and DMD positions. |
+| 6 | **Health Check** | Reads your screens from Windows and Popper, places the windows, checks `VPinballX.ini` for that setup and fixes it (with a backup), and reviews the ScoreView layouts and DMD positions. |
 | 7 | **PinUP Popper** | Everything Popper: checks that Popper can see VPX 10.9's keys, adds the 10.9 emulator and checks every path in it, and moves the tables you tick to it, with their media, playlists and play counts. |
 | 8 | **Table Audit & Testing** | The checklist for each table, the after-migration checklist, the audit, and the audit report grouped by cause. |
 | 9 | **Ready to remove 10.8?** | The read-only check of what still depends on 10.8. |

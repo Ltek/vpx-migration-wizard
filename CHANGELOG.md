@@ -1,5 +1,11 @@
 # Changelog
 
+## v2026.12.22.65
+
+- Step 6 is now called **Health Check** (was VPX Health Check): it checks more than VPinballX.ini (table settings, PinMAME's default.cfg, DOF, `.nix` layouts, DMD positions and backglasses), all of it what VPX 10.9 reads when a table starts.
+- **First start of VPX 10.9** moved from the Health Check to **Install VPX 10.9** (step 4), where VPX is first started: a folded card under the install, open until VPX 10.9's settings file exists. It says which file to start for your layout and what to do with VPX's own setup wizard. The Health Check shows a one-line reminder with a link to it only while there is no settings file yet, and Table Audit & Testing (step 8) says which file to start tables with.
+- **DMD screen: backglass art**, **More info**: now a card like the step's Details, and it lists what to know before you tick a table (Popper's FullDMD video no longer shows, the DMD may not line up with a global position, the picture is stretched to the screen, B2S then wins that DMD screen, a newly downloaded backglass loses the DMD's place, and how to undo it).
+
 ## v2026.12.22.64
 
 - **DMD screen: backglass art**: a shorter description. These tables have a DMD picture in their backglass that is not shown now; with Popper, the DMD screen shows Popper's FullDMD media when the table has some. Ticking a table shows the backglass's DMD picture instead, with the live DMD in it, and Popper's media no longer shows for that table, without changing Popper's settings.

@@ -328,7 +328,7 @@ const ANCHORS = {
   layout: ['.cards2', '#lay-fields, #lay-status'],
   before: ['#main', '#tick-backup, #main'],
   install: ['#main', '#in-zip', '#in-preview', '#rel-box'],
-  settings: ['.advbox, #st-run', '#st-folders', '#st-input, #st-run', '#st-clean, #st-run', '#st-screens', '#st-health, #st-run'],
+  settings: ['#st-first, #st-run', '#st-folders', '#st-input, #st-run', '#st-clean, #st-run', '#st-screens', '#st-health, #st-run'],
   popper: ['#main', '#pp-keys', '#pp-check, #pp-opts', '#pp-move'],
   migrate: ['#main', '#main', '#mig-scan', '#below'],
   test: ['#main', '#below'],
@@ -811,10 +811,13 @@ BODY.install = async (s, el, x) => {
     <div class="row"><button id="in-preview" class="btn-pending" ${root ? '' : 'disabled'}>Review Plan</button>
       <label id="in-confirm-lab" class="muted"><input type="checkbox" id="in-confirm" disabled> Plan Reviewed &amp; Approved</label>
       <button id="in-go" class="primary" disabled>Install / update</button></div>`;
-  x.below.innerHTML = '<div id="in-plan"></div>';
+  x.below.innerHTML = '<div id="in-plan"></div>' + (S.installed_version ? `<details class="adv" id="in-first"${iniExists() ? '' : ' open'}><summary>First start of VPX 10.9${iniExists() ? ' <span class="stchip st-done" style="vertical-align:middle">Done</span>' : ''}</summary><div><ul style="margin:4px 0 0;padding-left:18px">
+      <li>Start VPX 10.9 with ${startExe()}${S.layout_kind !== 'default' ? ': it uses the Unified layout\'s settings, the same ones Popper uses' : ''}.</li>
+      <li>The first time, VPX shows its own setup wizard. Finish it if you like, or dismiss it with "Don't ask again". Don't import settings from your 10.8 install. The screen choices are corrected in the Health Check (step 6).</li>
+      <li>That first start creates VPX 10.9's settings file, which the Health Check reads.</li></ul></div></details>` : '');
   if (s.moved_to) {
     el.insertAdjacentHTML('afterbegin', `<div class="notice changed"><strong>VPX 10.9 was moved.</strong> It is now in <code>${esc(s.moved_to)}</code>.
-      <div class="row"><button id="in-use-moved" class="primary">Use ${esc(s.moved_to)}</button><span class="small">Updates the wizard's folders; nothing is moved or installed. The VPX Health Check (step 6) then checks the folders in VPinballX.ini.</span></div></div>`);
+      <div class="row"><button id="in-use-moved" class="primary">Use ${esc(s.moved_to)}</button><span class="small">Updates the wizard's folders; nothing is moved or installed. The Health Check (step 6) then checks the folders in VPinballX.ini.</span></div></div>`);
     el.querySelector('#in-use-moved').addEventListener('click', () => guard(async () => { await api('/api/guide/use-install', {root: s.moved_to}); banner('Now using ' + s.moved_to + '.', 'ok'); await render(); }));
   }
   x.adv.innerHTML = `<p>VPX 10.9 for Windows is a ZIP, not an installer. The wizard unpacks it into your layout. On an update it keeps your settings and tables and moves the replaced program files to <code>_previous</code>.</p>
@@ -892,6 +895,9 @@ function renderInstallPlan(el) {
 }
 
 let DISPLAY = null;  // /api/guide/display-detect
+// which file starts VPX 10.9 for the layout (step 4's first-start card, step 6 and step 8 reminders)
+const startExe = () => S.layout_kind !== 'default' ? '<code>VPinballX.cmd</code> (not the exe)' : '<code>VPinballX_BGFX64.exe</code>';
+const iniExists = () => !!(((S.steps.find(z => z.id === 'settings') || {}).items || []).find(i => i.text === 'Settings file exists') || {}).done;
 let CHECKS_AT = '';  // Run Checks was clicked (the time): every later render of step 6 runs the read-only checks again
 BODY.settings = async (s, el, x) => {
   DISPLAY = await api('/api/guide/display-detect', {});
@@ -920,11 +926,10 @@ BODY.settings = async (s, el, x) => {
   const scanned = !!(S.steps.find(z => z.id === 'migrate') || {}).scanned;
   el.innerHTML = `<div class="row" id="st-run" style="margin-top:0"><button id="st-check" class="primary">Run Checks</button>${scanned ? '<button type="button" id="st-rescan" class="btn-outline" title="Scan the tables again (as in step 5), then run the checks: for tables added or changed outside the wizard">Scan the tables again</button>' : ''}<span class="small muted">${CHECKS_AT
       ? `Checked at ${esc(CHECKS_AT)}. Each part below shows what it found; work down the page, in this order.`
-      : 'Runs every check on this page: VPinballX.ini, your screens and windows, the table settings, the ScoreView layouts and the backglasses. Reads only; nothing changes until you click a fix.'}${scanned ? '' : ' <strong>No table scan yet since the wizard started:</strong> it scans your tables first (as in step 5, with your step 5 options), which takes a moment.'}</span></div>`
+      : 'Runs every check on this page, in the order to work through them: VPinballX.ini, your screens and windows, the table settings, the ScoreView layouts and the backglasses. Reads only; nothing changes until you click a fix.'}${scanned ? '' : ' <strong>No table scan yet since the wizard started:</strong> it scans your tables first (as in step 5, with your step 5 options), which takes a moment.'}</span></div>`
     + '<div id="st-folders"></div><div id="st-input"></div><div id="st-clean"></div>' + scrHtml
     + '<div id="st-health"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-bright"></div><div id="st-tini"></div><div id="st-nix"></div><div id="st-b2sart"></div>';
   x.below.innerHTML = '';
-  x.advAfter = el.querySelector('#st-run');
   const fitem = (s.items || []).find(i => (i.problems || []).length);
   if (fitem) {  // the first thing to fix
     const fb = el.querySelector('#st-folders');
@@ -932,13 +937,10 @@ BODY.settings = async (s, el, x) => {
       <div class="row"><button id="st-fix-folders" class="primary">Fix the folders</button><span class="small muted">Sets TableFolders (keeping your other folders that exist) and LoadDir to <code>${esc(S.paths.dest_tables)}</code>. A dated backup is made first. Close VPX first.</span></div></div>`;
     fb.querySelector('#st-fix-folders').addEventListener('click', () => guard(async () => { const r = await api('/api/guide/ini-fix-folders', {}); banner(r.message, 'ok'); await render(); }));
   }
-  const uni = S.layout_kind !== 'default';
-  x.always = true;   // always shown, no 'Details' header
-  x.adv.innerHTML = `<p style="margin-top:0"><strong>IMPORTANT: FIRST START OF VPX 10.9</strong></p><ul style="margin:0;padding-left:18px">
-      <li>${uni ? '<strong>' : ''}When using the UNIFIED layout, run <code>VPinballX.cmd</code> (not the exe).${uni ? '</strong>' : ''}</li>
-      <li>${uni ? '' : '<strong>'}When using the DEFAULT layout, run <code>VPinballX_BGFX64.exe</code>.${uni ? '' : '</strong>'}</li>
-      <li>The first time VPX 10.9 starts it shows its own setup wizard. Finish the setup if you like, or dismiss it with "Don't ask again". Screen choices will be corrected in this wizard. Don't import settings from your 10.8 install.</li>
-      <li>Then click <strong>Run Checks</strong> above and work down the page: the parts are in the order to do them, starting with your screens.</li></ul>`;
+  if (!iniExists()) {
+    el.querySelector('#st-run').insertAdjacentHTML('afterend', `<div class="notice" id="st-first">No VPX 10.9 settings file yet: start VPX 10.9 once with ${startExe()}, then click Run Checks. <a href="#" id="st-first-go">First start of VPX 10.9</a> (step 4) says what to do.</div>`);
+    el.querySelector('#st-first-go').addEventListener('click', e => { e.preventDefault(); guard(async () => { await gotoStep('install'); const f = document.getElementById('in-first'); if (f) { f.open = true; f.scrollIntoView({behavior: 'smooth'}); } }); });
+  }
   const save = () => guard(async () => {
     const r = el.querySelector('input[name=scr]:checked'); if (!r) return;
     await api('/api/guide/display-set', {screens: Number(r.value), real_dmd: el.querySelector('#scr-real').checked});
@@ -1155,7 +1157,7 @@ function drawB2sArt(el, r) {
     <p class="small" style="margin:0">${r.popper
       ? 'These tables have a DMD picture in their backglass (<code>.directb2s</code>) that is not shown now: your DMD screen shows Popper\'s FullDMD media, when the table has some. <strong>Tick a table</strong> to show its backglass\'s DMD picture instead, with the live DMD in it. Popper\'s media then no longer shows for that table; Popper\'s settings are not changed.'
       : 'These tables have a DMD picture in their backglass (<code>.directb2s</code>) that is not shown now: your DMD screen shows only the DMD. <strong>Tick a table</strong> to show its backglass\'s DMD picture, with the live DMD in it.'}</p>
-    <details style="margin-top:6px"><summary class="small">More info</summary><div class="small" style="margin-top:4px">
+    <details class="adv" style="margin-top:10px"><summary>More info</summary><div class="small">
       <p style="margin:0">A table is listed only when all of these are true:</p>
       <ul style="margin:4px 0 0;padding-left:18px">
         <li>Its <code>.directb2s</code> has its own full-DMD picture with an empty DMD window in it.</li>
@@ -1164,7 +1166,15 @@ function drawB2sArt(el, r) {
         <li>Its PuP pack doesn't use the DMD screen. The wizard checks the pack's <code>screens.pup</code> for an active ScoreView screen, the same check it makes when migrating.</li>
         <li>The 10.8 <code>DmdDevice.ini</code> gives a DMD position for it (its own or the global one), on one of your screens.</li></ul>
       <p style="margin:6px 0 0">The <strong>Screens</strong> column says what else the table shows: <strong>B2S only</strong>, or its PuP pack and the screens that pack uses (Topper, Backglass). Ticking a table changes only its DMD screen: its own <code>.ini</code> gets <code>Priority.B2S = 40</code> and <code>ScoreViewFullScreen = 1</code> under <code>[ScoreView]</code>; the backglass and topper stay as they are, so a PuP pack on those keeps playing there.</p>
-      <p style="margin:6px 0 0">The wizard only knows a PuP pack that step 5's scan matched to the table. A pack in a folder with another name is not seen: if such a pack uses the DMD screen, the table can be listed by mistake. <strong>Put ticked back as before</strong> undoes it.</p></div></details>
+      <p style="margin:6px 0 0">The wizard only knows a PuP pack that step 5's scan matched to the table. A pack in a folder with another name is not seen: if such a pack uses the DMD screen, the table can be listed by mistake. <strong>Put ticked back as before</strong> undoes it.</p>
+      <p style="margin:6px 0 0"><strong>Before you tick a table:</strong></p>
+      <ul style="margin:4px 0 0;padding-left:18px">
+        <li>With Popper, its FullDMD video no longer shows for that table.</li>
+        <li>The DMD may not line up with the window in the picture, most likely on rows that use <em>the global DmdDevice.ini position</em> (one position for every table). Fine-tune it in VPX with F12 &gt; B2S.</li>
+        <li>The picture is stretched to fill your DMD screen, so art of another shape (for example 4:3 on a 16:9 screen) looks squashed. The picture's size is in the last column.</li>
+        <li>B2S then wins that table's DMD screen: a PuP pack or <code>.nix</code> that uses the DMD screen, added later, doesn't show until you put the table back.</li>
+        <li>The DMD's place is written into the <code>.directb2s</code>: a newly downloaded backglass doesn't have it. Tick the table again after replacing it.</li>
+        <li><strong>Put ticked back as before</strong> undoes all of it. Try two tables first, one of each position kind, and play them.</li></ul></div></details>
     ${r.empty.length ? `<div class="tini"><strong>${r.empty.length} table${r.empty.length === 1 ? ' shows' : 's show'} an empty DMD window today:</strong> <span class="small">B2S draws the backglass picture on the DMD screen, but the backglass has no place for the DMD in it, so the DMD is not shown. Tick ${r.empty.length === 1 ? 'it' : 'them'} below (when listed), or lower <code>Priority.B2S</code> below Nixie for ${r.empty.length === 1 ? 'it' : 'them'}.</span>
       <ul class="small files">${r.empty.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${esc(x.why)}</span></li>`).join('')}</ul></div>` : ''}
     ${n ? `<div class="tini"><div class="row tight" style="margin:0"><strong>${n} table${n === 1 ? '' : 's'} can show ${n === 1 ? 'its' : 'their'} backglass art</strong><button type="button" class="btn-outline small-btn" id="ba-all">Tick all</button><button type="button" class="btn-outline small-btn" id="ba-none">Untick all</button></div>
@@ -1441,7 +1451,7 @@ BODY.migrate = async (s, el, x) => {
 BODY.test = async (s, el, x) => {
   const res = await api('/api/guide/tables');
   TABLES = res.tables;
-  el.innerHTML = `<label class="small"><input type="checkbox" id="aud-after" ${(S.settings || {}).audit_after ? 'checked' : ''}> Audit new tables automatically after a migration</label>`;
+  el.innerHTML = `<div class="small muted" style="margin-bottom:6px">Start tables with ${startExe()}, or from Popper, so VPX uses the settings the Health Check fixed.</div><label class="small"><input type="checkbox" id="aud-after" ${(S.settings || {}).audit_after ? 'checked' : ''}> Audit new tables automatically after a migration</label>`;
   x.below.innerHTML = '<div id="post-chk"></div><div id="tbl-ctl"></div><div id="aud-report"></div><div id="tbl"></div>';
   drawPostChecklist(x.below.querySelector('#post-chk'), await api('/api/guide/post-checklist', {}));
   x.advAfter = x.below.querySelector('#post-chk');
@@ -1576,7 +1586,7 @@ function drawRemoval(el, r) {
   const finds = (list, why = true) => list.map(f => `<div class="small finding"><code>${esc(f.where)}</code>: ${esc(f.detail)}${f.fix && why ? `<div class="muted">${fixText(f.fix)}</div>` : ''}${f.action && ACT[f.action] && f.action !== 'ini-fix-folders' ? `<div class="row tight"><button type="button" class="btn-green rm-act" data-a="${esc(f.action)}">${ACT[f.action]}</button></div>` : ''}</div>`).join('');
   const minor = r.minor || [];
   const minorHtml = minor.length ? `<p class="small" style="margin-top:4px">VPX's list of recently opened tables (its File menu) still names tables in 10.8. Nothing loads it, so deleting 10.8 breaks nothing; fixing it points each entry at the migrated table and drops the rest.</p>
-    <div class="row tight"><button type="button" class="btn-green rm-act" data-a="ini-fix-folders">Fix them now</button><span class="small muted">The same as Fix the folders in the VPX Health Check. A backup of VPinballX.ini is made first. Close VPX first.</span></div>${finds(minor, false)}` : '';
+    <div class="row tight"><button type="button" class="btn-green rm-act" data-a="ini-fix-folders">Fix them now</button><span class="small muted">The same as Fix the folders in the Health Check. A backup of VPinballX.ini is made first. Close VPX first.</span></div>${finds(minor, false)}` : '';
   el.innerHTML = `<h3 class="${r.safe ? 'ok' : 'warn'}">Safe to delete 10.8? ${esc(r.verdict)}</h3>
     <div class="small">Checked: ${r.scope.map(x => `<code>${esc(x)}</code>`).join(' ')}</div>
     <ul><li>Linked (deleting loses nothing): ${r.linked.files} files, ${fmt(r.linked.bytes)}</li><li>Copied: ${r.copied.files} files, ${fmt(r.copied.bytes)}</li><li>Only in 10.8: ${r.only.files} files, ${fmt(r.only.bytes)}</li><li>Space freed: about ${fmt(r.freed_bytes)}</li></ul>
