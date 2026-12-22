@@ -19,6 +19,7 @@ file, so a hardlinked 10.8 copy keeps its original.  Standard library only (Pyth
 from __future__ import annotations
 
 import base64
+import csv
 import re
 import shutil
 import struct
@@ -157,6 +158,44 @@ def scaled_rect(pos: tuple[int, int, int, int], monitor: dict[str, int], size: t
     return (x, y, ww, hh) if ww > 8 and hh > 4 else None
 
 
+PUP_SCREEN_NAMES = {0: "Topper", 1: "DMD", 2: "Backglass", 3: "Playfield", 5: "FullDMD"}
+
+
+def pup_screens_used(pup_dir: Path) -> list[str] | None:
+    """The screens a PuP pack shows something on, from its ``screens.pup`` (a screen placed on another one
+    with CustomPos counts as that one); ``None`` when the pack has no ``screens.pup``."""
+
+    try:
+        f = next((x for x in pup_dir.iterdir() if x.is_file() and x.name.casefold() == "screens.pup"), None)
+    except OSError:
+        return None
+    if f is None:
+        return None
+    try:
+        text = f.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    screens: dict[int, tuple[str, int | None]] = {}
+    for row in list(csv.reader(text.splitlines()))[1:]:
+        if len(row) < 6 or not row[0].strip().isdigit():
+            continue
+        sn = int(row[0].strip())
+        tok = (row[7].strip().split(",", 1)[0].strip() if len(row) > 7 else "")
+        parent = int(tok) if tok.isdigit() and int(tok) != sn else None
+        screens[sn] = (row[5].strip().casefold(), parent)
+    used: set[int] = set()
+    for sn, (act, _parent) in screens.items():
+        if act in {"", "off", "musiconly"}:
+            continue
+        cur, seen = sn, set()
+        while screens.get(cur, ("", None))[1] is not None and cur not in seen:
+            seen.add(cur)
+            cur = screens[cur][1]  # type: ignore[assignment]
+        if cur != 4:  # 4 is Music
+            used.add(cur)
+    return [PUP_SCREEN_NAMES.get(n, f"screen {n}") for n in sorted(used)]
+
+
 def _find(folder: Path, names: list[str], suffix: str) -> Path | None:
     want = [f"{n}{suffix}".casefold() for n in names]
     try:
@@ -167,16 +206,22 @@ def _find(folder: Path, names: list[str], suffix: str) -> Path | None:
 
 
 def review(tables: Path, plans: list[Any], overrides: dict[str, Any], global_ov: Any, monitors: list[dict[str, Any]],
-           ini_values: Callable[[Path], dict[str, dict[str, str]]], app_prio: dict[str, int], pup_scoreview: Callable[[Any], bool]) -> dict[str, Any]:
-    """``{offer: [...], empty: [...], applied: [...]}``.
+           ini_values: Callable[[Path], dict[str, dict[str, str]]], app_prio: dict[str, int], pup_screens: Callable[[Any], dict[str, Any]]) -> dict[str, Any]:
+    """``{offer: [...], empty: [...], applied: [...], skipped: [...]}``.
 
     ``offer``: tables that can get the backglass art (frame, a DMD position, no PuP pack on the ScoreView, no
-    own .nix); ``empty``: tables where B2S wins the ScoreView with a frame and no DMD entry (empty DMD window);
-    ``applied``: tables the wizard gave an entry (a backup exists)."""
+    own .nix), each with ``screens`` (what else draws: B2S only, or the PuP pack and its screens);
+    ``empty``: tables where B2S wins the ScoreView with a frame and no DMD entry (empty DMD window);
+    ``applied``: tables the wizard gave an entry (a backup exists); ``skipped``: tables whose backglass has a
+    full-DMD picture but are not offered, each with ``why``.
+
+    ``pup_screens(plan)`` is ``{pack, on_dmd, uses}``: the table's PuP pack name (empty: none found), whether
+    it draws on the DMD screen, and the screens it uses (``None``: no screens.pup)."""
 
     offer: list[dict[str, Any]] = []
     empty: list[dict[str, Any]] = []
     applied: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
     for plan in plans:
         folder = tables / Path(getattr(plan, "dest_dir", "")).name if getattr(plan, "dest_dir", None) else None
         if folder is None or not folder.is_dir():
@@ -187,6 +232,8 @@ def review(tables: Path, plans: list[Any], overrides: dict[str, Any], global_ov:
             continue
         info = inspect(b2s)
         if not info["frame"]:
+            if info["self_contained"] and info["size"]:
+                skipped.append({"table": folder.name, "why": "its backglass draws its own scores in the DMD window"})
             continue
         row: dict[str, Any] = {"table": folder.name, "stem": plan.stem, "b2s": str(b2s), "size": info["size"], "has_entry": info["has_entry"]}
         bak = folder / BACKUP_DIR
@@ -206,29 +253,44 @@ def review(tables: Path, plans: list[Any], overrides: dict[str, Any], global_ov:
 
         if not info["has_entry"] and prio("b2s") > prio("nixie"):
             empty.append({**row, "why": f"B2S {prio('b2s')} is above Nixie {prio('nixie')} on the ScoreView"})
-        if _find(folder, names, ".nix") is not None or pup_scoreview(plan):
+        if _find(folder, names, ".nix") is not None:
+            skipped.append({"table": folder.name, "why": "it has its own .nix layout, which places the DMD"})
             continue
+        pup = pup_screens(plan) or {}
+        if pup.get("on_dmd"):
+            skipped.append({"table": folder.name, "why": f"its PuP pack{' ' + pup['pack'] if pup.get('pack') else ''} uses the DMD screen"})
+            continue
+        if pup.get("pack"):
+            uses = pup.get("uses")
+            row["screens"] = f"PuP pack {pup['pack']}: " + (", ".join(uses) if uses else "no screens.pup" if uses is None else "nothing on screen")
+        else:
+            row["screens"] = "B2S only"
         ov = None
         for c in (getattr(plan, "rom", None), getattr(plan, "base_rom", None), getattr(plan, "pup_pack", None), plan.stem):
             if c and c.casefold() in overrides:
                 ov = overrides[c.casefold()]
                 break
         src = ov if ov is not None and ov.left is not None else global_ov
+        nopos = {"table": folder.name, "why": "DmdDevice.ini (10.8) has no DMD position for it, of its own or a global one"}
         if src is None or src.left is None or src.top is None:
+            skipped.append(nopos)
             continue
         w = (ov.width if ov is not None and ov.width else None) or (global_ov.width if global_ov is not None else None)
         h = (ov.height if ov is not None and ov.height else None) or (global_ov.height if global_ov is not None else None)
         if not w or not h:
+            skipped.append(nopos)
             continue
         pos = (int(src.left), int(src.top), int(w), int(h))
         mon = next((m for m in monitors if m["left"] <= pos[0] < m["left"] + m["width"] and m["top"] <= pos[1] < m["top"] + m["height"]), None)
         if mon is None:
+            skipped.append({"table": folder.name, "why": f"its DmdDevice.ini position ({pos[0]}, {pos[1]}) is not on any of your screens"})
             continue
         rect = scaled_rect(pos, mon, info["size"])
         if rect is None:
+            skipped.append({"table": folder.name, "why": "its DmdDevice.ini DMD window does not fit on the backglass picture"})
             continue
         offer.append({**row, "rect": list(rect), "from": "its own DmdDevice.ini position" if ov is not None and ov.left is not None else "the global DmdDevice.ini position"})
-    return {"offer": offer, "empty": empty, "applied": applied}
+    return {"offer": offer, "empty": empty, "applied": applied, "skipped": skipped}
 
 
 # --------------------------------------------------------------------------- writing
@@ -320,8 +382,16 @@ def self_test(core: Any) -> None:
             stem, rom, base_rom, pup_pack, dest_dir = "FT", "ft_l5", None, None, d
         def vals(p):
             return core.read_ini_values(p) if p is not None and p.is_file() else {}
-        rv = review(tables, [P()], {"ft_l5": Ov(4625, 333, 1008, 331)}, None, [mon], vals, {"nixie": 30, "b2s": 20}, lambda p: False)
-        assert len(rv["offer"]) == 1 and rv["offer"][0]["rect"] == [218, 500, 1512, 496], rv
+        nopup = lambda p: {"pack": "", "on_dmd": False, "uses": None}
+        rv = review(tables, [P()], {"ft_l5": Ov(4625, 333, 1008, 331)}, None, [mon], vals, {"nixie": 30, "b2s": 20}, nopup)
+        assert len(rv["offer"]) == 1 and rv["offer"][0]["rect"] == [218, 500, 1512, 496] and rv["offer"][0]["screens"] == "B2S only", rv
+        assert not rv["skipped"], rv
+        bgpup = review(tables, [P()], {"ft_l5": Ov(4625, 333, 1008, 331)}, None, [mon], vals, {}, lambda p: {"pack": "ft_pup", "on_dmd": False, "uses": ["Topper", "Backglass"]})
+        assert bgpup["offer"][0]["screens"] == "PuP pack ft_pup: Topper, Backglass", bgpup
+        nopos = review(tables, [P()], {}, None, [mon], vals, {}, nopup)
+        assert not nopos["offer"] and "no DMD position" in nopos["skipped"][0]["why"], nopos
+        offscr = review(tables, [P()], {"ft_l5": Ov(100, 100, 50, 50)}, None, [mon], vals, {}, nopup)
+        assert not offscr["offer"] and "not on any of your screens" in offscr["skipped"][0]["why"], offscr
         assert len(rv["empty"]) == 1, rv  # its own ini puts B2S (50) above Nixie (30): an empty DMD window today
         link = base / "linked.directb2s"
         try:
@@ -336,12 +406,23 @@ def self_test(core: Any) -> None:
             assert link.read_bytes() == xml  # the hardlinked 10.8 copy is untouched
         ini = (d / "FT.ini").read_bytes().decode()
         assert "ScoreViewFullScreen = 1" in ini and "Priority.B2S = 40" in ini and "DayNight = 40" in ini, ini
-        rv2 = review(tables, [P()], {"ft_l5": Ov(4625, 333, 1008, 331)}, None, [mon], vals, {"nixie": 30, "b2s": 20}, lambda p: False)
+        rv2 = review(tables, [P()], {"ft_l5": Ov(4625, 333, 1008, 331)}, None, [mon], vals, {"nixie": 30, "b2s": 20}, nopup)
         assert not rv2["offer"] and not rv2["empty"] and len(rv2["applied"]) == 1, rv2
         again = with_entry(new, (1, 2, 30, 8))  # replaced, not added twice
         assert again.count(b'Target="ScoreView"') == 1 and b'X="1"' in again
         u = undo(rv2["applied"], core.merge_ini_section, core.INI_DELETE_KEY)
         assert u["done"] == ["FT"] and (d / "FT.directb2s").read_bytes() == xml and "Priority.B2S = 50" in (d / "FT.ini").read_bytes().decode()
         # a PuP pack on the ScoreView, or the table's own .nix: not offered
-        assert not review(tables, [P()], {"ft_l5": Ov(4625, 333, 1008, 331)}, None, [mon], vals, {}, lambda p: True)["offer"]
+        onpup = review(tables, [P()], {"ft_l5": Ov(4625, 333, 1008, 331)}, None, [mon], vals, {}, lambda p: {"pack": "ft_pup", "on_dmd": True, "uses": ["DMD"]})
+        assert not onpup["offer"] and onpup["skipped"][0]["why"] == "its PuP pack ft_pup uses the DMD screen", onpup
+        (d / "FT.nix").write_text("x", encoding="utf-8")
+        nx = review(tables, [P()], {"ft_l5": Ov(4625, 333, 1008, 331)}, None, [mon], vals, {}, nopup)
+        assert not nx["offer"] and ".nix" in nx["skipped"][0]["why"], nx
+        (d / "FT.nix").unlink()
+        pd = base / "pup"; pd.mkdir()
+        assert pup_screens_used(pd) is None
+        (pd / "Screens.pup").write_text("ScreenNum,ScreenDes,PlayList,PlayFile,Loopit,Active,Priority,CustomPos\n"
+                                        "0,Topper,,,,show,,\n1,DMD,,,,off,,\n2,Backglass,,,,show,,\n4,Music,,,,musiconly,,\n"
+                                        "11,Overlay,,,,show,,\"2,0,0,100,100\"\n", encoding="utf-8")
+        assert pup_screens_used(pd) == ["Topper", "Backglass"], pup_screens_used(pd)
     print("vpx109_b2sart self-test passed")

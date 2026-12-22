@@ -1,5 +1,14 @@
 # Changelog
 
+## v2026.12.22.62
+
+- VPX Health Check (step 6), page order: **Run Checks** (was Run the VPX Health Check, in the middle of the page) is now at the top, under the step's header, and runs every check on the page: VPinballX.ini, your screens and windows, the table settings, the ScoreView layouts and the backglasses. Once clicked, the checks run again after every fix, so each part stays current. It only reads.
+- The parts are in the order to work through them: Folders in VPinballX.ini, Sync VPX settings, Settings file clean-up, Your vPin's screens, **VPinballX.ini settings to fix** (the Run Checks result, now in its own box with a chip, before the parts that depend on it), Display settings that do not match your screens, Place the windows, DMD brightness, Table settings carried over from 10.8, ScoreView layouts (.nix) and DMD positions, DMD screen: backglass art. The To do list follows the same order, so Next up points at the first one.
+- **DMD screen: backglass art**:
+  - A **Screens** column says what else each listed table shows: **B2S only**, or its PuP pack and the screens that pack uses (for example Topper, Backglass, read from its `screens.pup`).
+  - **More info** (folded under the title) lists exactly when a table is listed, what ticking it changes (only its DMD screen), and that a PuP pack the scan did not match to the table is not seen.
+  - **N tables left out** (folded) lists the tables whose backglass has the picture but are not offered, with the reason: its PuP pack uses the DMD screen, it has its own `.nix`, its backglass draws its own scores in the DMD window, DmdDevice.ini has no position for it, or the position is not on any of your screens.
+
 ## v2026.12.22.61
 
 - VPX Health Check, new box **DMD screen: backglass art** (three or four screens, no real DMD, VPX 10.9 build 7447 or newer). Some backglasses bring their own picture for the DMD screen with an empty DMD window drawn in it; the B2S plugin of VPX 10.9 puts the live DMD in it only where the `.directb2s` has a ScoreView DMD entry.

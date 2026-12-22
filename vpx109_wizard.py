@@ -114,8 +114,8 @@ STEP_GUIDE: dict[str, dict[str, list[str]]] = {
     },
     "settings": {
         "gather": [
-            "Nothing to type: the Health Check reads your VPinballX.ini (Settings\\10.9 or %APPDATA%\\VPinballX\\10.9, depending on your layout).",
-            "The first time you start VPX 10.9 it shows its own startup wizard (displays, cabinet size, table folders). Finish it if you like, or dismiss it with \"Don't ask again\" (do not import settings from 10.8), then run the Health Check again.",
+            "Nothing to type: the Health Check reads your VPinballX.ini (Settings\\10.9 or %APPDATA%\\VPinballX\\10.9, depending on your layout). Run Checks at the top reads everything on this page again.",
+            "The first time you start VPX 10.9 it shows its own startup wizard (displays, cabinet size, table folders). Finish it if you like, or dismiss it with \"Don't ask again\" (do not import settings from 10.8), then click Run Checks again.",
         ],
         "decide": ["Which recommended fixes to apply (the safe ones are ticked; a backup is made first)."],
     },
@@ -947,14 +947,14 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
         sdir = layout.settings_dir
         ini = sdir / lay.INI_NAME if (sdir is not None and layout.configured) else None
         return [
-            {"text": "Your screens confirmed", "hint": "Check the screens the wizard found and pick your setup below. The Health Check then only recommends what fits it.", "done": bool((cfg.get("display") or {}).get("screens"))},
             {"text": "Settings file exists", "hint": "The install creates it. Start VPX 10.9 once and finish (or dismiss) its own setup wizard.", "done": bool(ini and ini.is_file())},
             {"text": "Folders in VPinballX.ini point at your 10.9 Tables folder", "hint": "They still point at an old folder: click Fix the folders just below (a backup is made first).", "done": bool(ini and ini.is_file()) and not ini_folder_problems(ini, layout.tables), "problems": ini_folder_problems(ini, layout.tables)},
-            {"text": "Settings file has no repeated or unused settings", "hint": "Clean it up below: a dated backup is made first, and nothing changes in how VPX behaves.", "done": bool(ini and ini.is_file()) and not _ini_findings(ini)},
-            {"text": "Health Check has nothing left to fix", "hint": "Run the Health Check and apply the fixes it ticks for you.", "done": done},
             {"text": "VPX settings synced: default location and your custom location have the same input setup",
              "hint": "The plunger, nudge or button settings in VPX's default location (%APPDATA%\\VPinballX\\10.9, used when VPinballX_BGFX64.exe is started on its own) differ from your custom location (Settings\\10.9, used by VPinballX.cmd and Popper). Copy them across, or keep the custom location as it is, below.",
              "done": not input_drift_open(paths, data)},
+            {"text": "Settings file has no repeated or unused settings", "hint": "Clean it up below: a dated backup is made first, and nothing changes in how VPX behaves.", "done": bool(ini and ini.is_file()) and not _ini_findings(ini)},
+            {"text": "Your screens confirmed", "hint": "Check the screens the wizard found and pick your setup below. The checks after it then only recommend what fits it.", "done": bool((cfg.get("display") or {}).get("screens"))},
+            {"text": "VPinballX.ini has nothing left to fix", "hint": "Click Run Checks at the top, then apply the fixes ticked for you under VPinballX.ini settings to fix.", "done": done},
         ]
     if sid == "popper":
         db = paths.get("source_popper_db", "")
@@ -1467,7 +1467,7 @@ def b2s_art_review(core: Any, state: Any) -> dict[str, Any]:
     data = load_status(state)
     build = vpx_build_number(state.paths)
     disp_saved = data.get("settings", {}).get("display") or {}
-    out: dict[str, Any] = {"ok": False, "reason": "", "offer": [], "empty": [], "applied": [], "build": build,
+    out: dict[str, Any] = {"ok": False, "reason": "", "offer": [], "empty": [], "applied": [], "skipped": [], "build": build,
                            "popper": bool(state.paths.get("source_popper_db")) and not data["steps"].get("popper_skip", {}).get("done")}
     plans = getattr(state, "last_plans", None) or []
     tables = Path(state.paths.get("dest_tables") or "")
@@ -1486,18 +1486,21 @@ def b2s_art_review(core: Any, state: Any) -> dict[str, Any]:
         except ValueError:
             app_prio[r] = 0
 
-    def pup_sv(plan: Any) -> bool:
+    def pup_sv(plan: Any) -> dict[str, Any]:  # the same ScoreView check as Migrate, plus the screens the pack uses
         pd = getattr(plan, "pup_dir", None)
-        return bool(pd is not None and core.inspect_pup_screens(pd).has_active_scoreview)
+        if pd is None or not Path(pd).is_dir():
+            return {"pack": "", "on_dmd": False, "uses": None}
+        return {"pack": getattr(plan, "pup_pack", None) or Path(pd).name, "on_dmd": bool(core.inspect_pup_screens(Path(pd)).has_active_scoreview),
+                "uses": b2art.pup_screens_used(Path(pd))}
 
     rv = b2art.review(tables, plans, per_rom, g_ov, mons, lambda p: core.read_ini_values(p) if p is not None and p.is_file() else {}, app_prio, pup_sv)
     out.update(rv)
     if (disp_saved.get("screens") or 0) < 3 or disp_saved.get("real_dmd"):
         out["reason"] = "Only for a DMD screen (three or four screens, no real DMD): pick your setup above."
-        out["offer"] = []
+        out["offer"], out["skipped"] = [], []
     elif build is not None and build < b2art.MIN_BUILD:
         out["reason"] = f"Needs VPX 10.9 build {b2art.MIN_BUILD} or newer (you have {build}): the B2S plugin of older builds does not read the DMD entry."
-        out["offer"] = []
+        out["offer"], out["skipped"] = [], []
     out["ok"] = True
     return out
 
@@ -2594,8 +2597,8 @@ def self_test(core: Any) -> None:
                 finally:
                     disp.detect = real_detect  # type: ignore[assignment]
             assert ds["saved"]["screens"] == 3 and ds["advice"]["fixes"]["topper_priorities"]["verdict"] == "not_needed"
-            item = {x["id"]: x for x in ds["state"]["steps"]}["settings"]["items"][0]
-            assert item["text"] == "Your screens confirmed" and item["done"]
+            item = next(i for i in {x["id"]: x for x in ds["state"]["steps"]}["settings"]["items"] if i["text"] == "Your screens confirmed")
+            assert item["done"]
             assert {x["id"]: x for x in ds["state"]["steps"]}["settings"]["label"] == "VPX Health Check"
 
             # moved install: found next to the old folder, one click uses it, then the stale ini folders

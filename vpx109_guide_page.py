@@ -328,7 +328,7 @@ const ANCHORS = {
   layout: ['.cards2', '#lay-fields, #lay-status'],
   before: ['#main', '#tick-backup, #main'],
   install: ['#main', '#in-zip', '#in-preview', '#rel-box'],
-  settings: ['#st-screens', '.advbox, #st-screens', '#st-folders', '#st-clean', '#st-check', '#st-input, #st-screens'],
+  settings: ['.advbox, #st-run', '#st-folders', '#st-input, #st-run', '#st-clean, #st-run', '#st-screens', '#st-health, #st-run'],
   popper: ['#main', '#pp-keys', '#pp-check, #pp-opts', '#pp-move'],
   migrate: ['#main', '#main', '#mig-scan', '#below'],
   test: ['#main', '#below'],
@@ -892,6 +892,7 @@ function renderInstallPlan(el) {
 }
 
 let DISPLAY = null;  // /api/guide/display-detect
+let CHECKS_AT = '';  // Run Checks was clicked (the time): every later render of step 6 runs the read-only checks again
 BODY.settings = async (s, el, x) => {
   DISPLAY = await api('/api/guide/display-detect', {});
   const saved = DISPLAY.saved || {};
@@ -903,7 +904,7 @@ BODY.settings = async (s, el, x) => {
       <p class="small">Several plugins can draw on each output (Nixie for DMDs, B2S, PinUp Player, VPX's frontend). VPX tries them from the highest priority down and shows the first one that has something to draw. A real DMD is driven by the DMDUtil plugin and is not a Windows screen.</p>`;
   const scrLocked = !!saved.screens && !(S.ui || {})['unlock:screens'];
   const scrSum = `${esc((DISPLAY.setups || {})[String(saved.screens)] || '')}${saved.real_dmd ? ', with a real DMD' : ''}`;
-  el.innerHTML = (scrLocked ? `<div class="decision" id="st-screens"><h3>Your vPin's screens <span class="stchip st-done" style="vertical-align:middle">Done</span> <span class="small muted" title="Locked">&#x1F512;</span></h3>
+  const scrHtml = (scrLocked ? `<div class="decision" id="st-screens"><h3>Your vPin's screens <span class="stchip st-done" style="vertical-align:middle">Done</span> <span class="small muted" title="Locked">&#x1F512;</span></h3>
       <div class="row tight" style="margin:0"><span><strong>${saved.screens} screen${saved.screens > 1 ? 's' : ''}:</strong> ${scrSum}</span><button type="button" id="scr-unlock" class="btn-outline">&#x1F513; Unlock to change</button></div></div>`
     : `<div class="decision" id="st-screens"><h3>Your vPin's screens ${saved.screens ? '<span class="stchip st-done" style="vertical-align:middle">Done</span>' : '<span class="stchip st-todo" style="vertical-align:middle">To do</span>'}${saved.screens ? ' <button type="button" id="scr-lock" class="btn-outline" style="margin-left:8px">&#x1F512; Lock</button>' : ''}</h3>
       ${outputsHtml}
@@ -913,13 +914,18 @@ BODY.settings = async (s, el, x) => {
       <div class="row"><label><input type="checkbox" id="scr-real" ${real ? 'checked' : ''}> I have a real DMD (ZeDMD, PIN2DMD, PinDMD3 or Pixelcade), not a DMD screen</label></div>
       <div class="opts" style="margin-top:8px">${Object.entries(DISPLAY.setups).map(([k, label]) => `<label class="opt"><input type="radio" name="scr" value="${k}" ${String(pick) === k ? 'checked' : ''}> <strong>${esc(label)}</strong>${String(DISPLAY.suggested) === k ? ' <span class="rec">Detected</span>' : ''}</label>`).join('')}</div>
       ${saved.screens ? `<div class="small ok">\u2713 Saved: ${esc((DISPLAY.advice || {}).summary || '')}</div>` : '<div class="small warn">Pick your setup to finish this item.</div>'}
-    </div>`)
-    + `
-    <div class="row"><button id="st-check" class="primary">Run the VPX Health Check</button></div>`;
-  x.below.innerHTML = '<div id="st-input"></div><div id="st-bright"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-nix"></div><div id="st-b2sart"></div><div id="st-tini"></div><div id="st-clean"></div><div id="st-out"></div>';
+    </div>`);
+  // Run Checks first, then every part in the order to work through it: the settings file itself (folders,
+  // which file, clean-up), your screens, VPinballX.ini's fixes for them, the windows, then the tables
+  el.innerHTML = `<div class="row" id="st-run" style="margin-top:0"><button id="st-check" class="primary">Run Checks</button><span class="small muted">${CHECKS_AT
+      ? `Checked at ${esc(CHECKS_AT)}. Each part below shows what it found; work down the page, in this order.`
+      : 'Runs every check on this page: VPinballX.ini, your screens and windows, the table settings, the ScoreView layouts and the backglasses. Reads only; nothing changes until you click a fix.'}</span></div>`
+    + '<div id="st-folders"></div><div id="st-input"></div><div id="st-clean"></div>' + scrHtml
+    + '<div id="st-health"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-bright"></div><div id="st-tini"></div><div id="st-nix"></div><div id="st-b2sart"></div>';
+  x.below.innerHTML = '';
+  x.advAfter = el.querySelector('#st-run');
   const fitem = (s.items || []).find(i => (i.problems || []).length);
-  if (fitem) {  // right under the To do list: it is the first thing to fix
-    el.insertAdjacentHTML('afterbegin', '<div id="st-folders"></div>');
+  if (fitem) {  // the first thing to fix
     const fb = el.querySelector('#st-folders');
     fb.innerHTML = `<div class="decision" style="border-color:var(--warn)"><h3>Folders in VPinballX.ini</h3><ul style="margin:0;padding-left:18px">${fitem.problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul>
       <div class="row"><button id="st-fix-folders" class="primary">Fix the folders</button><span class="small muted">Sets TableFolders (keeping your other folders that exist) and LoadDir to <code>${esc(S.paths.dest_tables)}</code>. A dated backup is made first. Close VPX first.</span></div></div>`;
@@ -931,7 +937,7 @@ BODY.settings = async (s, el, x) => {
       <li>${uni ? '<strong>' : ''}When using the UNIFIED layout, run <code>VPinballX.cmd</code> (not the exe).${uni ? '</strong>' : ''}</li>
       <li>${uni ? '' : '<strong>'}When using the DEFAULT layout, run <code>VPinballX_BGFX64.exe</code>.${uni ? '' : '</strong>'}</li>
       <li>The first time VPX 10.9 starts it shows its own setup wizard. Finish the setup if you like, or dismiss it with "Don't ask again". Screen choices will be corrected in this wizard. Don't import settings from your 10.8 install.</li>
-      <li>Then confirm your screens below and run the VPX Health Check.</li></ul>`;
+      <li>Then click <strong>Run Checks</strong> above and work down the page: the parts are in the order to do them, starting with your screens.</li></ul>`;
   const save = () => guard(async () => {
     const r = el.querySelector('input[name=scr]:checked'); if (!r) return;
     await api('/api/guide/display-set', {screens: Number(r.value), real_dmd: el.querySelector('#scr-real').checked});
@@ -944,7 +950,7 @@ BODY.settings = async (s, el, x) => {
   const ul = el.querySelector('#scr-unlock'); if (ul) ul.addEventListener('click', () => lockUi('unlock:screens', true));
   const lk = el.querySelector('#scr-lock'); if (lk) lk.addEventListener('click', () => lockUi('unlock:screens', false));
   if ((S.beta_brightness || []).length) {
-    const bb = x.below.querySelector('#st-bright');
+    const bb = el.querySelector('#st-bright');
     bb.innerHTML = `<div class="decision" style="border-color:var(--warn)"><h3>DMD brightness from an earlier beta <span class="stchip st-todo" style="vertical-align:middle">Check</span></h3>
       <p class="small" style="margin:0">VPX 10.9 build ${S.vpx_build} reworked DMD and segment brightness. Values saved by Beta 1 or 2 may now look far too bright: if they do, clear them (VPX then uses its new defaults), or scale DMD brightness by about 1/25 and segment brightness by about 1/2 in F12.</p>
       <ul class="small kv" style="margin:6px 0 0">${S.beta_brightness.map(v => `<li>${esc(v)}</li>`).join('')}</ul>
@@ -952,16 +958,27 @@ BODY.settings = async (s, el, x) => {
     bb.querySelector('#br-clear').addEventListener('click', () => guard(async () => { const r = await api('/api/guide/dmd-brightness-reset', {}); banner(r.message, 'ok'); await render(); }));
   }
   const probs = (DISPLAY.advice || {}).problems || [];
-  if (probs.length) x.below.querySelector('#st-problems').innerHTML = `<div class="decision"><h3>Display settings that do not match your screens</h3><table class="issues"><thead><tr><th>Found</th><th>What to do</th></tr></thead><tbody>${probs.map(p => `<tr><td>${esc(p.what)}</td><td>${esc(p.fix)}</td></tr>`).join('')}</tbody></table></div>`;
-  if (saved.screens >= 2) drawPlace(x.below.querySelector('#st-place'), await api('/api/guide/display-place-plan', {}).catch(e => ({ok: false, reason: e.message})));
-  drawNix(x.below.querySelector('#st-nix'), null);
-  drawB2sArt(x.below.querySelector('#st-b2sart'), await api('/api/guide/b2sart-review', {}).catch(() => null));
-  drawInput(x.below.querySelector('#st-input'), await api('/api/guide/input-drift', {}).catch(() => null));
-  drawTini(x.below.querySelector('#st-tini'), await api('/api/guide/table-ini-review', {}).catch(() => null));
-  drawClean(x.below.querySelector('#st-clean'), await api('/api/guide/ini-clean-scan', {}));
-  el.querySelector('#st-check').addEventListener('click', () => guard(async () => {
+  if (probs.length) el.querySelector('#st-problems').innerHTML = `<div class="decision"><h3>Display settings that do not match your screens</h3><table class="issues"><thead><tr><th>Found</th><th>What to do</th></tr></thead><tbody>${probs.map(p => `<tr><td>${esc(p.what)}</td><td>${esc(p.fix)}</td></tr>`).join('')}</tbody></table></div>`;
+  const q = id => el.querySelector(id);
+  drawInput(q('#st-input'), await api('/api/guide/input-drift', {}).catch(() => null));
+  drawClean(q('#st-clean'), await api('/api/guide/ini-clean-scan', {}));
+  const hitem = (s.items || []).find(i => /^VPinballX\.ini has nothing left/.test(i.text));
+  if (CHECKS_AT) {
     const res = await api('/api/check-vpx109-ini', {ini_path:'', paths:{vpx109_root:S.paths.vpx109_root, vpx109_pref_path:S.paths.vpx109_pref_path}});
-    renderHealth(x.below.querySelector('#st-out'), res.vpx109_ini_check);
+    renderHealth(q('#st-health'), res.vpx109_ini_check);
+  } else {
+    q('#st-health').innerHTML = `<div class="decision"><h3>VPinballX.ini settings to fix ${hitem && hitem.done ? '<span class="stchip st-done" style="vertical-align:middle">Done</span>' : '<span class="stchip st-todo" style="vertical-align:middle">To do</span>'}</h3>
+      <p class="small muted" style="margin:0">${hitem && hitem.done ? 'Nothing to fix when the page loaded.' : 'Some settings need a fix.'} Click <strong>Run Checks</strong> at the top to see ${hitem && hitem.done ? 'the details' : 'them and apply them'}.</p></div>`;
+  }
+  if (saved.screens >= 2) drawPlace(q('#st-place'), await api('/api/guide/display-place-plan', {}).catch(e => ({ok: false, reason: e.message})));
+  drawTini(q('#st-tini'), await api('/api/guide/table-ini-review', {}).catch(() => null));
+  drawNix(q('#st-nix'), CHECKS_AT ? await api('/api/guide/nix-review', {}).catch(() => null) : null);
+  drawB2sArt(q('#st-b2sart'), await api('/api/guide/b2sart-review', {}).catch(() => null));
+  q('#st-check').addEventListener('click', () => guard(async () => {
+    CHECKS_AT = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+    B2SART_SEL = null;
+    await render();
+    banner('Checks done: each part below shows what it found.', 'ok');
   }));
 };
 function drawPopperCheck(el, r) {
@@ -1109,19 +1126,31 @@ function dmdHtml(d) {
 }
 let B2SART_SEL = null;
 function drawB2sArt(el, r) {
-  if (!r || !r.ok || (!r.offer.length && !r.empty.length && !r.applied.length && !r.reason)) { el.innerHTML = ''; return; }
-  if (r.reason && !r.empty.length && !r.applied.length && !r.offer.length) { el.innerHTML = ''; return; }
+  const sk = (r && r.skipped) || [];
+  if (!r || !r.ok || (!r.offer.length && !r.empty.length && !r.applied.length && !sk.length)) { el.innerHTML = ''; return; }
   if (B2SART_SEL === null) B2SART_SEL = new Set(r.popper ? [] : r.offer.map(x => x.table));  // Popper keeps its FullDMD video: off by default
   const n = r.offer.length;
   el.innerHTML = `<div class="decision"${r.empty.length ? ' style="border-color:var(--warn)"' : ''}><h3>DMD screen: backglass art ${r.empty.length ? `<span class="stchip st-todo" style="vertical-align:middle">${r.empty.length} empty DMD window${r.empty.length === 1 ? '' : 's'}</span>` : ''}</h3>
     <p class="small" style="margin:0">Some backglasses (<code>.directb2s</code>) bring their own picture for the DMD screen, with an empty DMD window drawn in it. <strong>What a ticked table then shows on your DMD screen:</strong> that picture over the whole screen, with the live DMD inside its window, instead of ${r.popper ? 'Popper\'s FullDMD video around a DMD window' : 'a DMD window on a black screen'}. Unticked tables stay as they are.${r.popper ? ' Popper keeps showing its FullDMD video on that screen while you play, so this is off unless you tick a table.' : ''}</p>
+    <details style="margin-top:6px"><summary class="small">More info</summary><div class="small" style="margin-top:4px">
+      <p style="margin:0">A table is listed only when all of these are true:</p>
+      <ul style="margin:4px 0 0;padding-left:18px">
+        <li>Its <code>.directb2s</code> has its own full-DMD picture with an empty DMD window in it.</li>
+        <li>That picture doesn't draw its own scores in that window.</li>
+        <li>It has no <code>.nix</code> file.</li>
+        <li>Its PuP pack doesn't use the DMD screen. The wizard checks the pack's <code>screens.pup</code> for an active ScoreView screen, the same check it makes when migrating.</li>
+        <li>The 10.8 <code>DmdDevice.ini</code> gives a DMD position for it (its own or the global one), on one of your screens.</li></ul>
+      <p style="margin:6px 0 0">The <strong>Screens</strong> column says what else the table shows: <strong>B2S only</strong>, or its PuP pack and the screens that pack uses (Topper, Backglass). Ticking a table changes only its DMD screen: its own <code>.ini</code> gets <code>Priority.B2S = 40</code> and <code>ScoreViewFullScreen = 1</code> under <code>[ScoreView]</code>; the backglass and topper stay as they are, so a PuP pack on those keeps playing there.</p>
+      <p style="margin:6px 0 0">The wizard only knows a PuP pack that step 5's scan matched to the table. A pack in a folder with another name is not seen: if such a pack uses the DMD screen, the table can be listed by mistake. <strong>Put ticked back as before</strong> undoes it.</p></div></details>
     ${r.empty.length ? `<div class="tini"><strong>${r.empty.length} table${r.empty.length === 1 ? ' shows' : 's show'} an empty DMD window today:</strong> <span class="small">B2S draws the backglass picture on the DMD screen, but the backglass has no place for the DMD in it, so the DMD is not shown. Tick ${r.empty.length === 1 ? 'it' : 'them'} below (when listed), or lower <code>Priority.B2S</code> below Nixie for ${r.empty.length === 1 ? 'it' : 'them'}.</span>
       <ul class="small files">${r.empty.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${esc(x.why)}</span></li>`).join('')}</ul></div>` : ''}
     ${n ? `<div class="tini"><div class="row tight" style="margin:0"><strong>${n} table${n === 1 ? '' : 's'} can show ${n === 1 ? 'its' : 'their'} backglass art</strong><button type="button" class="btn-outline small-btn" id="ba-all">Tick all</button><button type="button" class="btn-outline small-btn" id="ba-none">Untick all</button></div>
-      <div style="max-height:320px;overflow:auto"><table class="fixes"><thead><tr><th></th><th>Table</th><th>DMD in the picture</th></tr></thead><tbody>
-      ${r.offer.map(x => `<tr><td class="ck"><input type="checkbox" class="bachk" data-t="${esc(x.table)}" ${B2SART_SEL.has(x.table) ? 'checked' : ''}></td><td><strong>${esc(x.table)}</strong></td><td class="small kv">${x.rect[2]} &times; ${x.rect[3]} at ${x.rect[0]}, ${x.rect[1]} <span class="muted">(picture ${x.size[0]} &times; ${x.size[1]}, from ${esc(x.from)})</span></td></tr>`).join('')}</tbody></table></div>
+      <div style="max-height:320px;overflow:auto"><table class="fixes"><thead><tr><th></th><th>Table</th><th>Screens</th><th>DMD in the picture</th></tr></thead><tbody>
+      ${r.offer.map(x => `<tr><td class="ck"><input type="checkbox" class="bachk" data-t="${esc(x.table)}" ${B2SART_SEL.has(x.table) ? 'checked' : ''}></td><td><strong>${esc(x.table)}</strong></td><td class="small">${esc(x.screens || 'B2S only')}</td><td class="small kv">${x.rect[2]} &times; ${x.rect[3]} at ${x.rect[0]}, ${x.rect[1]} <span class="muted">(picture ${x.size[0]} &times; ${x.size[1]}, from ${esc(x.from)})</span></td></tr>`).join('')}</tbody></table></div>
       <div class="row"><button type="button" id="ba-go" class="primary">Backup &amp; Use the backglass art for ticked</button><span class="small muted">Adds the DMD's place to each backglass (a copy of the original goes to <code>vpxwiz-backup</code>; a hardlinked 10.8 backglass is not changed) and gives the table a full-screen ScoreView with B2S first. Close VPX first. Fine-tune a position in VPX with F12 &gt; B2S.</span></div></div>`
-      : (r.reason ? `<p class="small muted" style="margin:8px 0 0">${esc(r.reason)}</p>` : '')}
+      : (r.reason ? `<p class="small muted" style="margin:8px 0 0">${esc(r.reason)}</p>` : '<p class="small muted" style="margin:8px 0 0">No table can show its backglass art: see why below.</p>')}
+    ${sk.length ? `<details class="tini"><summary class="small"><strong>${sk.length} table${sk.length === 1 ? '' : 's'} left out</strong> <span class="muted">(${sk.length === 1 ? 'its backglass has' : 'their backglasses have'} the picture, but the DMD can't go in it as things are)</span></summary>
+      <ul class="small files">${sk.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${esc(x.why)}</span></li>`).join('')}</ul></details>` : ''}
     ${r.applied.length ? `<div class="tini"><strong>${r.applied.length} table${r.applied.length === 1 ? ' uses' : 's use'} the backglass art</strong> <span class="small muted">(set by the wizard)</span>
       <ul class="small files">${r.applied.map(x => `<li><label><input type="checkbox" class="baundo" data-t="${esc(x.table)}"> ${esc(x.table)}</label></li>`).join('')}</ul>
       <div class="row tight"><button type="button" id="ba-undo" class="btn-outline">Put ticked back as before</button><span class="small muted">Restores the original backglass and table settings from <code>vpxwiz-backup</code>.</span></div></div>` : ''}
@@ -1172,7 +1201,7 @@ function drawTini(el, r) {
     ${miss.length ? `<div class="tini"><strong>${miss.length} table${miss.length === 1 ? '' : 's'} without PinMAME's default.cfg.</strong> <span class="small">VPinMAME applied <code>cfg\\default.cfg</code> (its defaults for every ROM) in 10.8; VPX 10.9 reads it from each table's <code>pinmame\\cfg</code>.</span>
       ${list(miss, x => `<li>${esc(x)}</li>`)}
       <div class="row tight"><button type="button" class="primary tini-fix" data-what="default_cfg">Copy default.cfg into them</button><span class="small muted">From <code>${esc(dc.source)}</code>. Existing files are not touched.</span></div></div>` : ''}
-    ${tg.length ? `<div class="tini"><strong>Tied renderer priorities in VPinballX.ini:</strong> ${tg.map(tie).join('; ')}. <span class="small">With a tie, the order the plugins load decides which one shows. Run the VPX Health Check below and apply the priorities it recommends.</span></div>` : ''}
+    ${tg.length ? `<div class="tini"><strong>Tied renderer priorities in VPinballX.ini:</strong> ${tg.map(tie).join('; ')}. <span class="small">With a tie, the order the plugins load decides which one shows. Apply the priorities recommended above, under VPinballX.ini settings to fix (click Run Checks at the top if it is not filled in).</span></div>` : ''}
     ${tt.length ? `<div class="tini"><strong>${tt.length} table${tt.length === 1 ? '' : 's'} with tied renderer priorities</strong> <span class="small">(their own <code>.ini</code> against VPinballX.ini). Give the one that should show a higher number in that table's <code>[ScoreView]</code> / <code>[Backglass]</code> / <code>[Topper]</code>.</span>
       ${list(tt, x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${x.ties.map(tie).join('; ')}</span></li>`)}</div>` : ''}
     ${dof.risk ? `<div class="tini"><strong>DOF may fire twice.</strong> <span class="small">${esc(dof.why)} Fix: in <code>${esc(dof.xml)}</code> set <code>&lt;ArePluginsOn&gt;0&lt;/ArePluginsOn&gt;</code> (or turn plugins off in the B2S settings), or move DirectOutput out of <code>${esc(dof.plugin_dir)}</code>. 10.8 needs that plugin, so change it once you play on 10.9 only.</span></div>` : ''}
@@ -1187,7 +1216,7 @@ function drawNix(el, r) {
   if (!r) {
     el.innerHTML = `<div class="decision"><h3>ScoreView layouts (.nix): Review &amp; repair <span class="stchip st-todo" style="vertical-align:middle">To do</span></h3>
       <p class="small" style="margin:0">VPX 10.9 draws the DMD and score displays from a table's <code>.nix</code> layout, when it has one. VPX drops a whole file on its first mistake, with no message, and uses a plain DMD instead. The review reads every table's layout the way VPX does.</p>
-      <div class="row"><button type="button" id="nix-go" class="btn-outline">Review the layouts</button><span class="small muted">Reads only.</span></div></div>`;
+      <div class="row"><button type="button" id="nix-go" class="btn-outline">Review the layouts</button><span class="small muted">Reads only. Run Checks at the top reviews them too.</span></div></div>`;
     el.querySelector('#nix-go').addEventListener('click', () => guard(async () => drawNix(el, await api('/api/guide/nix-review', {}))));
     return;
   }
@@ -1248,9 +1277,10 @@ function drawClean(el, r) {
   }));
 }
 function renderHealth(el, chk) {
-  if (!chk) { el.innerHTML = '<p class="muted">No result.</p>'; return; }
+  const box = inner => `<div class="decision" style="border-color:var(--warn)"><h3>VPinballX.ini settings to fix</h3>${inner}</div>`;
+  if (!chk) { el.innerHTML = box('<p class="muted" style="margin:0">No result.</p>'); return; }
   const warns = (chk.warnings || []).map(w => `<div class="warn">Warning: ${esc(w)}</div>`).join('');
-  if (!chk.exists) { el.innerHTML = `${warns}<p class="warn">No VPinballX.ini found at <code>${esc(chk.ini_path || chk.pref_ini || '')}</code>. Install VPX 10.9 (step 4) and start it once.</p>`; return; }
+  if (!chk.exists) { el.innerHTML = box(`${warns}<p class="warn" style="margin:0">No VPinballX.ini found at <code>${esc(chk.ini_path || chk.pref_ini || '')}</code>. Install VPX 10.9 (step 4) and start it once.</p>`); return; }
   const fixes = (chk.fixes || []).filter(f => f.needs_fix);
   const adv = ((DISPLAY || {}).advice || {}).fixes || {};
   const verdict = f => (adv[f.id] || {}).verdict || (f.tier === 1 ? 'recommended' : 'optional');
@@ -1258,15 +1288,16 @@ function renderHealth(el, chk) {
   const name = t => String(t).replace(/\s*\(.*\)\s*$/, '');
   const kv = (sec, o) => Object.keys(o || {}).length ? Object.entries(o).map(([k, v]) => `<div class="kv">${esc(k)} = ${v === '' || v == null ? '<span class="muted">(not set)</span>' : esc(v)}</div>`).join('') : '<span class="muted">(not set)</span>';
   const now = f => { const o = {}; for (const k of Object.keys(f.updates || {})) o[k] = (f.current || {})[k] ?? ''; return o; };
-  el.innerHTML = `${warns}<div class="small muted">Checked <code>${esc(chk.ini_path)}</code></div>
+  el.innerHTML = `<div class="decision"${fixes.length ? ' style="border-color:var(--warn)"' : ''}><h3>VPinballX.ini settings to fix ${fixes.length ? `<span class="stchip st-todo" style="vertical-align:middle">${fixes.length} to fix</span>` : '<span class="stchip st-done" style="vertical-align:middle">Done</span>'}</h3>
+    ${warns}<div class="small muted">Checked <code>${esc(chk.ini_path)}</code></div>
     ${chk.can_save_to_pref ? `<div class="row"><button id="st-save">Save this file as ${esc(chk.pref_ini)}</button></div>` : ''}
-    ${fixes.length ? `<div class="decision"><h3>${fixes.length} setting${fixes.length === 1 ? '' : 's'} to fix</h3>
+    ${fixes.length ? `<div>
       <table class="fixes"><thead><tr><th>Fix</th><th>Setting</th><th>Why</th><th>Now</th><th>Will be</th></tr></thead><tbody>
       ${fixes.map(f => { const v = verdict(f), [vl, vc] = VLAB[v]; return `<tr class="${v === 'not_needed' ? 'dim' : ''}"><td class="ck"><input type="checkbox" class="fixchk" data-id="${esc(f.id)}" ${v === 'recommended' ? 'checked' : ''} aria-label="${esc(name(f.title))}"></td>
         <td><strong>${esc(name(f.title))}</strong><div class="small ${vc}">${vl}</div><div class="small muted">[${esc(f.section)}]</div></td>
         <td>${esc(f.reason)}${adv[f.id] ? `<div class="small" style="margin-top:4px">For your screens: ${esc(adv[f.id].why)}</div>` : ''}</td><td>${kv(f.section, now(f))}</td><td>${kv(f.section, f.updates)}</td></tr>`; }).join('')}</tbody></table>
       <div class="row"><button id="st-apply" class="primary">Apply ticked fixes</button><span class="muted small">A dated backup of the file is made first.</span></div></div>`
-      : '<p class="ok">\u2713 Nothing to fix.</p>'}`;
+      : '<p class="ok" style="margin:6px 0 0">\u2713 Nothing to fix.</p>'}</div>`;
   const apply = el.querySelector('#st-apply');
   if (apply) apply.addEventListener('click', () => guard(async () => {
     const ids = Array.from(el.querySelectorAll('.fixchk:checked')).map(c => c.dataset.id);
