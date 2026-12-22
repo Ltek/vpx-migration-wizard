@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.22.63
+
+- VPX Health Check, **Run Checks** scans your tables first when there is no table scan since the wizard started (the scan is kept only while the wizard runs), as step 5 does, with your step 5 options. It only reads and shows the usual progress bar, then runs the checks. Without it, the DMD positions and the backglass art had nothing to look at after a restart. Once scanned, Run Checks uses that scan; **Scan the tables again**, next to it, scans again for tables added or changed outside the wizard. If you had tables ticked in step 5, the banner says the scan cleared them.
+- **DMD screen: backglass art** now shows **Needs a table scan** instead of staying hidden when there is no scan.
+
 ## v2026.12.22.62
 
 - VPX Health Check (step 6), page order: **Run Checks** (was Run the VPX Health Check, in the middle of the page) is now at the top, under the step's header, and runs every check on the page: VPinballX.ini, your screens and windows, the table settings, the ScoreView layouts and the backglasses. Once clicked, the checks run again after every fix, so each part stays current. It only reads.

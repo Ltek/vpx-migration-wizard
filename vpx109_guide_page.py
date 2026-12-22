@@ -917,9 +917,10 @@ BODY.settings = async (s, el, x) => {
     </div>`);
   // Run Checks first, then every part in the order to work through it: the settings file itself (folders,
   // which file, clean-up), your screens, VPinballX.ini's fixes for them, the windows, then the tables
-  el.innerHTML = `<div class="row" id="st-run" style="margin-top:0"><button id="st-check" class="primary">Run Checks</button><span class="small muted">${CHECKS_AT
+  const scanned = !!(S.steps.find(z => z.id === 'migrate') || {}).scanned;
+  el.innerHTML = `<div class="row" id="st-run" style="margin-top:0"><button id="st-check" class="primary">Run Checks</button>${scanned ? '<button type="button" id="st-rescan" class="btn-outline" title="Scan the tables again (as in step 5), then run the checks: for tables added or changed outside the wizard">Scan the tables again</button>' : ''}<span class="small muted">${CHECKS_AT
       ? `Checked at ${esc(CHECKS_AT)}. Each part below shows what it found; work down the page, in this order.`
-      : 'Runs every check on this page: VPinballX.ini, your screens and windows, the table settings, the ScoreView layouts and the backglasses. Reads only; nothing changes until you click a fix.'}</span></div>`
+      : 'Runs every check on this page: VPinballX.ini, your screens and windows, the table settings, the ScoreView layouts and the backglasses. Reads only; nothing changes until you click a fix.'}${scanned ? '' : ' <strong>No table scan yet since the wizard started:</strong> it scans your tables first (as in step 5, with your step 5 options), which takes a moment.'}</span></div>`
     + '<div id="st-folders"></div><div id="st-input"></div><div id="st-clean"></div>' + scrHtml
     + '<div id="st-health"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-bright"></div><div id="st-tini"></div><div id="st-nix"></div><div id="st-b2sart"></div>';
   x.below.innerHTML = '';
@@ -974,12 +975,27 @@ BODY.settings = async (s, el, x) => {
   drawTini(q('#st-tini'), await api('/api/guide/table-ini-review', {}).catch(() => null));
   drawNix(q('#st-nix'), CHECKS_AT ? await api('/api/guide/nix-review', {}).catch(() => null) : null);
   drawB2sArt(q('#st-b2sart'), await api('/api/guide/b2sart-review', {}).catch(() => null));
-  q('#st-check').addEventListener('click', () => guard(async () => {
-    CHECKS_AT = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
-    B2SART_SEL = null;
-    await render();
-    banner('Checks done: each part below shows what it found.', 'ok');
-  }));
+  const runChecks = rescan => guard(async () => {
+    const finish = async note => {
+      CHECKS_AT = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+      B2SART_SEL = null;
+      await render();
+      banner('Checks done: each part below shows what it found.' + (note || ''), 'ok');
+    };
+    if (scanned && !rescan) { await finish(); return; }
+    // the table checks (DMD positions, backglass art) need this session's scan: scan first, as step 5 does
+    const st = await migState();
+    const ticked = MIG.sel.size;
+    await api('/api/scan', {paths: st.paths, options: st.options || {}, media_only: false});
+    MIG.sel = new Set(); MIG.loaded = false;
+    banner('Scanning your tables (reads only), then running the checks.', 'ok');
+    legacyJob(async job => {
+      if (job.status === 'done') await finish(ticked ? ` The scan cleared the ${ticked} table${ticked === 1 ? '' : 's'} you had ticked in step 5: tick ${ticked === 1 ? 'it' : 'them'} again there before you migrate.` : '');
+      else await render();
+    });
+  });
+  q('#st-check').addEventListener('click', () => runChecks(false));
+  const rs = q('#st-rescan'); if (rs) rs.addEventListener('click', () => runChecks(true));
 };
 function drawPopperCheck(el, r) {
   if (!r || !r.found) { el.innerHTML = ''; return; }
@@ -1109,7 +1125,7 @@ function dmdHtml(d) {
   const c = d.counts || {}, f = d.in_file || {}, tm = c.to_migrate || 0;
   const todo = !d.scanned || tm > 0;
   const chip = todo ? '<span class="stchip st-todo" style="vertical-align:middle">To do</span>' : '<span class="stchip st-done" style="vertical-align:middle">Done</span>';
-  const head = !d.scanned ? 'No scan results yet: scan your tables in step 5 to see what happened to each table\'s DMD position.'
+  const head = !d.scanned ? 'No scan results yet: click Run Checks at the top (it scans your tables first) to see what happened to each table\'s DMD position.'
     : `${f.per_rom !== undefined ? `dmddevice.ini has ${f.per_rom} per-table position(s)${f.global ? ' and a global one' : ''}. ` : ''}${c.migrated || 0} migrated, ${c.check || 0} to check on screen, ${c.global || 0} covered by the global position, ${((c.kept || 0) + (c.b2s || 0))} 3-screen B2S, ${c.not || 0} not migrated.`;
   const rec = !d.scanned ? '' : tm
     ? `<div class="notice" style="margin:8px 0"><strong>Recommended: migrate ${tm} table${tm === 1 ? '' : 's'} again</strong> to carry ${tm === 1 ? 'its' : 'their'} 10.8 DMD position over${c.leave ? `; ${c.leave} other${c.leave === 1 ? ' is' : 's are'} fine as ${c.leave === 1 ? 'it is' : 'they are'}` : ''}.
@@ -1127,6 +1143,11 @@ function dmdHtml(d) {
 let B2SART_SEL = null;
 function drawB2sArt(el, r) {
   const sk = (r && r.skipped) || [];
+  if (r && !r.ok && r.reason) {  // no scan this session: say so, instead of hiding the part
+    el.innerHTML = `<div class="decision"><h3>DMD screen: backglass art <span class="stchip st-todo" style="vertical-align:middle">Needs a table scan</span></h3>
+      <p class="small muted" style="margin:0">Some backglasses bring their own picture for the DMD screen. To find the tables that can show it, the wizard needs this session's table scan: click <strong>Run Checks</strong> at the top (it scans first).</p></div>`;
+    return;
+  }
   if (!r || !r.ok || (!r.offer.length && !r.empty.length && !r.applied.length && !sk.length)) { el.innerHTML = ''; return; }
   if (B2SART_SEL === null) B2SART_SEL = new Set(r.popper ? [] : r.offer.map(x => x.table));  // Popper keeps its FullDMD video: off by default
   const n = r.offer.length;
