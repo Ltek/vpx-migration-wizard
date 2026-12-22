@@ -1,5 +1,14 @@
 # Changelog
 
+## v2026.12.22.67
+
+- Health Check, new section **DMD & FullDMD: tables with a PuP pack**. For each migrated table whose PuP pack draws the DMD screen (an active FullDMD screen 5 or DMD screen 1), it checks and, after a backup, fixes:
+  - **the DMD's place**: the pack's `displays.pup` holds the table's own `DmdDevice.ini` (10.8) position, else `[virtualdmd]`, measured from the DMD screen's top left. A `displays.pup` the pack's author made is left alone and only reported;
+  - **the whole screen**: DMD-window lines (`ScoreViewWndX/Y`, `ScoreViewWidth/Height`, `ScoreViewFullScreen = 0`) in the table's `.ini`, which squeeze the PuP video into a DMD-sized window, are removed;
+  - **PuP wins the screen**: `Priority.PUP = 40` in the table's `.ini`, and **Backup & Set Priority.PUP** for the global `[ScoreView]` value when it is not above the other renderers: VPX ignores a table's own priorities when the table is started from VPX's table menu;
+  - **the video**: the background video the pack's `screens.pup` names is in the table's copy of the pack, copied (hardlinked) from `PinUPSystem` when missing.
+  - Tables whose pack does not use the DMD screen, and empty `pupvideos\<ROM>` folders (PinUP makes one for every ROM table), are listed with the reason and not changed. `PinUPSystem` is never changed. **Put ticked back as before** restores each table's `.ini` and `displays.pup` from `vpxwiz-backup`.
+
 ## v2026.12.22.66
 
 - Migrate tables (step 5), **Migration type** locks like your layout: once you have picked a type, it locks when you leave the step (or click 🔒 Lock) and shows as one line, with the Hardlink note folded under it. **Unlock to change** asks first when tables are already migrated: a new type applies only to files migrated from now on, because files already there are not copied again; the removal check (step 9) looks at each file, so a mix works.

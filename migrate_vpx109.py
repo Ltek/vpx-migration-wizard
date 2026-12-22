@@ -11181,6 +11181,7 @@ def run_self_test() -> int:
     __import__("vpx109_nix").self_test(sys.modules[__name__])
     __import__("vpx109_tableini").self_test()
     __import__("vpx109_b2sart").self_test(sys.modules[__name__])
+    __import__("vpx109_pupdmd").self_test(sys.modules[__name__])
     print("self-test passed")
     return 0
 

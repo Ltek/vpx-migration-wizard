@@ -33,6 +33,7 @@ import vpx109_finish as fin
 import vpx109_nix as nixr
 import vpx109_tableini as tini
 import vpx109_b2sart as b2art
+import vpx109_pupdmd as pupdmd
 import vpx109_popper_move as pmove
 import vpx109_iniclean as iniclean
 import vpx109_install as inst
@@ -166,6 +167,9 @@ CABINET_ONLY_ACTIONS = {
     "/api/guide/input-copy": "Copying the input settings",
     "/api/guide/b2sart-apply": "Changing backglasses",
     "/api/guide/b2sart-undo": "Changing backglasses",
+    "/api/guide/pupdmd-apply": "Changing table settings and PuP packs",
+    "/api/guide/pupdmd-undo": "Changing table settings and PuP packs",
+    "/api/guide/pupdmd-global": "Changing VPinballX.ini",
     "/api/guide/install-execute": "Installing VPX 10.9",
     "/api/guide/popper-apply": "Changing Popper's database",
     "/api/guide/popper-hide-old": "Hiding the old Popper emulator",
@@ -1505,6 +1509,41 @@ def b2s_art_review(core: Any, state: Any) -> dict[str, Any]:
     return out
 
 
+def pupdmd_review(core: Any, state: Any) -> dict[str, Any]:
+    """DMD & FullDMD of the tables with a PuP pack (step 6): which need their DMD placed from DmdDevice.ini,
+    their DMD screen made whole, PuP given the screen, or their FullDMD video copied into the table's pack."""
+
+    out: dict[str, Any] = {"ok": False, "reason": "", "fix": [], "good": [], "other": [], "applied": [], "global": None, "screen": None}
+    plans = getattr(state, "last_plans", None) or []
+    tables = Path(state.paths.get("dest_tables") or "")
+    if not plans or not tables.is_dir():
+        out["reason"] = "Needs a table scan: click Run Checks at the top (it scans first)."
+        return out
+    vm = (state.paths.get("source_vpinmame") or "").strip()
+    g_ov, per_rom = core.load_dmddevice_overrides(Path(vm)) if vm and Path(vm).is_dir() else (None, {})
+    app = settings_ini(state)
+    av = core.read_ini_values(app) if app is not None and app.is_file() else {}
+    sv = av.get("scoreview", {})
+    mons = disp.detect(core, state).get("monitors") or []
+    screen = pupdmd.scoreview_screen(sv, mons)
+    sysv = (state.paths.get("source_pupvideos") or "").strip()
+
+    def active(pack: Path) -> tuple[bool, int | None]:
+        info = core.inspect_pup_screens(pack)
+        return bool(info.has_active_scoreview), info.scoreview_screen_num
+
+    rv = pupdmd.review(tables, plans, per_rom, g_ov, screen, lambda p: core.read_ini_values(p) if p.is_file() else {}, active,
+                       Path(sysv) if sysv and Path(sysv).is_dir() else None)
+    out.update({"fix": rv["fix"], "good": rv["ok"], "other": rv["other"], "applied": rv["applied"]})
+    out["screen"] = {"origin": list(screen[0]), "size": list(screen[1])} if screen else None
+    if app is not None and app.is_file() and (rv["fix"] or rv["ok"]):
+        g = pupdmd.global_priority(sv)
+        out["global"] = {**g, "ini": str(app)}
+    out["dmddevice"] = bool(per_rom or g_ov)
+    out["ok"] = True
+    return out
+
+
 def handle_get(state: Any, path: str, query: dict[str, list[str]]) -> tuple[int, Any, str]:
     """``(status, payload, kind)``; kind is ``json`` or ``csv``."""
 
@@ -1802,6 +1841,25 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("Tick at least one table." if path.endswith("apply") else "Nothing to put back.")
         fn_ = b2art.apply if path.endswith("apply") else b2art.undo
         return fn_(rows, core.merge_ini_section, core.INI_DELETE_KEY)
+    if path == "/api/guide/pupdmd-review":
+        return pupdmd_review(core, state)
+    if path in {"/api/guide/pupdmd-apply", "/api/guide/pupdmd-undo", "/api/guide/pupdmd-global"}:
+        require_cabinet(state, path)
+        if inst.running_blockers():
+            raise ValueError("Close VPX first.")
+        rv = pupdmd_review(core, state)
+        if path.endswith("global"):
+            g = rv.get("global")
+            if not g or not g.get("needs"):
+                raise ValueError("Nothing to change.")
+            return {"message": pupdmd.apply_global(Path(g["ini"]), g["set_to"], core.merge_ini_section)}
+        want = {str(x) for x in (body.get("tables") or [])}
+        rows = [r for r in (rv["fix"] if path.endswith("apply") else rv["applied"]) if r["table"] in want]
+        if not rows:
+            raise ValueError("Tick at least one table." if path.endswith("apply") else "Nothing to put back.")
+        if path.endswith("apply"):
+            return pupdmd.apply(rows, core.merge_ini_section, core.INI_DELETE_KEY, core.render_pup_displays_json)
+        return pupdmd.undo(rows)
     if path == "/api/guide/input-drift":
         d = input_drift(state.paths)
         d["kept"] = bool(d["found"]) and load_status(state).get("ui", {}).get("input_keep") == d.get("sig")

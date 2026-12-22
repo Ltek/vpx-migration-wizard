@@ -254,7 +254,7 @@ let jobTimer = null;
 let removalResult = null;
 let installPlan = null;
 let popperPlan = null;
-const CABINET_WRITES = new Set(['ba-go', 'ba-undo', 'in-copy', 'br-clear', 'tini-fix', 'st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
+const CABINET_WRITES = new Set(['pd-go', 'pd-undo', 'pd-global', 'ba-go', 'ba-undo', 'in-copy', 'br-clear', 'tini-fix', 'st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
 const WHERE = {cabinet:'On the vPin', remote:'On a remote PC (mapped drive)', backup:'Backup copy'};
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -943,7 +943,7 @@ BODY.settings = async (s, el, x) => {
       ? `Checked at ${esc(CHECKS_AT)}. Each part below shows what it found; work down the page, in this order.`
       : 'Runs every check on this page, in the order to work through them: VPinballX.ini, your screens and windows, the table settings, the ScoreView layouts and the backglasses. Reads only; nothing changes until you click a fix.'}${scanned ? '' : ' <strong>No table scan yet since the wizard started:</strong> it scans your tables first (as in step 5, with your step 5 options), which takes a moment.'}</span></div>`
     + '<div id="st-folders"></div><div id="st-input"></div><div id="st-clean"></div>' + scrHtml
-    + '<div id="st-health"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-bright"></div><div id="st-tini"></div><div id="st-nix"></div><div id="st-b2sart"></div>';
+    + '<div id="st-health"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-bright"></div><div id="st-tini"></div><div id="st-pupdmd"></div><div id="st-nix"></div><div id="st-b2sart"></div>';
   x.below.innerHTML = '';
   const fitem = (s.items || []).find(i => (i.problems || []).length);
   if (fitem) {  // the first thing to fix
@@ -990,12 +990,14 @@ BODY.settings = async (s, el, x) => {
   }
   if (saved.screens >= 2) drawPlace(q('#st-place'), await api('/api/guide/display-place-plan', {}).catch(e => ({ok: false, reason: e.message})));
   drawTini(q('#st-tini'), await api('/api/guide/table-ini-review', {}).catch(() => null));
+  drawPupDmd(q('#st-pupdmd'), await api('/api/guide/pupdmd-review', {}).catch(() => null));
   drawNix(q('#st-nix'), CHECKS_AT ? await api('/api/guide/nix-review', {}).catch(() => null) : null);
   drawB2sArt(q('#st-b2sart'), await api('/api/guide/b2sart-review', {}).catch(() => null));
   const runChecks = rescan => guard(async () => {
     const finish = async note => {
       CHECKS_AT = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
       B2SART_SEL = null;
+      PUPDMD_SEL = null;
       await render();
       banner('Checks done: each part below shows what it found.' + (note || ''), 'ok');
     };
@@ -1156,6 +1158,70 @@ function dmdHtml(d) {
     ${d.scanned ? `<div class="row tight" style="margin:6px 0"><a class="btnlink" href="/api/guide/scoreview-report.csv" download><button type="button" class="btn-outline" title="Every table's DMD position result and recommendation (and the ScoreView layouts) in one CSV file">Export CSV</button></a><a class="btnlink" href="/api/guide/scoreview-report.html" download><button type="button" class="btn-outline" title="The same as an HTML page">Export HTML</button></a><span class="small muted">One report with the DMD positions and the ScoreView layouts.</span></div>` : ''}
     ${(d.rows || []).length ? `<div class="pills">${pills.filter(([k, , n]) => k === 'all' || n).map(([k, lab, n]) => `<button type="button" class="pill dmdf ${DMDF === k ? 'active' : ''}" data-f="${k}">${lab} (${n})</button>`).join('')}</div>` : ''}
     ${(d.rows || []).length ? `<div style="max-height:360px;overflow:auto"><table class="fixes"><thead><tr><th>Table</th><th>ROM</th><th>Result</th><th>Recommendation</th></tr></thead><tbody>${d.rows.filter(keep).map(x => `<tr><td><strong>${esc(x.table)}</strong></td><td class="kv small">${esc(x.rom)}</td><td class="small"><span class="${L[x.status][0]}">${L[x.status][1]}</span><div class="muted">${esc(x.text)}</div></td><td class="small">${x.verdict ? `<span class="${V[x.verdict][0]}">${V[x.verdict][1]}</span><div class="muted" style="margin-top:3px">${esc(x.advice || '')}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>` : (d.scanned ? '<p class="small muted">No table has its own DMD position in dmddevice.ini, so there was nothing to carry over.</p>' : '')}</div>`;
+}
+let PUPDMD_SEL = null;
+function drawPupDmd(el, r) {
+  if (!r) { el.innerHTML = ''; return; }
+  if (!r.ok) {
+    el.innerHTML = `<div class="decision"><h3>DMD &amp; FullDMD: tables with a PuP pack <span class="stchip st-todo" style="vertical-align:middle">Needs a table scan</span></h3>
+      <p class="small muted" style="margin:0">${esc(r.reason || '')}</p></div>`;
+    return;
+  }
+  const fix = r.fix || [], good = r.good || [], other = r.other || [], applied = r.applied || [], g = r.global;
+  if (!fix.length && !good.length && !other.length && !applied.length) { el.innerHTML = ''; return; }
+  if (PUPDMD_SEL === null) PUPDMD_SEL = new Set(fix.map(x => x.table));
+  const todo = fix.length + (g && g.needs ? 1 : 0);
+  const rect = a => a ? `${a[0]}, ${a[1]}, ${a[2]} &times; ${a[3]}` : '-';
+  const plan = x => [x.plan.remove ? 'make the DMD screen whole (remove the window lines)' : '', x.plan.prio ? 'Priority.PUP = 40' : '',
+    x.plan.displays ? `DMD at ${rect(x.plan.displays)}` : '', x.plan.copy ? 'copy the FullDMD video from PinUPSystem' : ''].filter(Boolean).join('; ');
+  const top = g ? Object.entries(g.others).sort((a, b) => b[1] - a[1])[0] : null;
+  el.innerHTML = `<div class="decision"${todo ? ' style="border-color:var(--warn)"' : ''}><h3>DMD &amp; FullDMD: tables with a PuP pack ${todo ? `<span class="stchip st-todo" style="vertical-align:middle">${todo} to fix</span>` : '<span class="stchip st-done" style="vertical-align:middle">Done</span>'}</h3>
+    <p class="small" style="margin:0">For tables whose PuP pack draws the DMD screen: the pack's FullDMD video on the whole screen, and the live DMD where your 10.8 <code>DmdDevice.ini</code> put it${r.screen ? ` (measured from the DMD screen's top left, ${r.screen.origin[0]}, ${r.screen.origin[1]}, ${r.screen.size[0]} &times; ${r.screen.size[1]})` : ''}.</p>
+    <details class="adv" style="margin-top:10px"><summary>More info</summary><div class="small">
+      <ul style="margin:4px 0 0;padding-left:18px">
+        <li>VPX 10.9's PuP plugin draws the pack's FullDMD screen (5), or its DMD screen (1), on the ScoreView, and puts the live DMD where the pack's <code>displays.pup</code> says.</li>
+        <li><strong>Whole screen:</strong> earlier builds gave these tables a DMD-sized window in their <code>.ini</code> (for Popper-style play), which squeezes the PuP video into it. The repair removes those lines for these tables only.</li>
+        <li><strong>PuP wins the screen:</strong> <code>Priority.PUP = 40</code> in the table's <code>.ini</code>. VPX ignores a table's own priorities when the table is started from VPX's table menu (a VPX bug), so the global <code>[ScoreView] Priority.PUP</code> must be above the other renderers too.</li>
+        <li><strong>The DMD's place:</strong> the table's own <code>DmdDevice.ini</code> section, else <code>[virtualdmd]</code>. A <code>displays.pup</code> the pack's author made is left alone (adjust it in F12 &gt; PUP &gt; Displays).</li>
+        <li><strong>The video:</strong> the background video the pack's <code>screens.pup</code> names must be in the table's copy of the pack; a missing one is copied from <code>PinUPSystem</code>. <code>PinUPSystem</code> itself is never changed.</li>
+        <li>Only a <code>pupvideos</code> folder with a <code>screens.pup</code> counts as a PuP pack: PinUP makes an empty folder for every ROM table.</li>
+        <li>Each changed file is copied to <code>vpxwiz-backup</code> in the table folder first; <strong>Put ticked back as before</strong> undoes it.</li></ul></div></details>
+    ${!r.dmddevice ? '<p class="small warn" style="margin:8px 0 0">DmdDevice.ini was not found (step 1, VPinMAME folder): the DMD places are not checked.</p>' : ''}
+    ${g && g.needs ? `<div class="tini"><strong>VPinballX.ini: <code>[ScoreView] Priority.PUP = ${g.pup}</code> is not above ${esc(top ? ({nixie: 'Nixie', b2s: 'B2S', medialoop: 'MediaLoop', 'vpx.frontend': 'VPX.Frontend'}[top[0]] || top[0]) : 'the others')} (${top ? top[1] : 0}).</strong> <span class="small">Started from VPX's table menu, PuP then never gets the DMD screen.</span>
+      <div class="row tight"><button type="button" id="pd-global" class="primary">Backup &amp; Set Priority.PUP = ${esc(g.set_to)}</button><span class="small muted">Safe for every table: PuP only takes the DMD screen when the table's pack uses it. Close VPX first.</span></div></div>` : ''}
+    ${fix.length ? `<div class="tini"><div class="row tight" style="margin:0"><strong>${fix.length} table${fix.length === 1 ? '' : 's'} to fix</strong><button type="button" class="btn-outline small-btn" id="pd-all">Tick all</button><button type="button" class="btn-outline small-btn" id="pd-none">Untick all</button></div>
+      <div style="max-height:360px;overflow:auto"><table class="fixes"><thead><tr><th></th><th>Table</th><th>Found</th><th>Fix</th></tr></thead><tbody>
+      ${fix.map(x => `<tr><td class="ck"><input type="checkbox" class="pdchk" data-t="${esc(x.table)}" ${PUPDMD_SEL.has(x.table) ? 'checked' : ''}></td><td><strong>${esc(x.table)}</strong><div class="small muted">${esc(x.pack.split(/[\\/]/).pop())}${x.video ? ' &middot; ' + esc(x.video) : ''}</div></td>
+        <td class="small">${x.issues.map(i => `<div>${esc(i)}</div>`).join('')}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}</td><td class="small">${plan(x)}<div class="muted">${esc(x.from || '')}</div></td></tr>`).join('')}</tbody></table></div>
+      <div class="row"><button type="button" id="pd-go" class="primary">Backup &amp; Fix ticked</button><span class="small muted">Close VPX first. Then start a table to check the video and the DMD's place.</span></div></div>` : ''}
+    ${good.length ? `<details class="tini"><summary class="small"><strong>${good.length} table${good.length === 1 ? ' is' : 's are'} right</strong></summary>
+      <ul class="small files">${good.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">DMD at ${rect(x.have || x.want)}${x.note ? ' &middot; ' + esc(x.note) : ''}</span></li>`).join('')}</ul></details>` : ''}
+    ${other.length ? `<details class="tini"><summary class="small"><strong>${other.length} table${other.length === 1 ? '' : 's'} not changed</strong> <span class="muted">(their PuP pack does not use the DMD screen, or the PuP folder is empty)</span></summary>
+      <p class="small" style="margin:4px 0">Started from Popper, these show Popper's FullDMD video around their DMD window, as in 10.8.</p>
+      <ul class="small files">${other.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${esc(x.why)}</span></li>`).join('')}</ul></details>` : ''}
+    ${applied.length ? `<div class="tini"><strong>${applied.length} table${applied.length === 1 ? '' : 's'} changed by this repair</strong>
+      <ul class="small files">${applied.map(x => `<li><label><input type="checkbox" class="pdundo" data-t="${esc(x.table)}"> ${esc(x.table)}</label></li>`).join('')}</ul>
+      <div class="row tight"><button type="button" id="pd-undo" class="btn-outline">Put ticked back as before</button><span class="small muted">Restores each table's .ini and displays.pup from <code>vpxwiz-backup</code> and removes a video the repair copied.</span></div></div>` : ''}
+  </div>`;
+  const redraw = () => drawPupDmd(el, r);
+  el.querySelectorAll('.pdchk').forEach(c => c.addEventListener('change', () => { c.checked ? PUPDMD_SEL.add(c.dataset.t) : PUPDMD_SEL.delete(c.dataset.t); }));
+  const all = el.querySelector('#pd-all'); if (all) all.addEventListener('click', () => { PUPDMD_SEL = new Set(fix.map(x => x.table)); redraw(); });
+  const none = el.querySelector('#pd-none'); if (none) none.addEventListener('click', () => { PUPDMD_SEL = new Set(); redraw(); });
+  const again = async () => { PUPDMD_SEL = null; drawPupDmd(el, await api('/api/guide/pupdmd-review', {})); };
+  const gb = el.querySelector('#pd-global');
+  if (gb) gb.addEventListener('click', () => guard(async () => { const res = await api('/api/guide/pupdmd-global', {}); banner(res.message, 'ok'); await again(); }));
+  const go = el.querySelector('#pd-go');
+  if (go) go.addEventListener('click', () => guard(async () => {
+    const t = [...PUPDMD_SEL].filter(x => fix.some(o => o.table === x));
+    if (!t.length) { banner('Tick at least one table.', 'err'); return; }
+    const res = await api('/api/guide/pupdmd-apply', {tables: t}); banner(res.message, 'ok'); await again();
+  }));
+  const un = el.querySelector('#pd-undo');
+  if (un) un.addEventListener('click', () => guard(async () => {
+    const t = [...el.querySelectorAll('.pdundo:checked')].map(c => c.dataset.t);
+    if (!t.length) { banner('Tick at least one table to put back.', 'err'); return; }
+    const res = await api('/api/guide/pupdmd-undo', {tables: t}); banner(res.message, 'ok'); await again();
+  }));
 }
 let B2SART_SEL = null;
 function drawB2sArt(el, r) {
