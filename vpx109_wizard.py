@@ -31,6 +31,7 @@ import vpx109_choose as choose
 import vpx109_displays as disp
 import vpx109_finish as fin
 import vpx109_nix as nixr
+import vpx109_tableini as tini
 import vpx109_popper_move as pmove
 import vpx109_iniclean as iniclean
 import vpx109_install as inst
@@ -160,6 +161,7 @@ CABINET_ONLY_STEPS = ("install", "settings", "popper")
 # Write actions refused unless the tool runs on the cabinet.
 CABINET_ONLY_ACTIONS = {
     "/api/guide/dmd-brightness-reset": "Clearing DMD brightness values",
+    "/api/guide/table-ini-repair": "Changing table settings files",
     "/api/guide/install-execute": "Installing VPX 10.9",
     "/api/guide/popper-apply": "Changing Popper's database",
     "/api/guide/popper-hide-old": "Hiding the old Popper emulator",
@@ -1719,6 +1721,21 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
 
         job.start("wizard-update", up_work)
         return {"started": True, "asset": info.get("asset")}
+    if path in {"/api/guide/table-ini-review", "/api/guide/table-ini-repair"}:
+        tables = Path(state.paths.get("dest_tables") or "")
+        vpm = Path(state.paths["source_vpinmame"]) if state.paths.get("source_vpinmame") else None
+        if path.endswith("review"):
+            rev = tini.review(tables, settings_ini(state), vpm) if tables.is_dir() else {"windows": [], "default_cfg": {"source": "", "missing": []}, "ties_global": [], "ties_tables": []}
+            src108 = Path(state.paths["source_tables"]) if state.paths.get("source_tables") else None
+            rev["dof_twice"] = tini.dof_twice(src108, settings_ini(state))
+            return rev
+        require_cabinet(state, path)
+        if inst.running_blockers():
+            raise ValueError("Close VPX first.")
+        what = [str(x) for x in (body.get("what") or []) if str(x) in {"windows", "default_cfg"}]
+        if not what or not tables.is_dir():
+            raise ValueError("Nothing to repair.")
+        return tini.repair(tables, what, vpm)
     if path == "/api/guide/dmd-brightness-reset":
         require_cabinet(state, path)
         if inst.running_blockers():

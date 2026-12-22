@@ -174,6 +174,8 @@ PAGE = r"""<!doctype html>
   button.btn-outline { background:transparent; border-color:var(--accent); color:var(--accent); }
   button.btn-outline:hover { background:#1f3a5f; }
   button.dl-same { background:transparent; color:var(--muted, #8b949e); border-color:var(--border); }
+  .tini { margin-top:10px; padding-top:8px; border-top:1px solid var(--border); }
+  .tini:first-of-type { border-top:0; padding-top:0; }
   .relgrid { display:grid; grid-template-columns:max-content 1fr; gap:10px 20px; align-items:baseline; font-size:16px; }
   .relgrid .k { color:var(--muted, #8b949e); font-size:14px; }
   .relgrid .v { font-weight:600; }
@@ -195,6 +197,14 @@ PAGE = r"""<!doctype html>
   .probs { display:flex; flex-wrap:wrap; gap:4px 12px; margin:6px 0; }
   .probs label { font-size:13px; white-space:nowrap; }
   .tag { font-size:12px; padding:1px 7px; border-radius:20px; background:var(--code); border:1px solid var(--border); margin-right:4px; display:inline-block; }
+  #nextup .nu { display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin:6px 0; padding:8px 12px; border:1px solid var(--accent); border-left-width:4px; border-radius:8px; background:var(--card2); }
+  #nextup .nu .lab { font-size:12px; font-weight:700; letter-spacing:.06em; text-transform:uppercase; color:var(--accent); }
+  #nextup .nu .what { font-size:15px; font-weight:600; }
+  #nextup .nu .hint { flex-basis:100%; font-size:13px; color:var(--muted, #8b949e); margin-top:-4px; }
+  #nextup .nu.alldone { border-color:var(--ok); } #nextup .nu.alldone .lab { color:var(--ok); }
+  ul.chk li.go { cursor:pointer; } ul.chk li.go:hover .it { text-decoration:underline; }
+  .flash { outline:3px solid var(--warn); outline-offset:3px; transition:outline-color 1.2s; }
+  button.next-go { background:var(--ok); border-color:var(--ok); color:#0d1117; font-weight:700; }
   #migwarn .notice, #popwarn .notice { margin:6px 0; cursor:pointer; }
   [hidden] { display:none !important; }
   .finding { margin:8px 0; }
@@ -224,6 +234,7 @@ PAGE = r"""<!doctype html>
   </div>
   <nav id="bar" aria-label="Wizard steps"></nav>
   <div id="summary-strip"></div>
+  <div id="nextup"></div>
   <div id="migwarn"></div><div id="popwarn"></div>
   <div id="banner"></div>
 </header>
@@ -241,7 +252,7 @@ let jobTimer = null;
 let removalResult = null;
 let installPlan = null;
 let popperPlan = null;
-const CABINET_WRITES = new Set(['br-clear', 'st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
+const CABINET_WRITES = new Set(['br-clear', 'tini-fix', 'st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
 const WHERE = {cabinet:'On the vPin', remote:'On a remote PC (mapped drive)', backup:'Backup copy'};
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -308,12 +319,52 @@ function drawSummary() {
     item('Install folder', p.vpx109_root) + item('10.9 tables', p.dest_tables) +
     item('Popper', st('popper').state === 'done' ? st('popper').summary : '') + item('Audit after migration', cfg.audit_after ? 'on' : 'off');
 }
+/* ---------- what to do next ---------- */
+// where each To do item is on its step's page (by item order); the first selector found wins
+const ANCHORS = {
+  cabinet: ['#main .decision', '#folders', '#folders'],
+  layout: ['.cards2', '#lay-fields, #lay-status'],
+  before: ['#main', '#tick-backup, #main'],
+  install: ['#main', '#in-zip', '#in-preview', '#rel-box'],
+  settings: ['#st-screens', '.advbox, #st-screens', '#st-folders', '#st-clean', '#st-check'],
+  popper: ['#main', '#pp-keys', '#pp-check, #pp-opts', '#pp-move'],
+  migrate: ['#main', '#main', '#mig-scan', '#below'],
+  test: ['#main', '#below'],
+  remove: ['#rm-run', '#below'],
+};
+const stepDone = s => s.state === 'done';
+function nextUp() {  // the first step not done, and its first item not done
+  const s = S.steps.find(x => !stepDone(x));
+  if (!s) return null;
+  const i = (s.items || []).findIndex(it => !it.done);
+  return {step: s, idx: i, item: i >= 0 ? s.items[i] : null};
+}
+async function goItem(sid, idx) {
+  if (CUR !== sid) await gotoStep(sid);
+  const sels = (ANCHORS[sid] || [])[idx] || '#main';
+  const el = sels.split(',').map(x => document.querySelector(x.trim())).find(Boolean);
+  if (!el) return;
+  const top = document.getElementById('wiz-top');
+  window.scrollTo({top: el.getBoundingClientRect().top + window.scrollY - (top ? top.offsetHeight : 0) - 12, behavior: 'smooth'});
+  el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1600);
+}
+function drawNextUp() {
+  const box = document.getElementById('nextup'); if (!box) return;
+  const n = nextUp();
+  if (!n) { box.innerHTML = '<div class="nu alldone"><span class="lab">All steps done</span><span class="what">Your vPin runs on VPX 10.9.</span></div>'; return; }
+  const remote = n.step.cabinet_only;
+  const what = n.item ? n.item.text : n.step.summary;
+  box.innerHTML = `<div class="nu"><span class="lab">Next up</span><span class="what">Step ${stepNo(n.step.id)} &middot; ${esc(n.step.label)}: ${esc(what)}</span>
+    <button type="button" id="nu-go" class="primary">${CUR === n.step.id ? 'Show me' : 'Go there'}</button>
+    ${n.item && n.item.hint ? `<span class="hint">${esc(n.item.hint)}${remote ? ' (on the vPin)' : ''}</span>` : ''}</div>`;
+  box.querySelector('#nu-go').addEventListener('click', () => guard(() => goItem(n.step.id, Math.max(0, n.idx))));
+}
 async function gotoStep(id) {
   const leaving = CUR && CUR !== id && LOCK_ON_LEAVE[CUR] ? LOCK_ON_LEAVE[CUR](curStep() || {}) : [];
   for (const [sec, done] of leaving) if (done && !isLocked(sec)) await saveLock(sec, true).catch(() => {});
   CUR = id;
   api('/api/guide/current', {id}).catch(() => {});
-  drawBar(); await drawPanel();
+  drawBar(); drawNextUp(); await drawPanel();
   window.scrollTo({top:0, behavior:'smooth'});
 }
 function drawHead() {
@@ -322,11 +373,14 @@ function drawHead() {
     + (s.id === 'popper' ? `<label class="hskip"><input type="checkbox" id="pp-skip" ${s.skip ? 'checked' : ''}> I don't use Popper</label>` : '');
   const skipBox = document.getElementById('pp-skip');
   if (skipBox) skipBox.addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'popper_skip', value:e.target.checked}); await render(); }));
-  document.getElementById('todo').innerHTML = `<h3>To do</h3><ul class="chk">${s.items.map(i => `<li class="${i.done ? 'on' : ''}"><span class="mk">${i.done ? '\u2713' : '\u25CB'}</span><span><span class="it">${esc(i.text)}</span>${i.hint && !i.done ? `<span class="hint">${esc(i.hint)}</span>` : ''}</span></li>`).join('')}</ul>`;
+  document.getElementById('todo').innerHTML = `<h3>To do</h3><ul class="chk">${s.items.map((i, n) => `<li class="${i.done ? 'on' : 'go'}" data-n="${n}" ${i.done ? '' : 'title="Show me where"'}><span class="mk">${i.done ? '\u2713' : '\u25CB'}</span><span><span class="it">${esc(i.text)}</span>${i.hint && !i.done ? `<span class="hint">${esc(i.hint)}</span>` : ''}</span></li>`).join('')}</ul>`;
+  document.querySelectorAll('#todo li.go').forEach(li => li.addEventListener('click', () => guard(() => goItem(s.id, Number(li.dataset.n)))));
   const nx = document.getElementById('nav-next');
   if (nx) {
     const ready = s.state === 'done';
-    nx.className = ready ? 'next-ok' : 'next-no';
+    const nxt = S.steps[S.steps.indexOf(s) + 1];
+    nx.className = ready ? 'next-go' : 'next-no';
+    nx.textContent = ready && nxt ? `Next: ${nxt.label} \u2192` : 'Next';
     const left = (s.items.find(i => !i.done) || {}).text;
     nx.title = ready ? 'Go to the next step' : 'Not finished yet' + (left ? ': ' + left : '');
   }
@@ -396,7 +450,7 @@ async function render() {
   if (!CUR || !S.steps.some(s => s.id === CUR)) {
     CUR = S.steps.some(s => s.id === S.current) ? S.current : (S.steps.find(s => s.state !== 'done') || S.steps[0]).id;
   }
-  drawBar(); drawSummary(); await drawPanel();
+  drawBar(); drawSummary(); drawNextUp(); await drawPanel();
 }
 /* ---------- native scan & migrate (steps 1 and 5): the migrator's own API ---------- */
 const OPT_GROUPS = __OPTGROUPS__;
@@ -863,9 +917,9 @@ BODY.settings = async (s, el, x) => {
       <p class="small">Several plugins can draw on each output (Nixie for DMDs, B2S, PinUp Player, VPX's frontend). VPX tries them from the highest priority down and shows the first one that has something to draw. A real DMD is driven by the DMDUtil plugin and is not a Windows screen.</p>`;
   const scrLocked = !!saved.screens && !(S.ui || {})['unlock:screens'];
   const scrSum = `${esc((DISPLAY.setups || {})[String(saved.screens)] || '')}${saved.real_dmd ? ', with a real DMD' : ''}`;
-  el.innerHTML = (scrLocked ? `<div class="decision"><h3>Your vPin's screens <span class="stchip st-done" style="vertical-align:middle">Done</span> <span class="small muted" title="Locked">&#x1F512;</span></h3>
+  el.innerHTML = (scrLocked ? `<div class="decision" id="st-screens"><h3>Your vPin's screens <span class="stchip st-done" style="vertical-align:middle">Done</span> <span class="small muted" title="Locked">&#x1F512;</span></h3>
       <div class="row tight" style="margin:0"><span><strong>${saved.screens} screen${saved.screens > 1 ? 's' : ''}:</strong> ${scrSum}</span><button type="button" id="scr-unlock" class="btn-outline">&#x1F513; Unlock to change</button></div></div>`
-    : `<div class="decision"><h3>Your vPin's screens ${saved.screens ? '<span class="stchip st-done" style="vertical-align:middle">Done</span>' : '<span class="stchip st-todo" style="vertical-align:middle">To do</span>'}${saved.screens ? ' <button type="button" id="scr-lock" class="btn-outline" style="margin-left:8px">&#x1F512; Lock</button>' : ''}</h3>
+    : `<div class="decision" id="st-screens"><h3>Your vPin's screens ${saved.screens ? '<span class="stchip st-done" style="vertical-align:middle">Done</span>' : '<span class="stchip st-todo" style="vertical-align:middle">To do</span>'}${saved.screens ? ' <button type="button" id="scr-lock" class="btn-outline" style="margin-left:8px">&#x1F512; Lock</button>' : ''}</h3>
       ${outputsHtml}
       ${mons.length ? `<table class="fixes"><thead><tr><th>Screen</th><th>Size</th><th>Position</th><th>Popper uses it for</th><th>Name in VPX 10.9</th></tr></thead><tbody>${mons.map((m, i) => `<tr><td>${i + 1}${m.primary ? ' <span class="muted small">(main)</span>' : ''}</td><td>${m.width} &times; ${m.height}</td><td class="kv">${m.left}, ${m.top}</td><td>${esc(m.role || '-')}</td><td class="kv">${m.vpx_id ? esc(m.vpx_id) : '<span class="muted">-</span>'}</td></tr>`).join('')}</tbody></table>
         <div class="small muted">Found by ${esc(DISPLAY.source)}.${DISPLAY.real_dmd.length ? ' Real DMD switched on: ' + esc(DISPLAY.real_dmd.join(', ')) + '.' : ''}</div>`
@@ -876,7 +930,7 @@ BODY.settings = async (s, el, x) => {
     </div>`)
     + `
     <div class="row"><button id="st-check" class="primary">Run the VPX Health Check</button></div>`;
-  x.below.innerHTML = '<div id="st-bright"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-nix"></div><div id="st-clean"></div><div id="st-out"></div>';
+  x.below.innerHTML = '<div id="st-bright"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-nix"></div><div id="st-tini"></div><div id="st-clean"></div><div id="st-out"></div>';
   const fitem = (s.items || []).find(i => (i.problems || []).length);
   if (fitem) {  // right under the To do list: it is the first thing to fix
     el.insertAdjacentHTML('afterbegin', '<div id="st-folders"></div>');
@@ -915,6 +969,7 @@ BODY.settings = async (s, el, x) => {
   if (probs.length) x.below.querySelector('#st-problems').innerHTML = `<div class="decision"><h3>Display settings that do not match your screens</h3><table class="issues"><thead><tr><th>Found</th><th>What to do</th></tr></thead><tbody>${probs.map(p => `<tr><td>${esc(p.what)}</td><td>${esc(p.fix)}</td></tr>`).join('')}</tbody></table></div>`;
   if (saved.screens >= 2) drawPlace(x.below.querySelector('#st-place'), await api('/api/guide/display-place-plan', {}).catch(e => ({ok: false, reason: e.message})));
   drawNix(x.below.querySelector('#st-nix'), null);
+  drawTini(x.below.querySelector('#st-tini'), await api('/api/guide/table-ini-review', {}).catch(() => null));
   drawClean(x.below.querySelector('#st-clean'), await api('/api/guide/ini-clean-scan', {}));
   el.querySelector('#st-check').addEventListener('click', () => guard(async () => {
     const res = await api('/api/check-vpx109-ini', {ini_path:'', paths:{vpx109_root:S.paths.vpx109_root, vpx109_pref_path:S.paths.vpx109_pref_path}});
@@ -1063,6 +1118,30 @@ function dmdHtml(d) {
     ${d.scanned ? `<div class="row tight" style="margin:6px 0"><a class="btnlink" href="/api/guide/scoreview-report.csv" download><button type="button" class="btn-outline" title="Every table's DMD position result and recommendation (and the ScoreView layouts) in one CSV file">Export CSV</button></a><a class="btnlink" href="/api/guide/scoreview-report.html" download><button type="button" class="btn-outline" title="The same as an HTML page">Export HTML</button></a><span class="small muted">One report with the DMD positions and the ScoreView layouts.</span></div>` : ''}
     ${(d.rows || []).length ? `<div class="pills">${pills.filter(([k, , n]) => k === 'all' || n).map(([k, lab, n]) => `<button type="button" class="pill dmdf ${DMDF === k ? 'active' : ''}" data-f="${k}">${lab} (${n})</button>`).join('')}</div>` : ''}
     ${(d.rows || []).length ? `<div style="max-height:360px;overflow:auto"><table class="fixes"><thead><tr><th>Table</th><th>ROM</th><th>Result</th><th>Recommendation</th></tr></thead><tbody>${d.rows.filter(keep).map(x => `<tr><td><strong>${esc(x.table)}</strong></td><td class="kv small">${esc(x.rom)}</td><td class="small"><span class="${L[x.status][0]}">${L[x.status][1]}</span><div class="muted">${esc(x.text)}</div></td><td class="small">${x.verdict ? `<span class="${V[x.verdict][0]}">${V[x.verdict][1]}</span><div class="muted" style="margin-top:3px">${esc(x.advice || '')}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>` : (d.scanned ? '<p class="small muted">No table has its own DMD position in dmddevice.ini, so there was nothing to carry over.</p>' : '')}</div>`;
+}
+function drawTini(el, r) {
+  if (!r) { el.innerHTML = ''; return; }
+  const w = r.windows || [], dc = r.default_cfg || {}, miss = dc.missing || [], tg = r.ties_global || [], tt = r.ties_tables || [], dof = r.dof_twice || {};
+  const n = w.length + (miss.length ? 1 : 0) + tg.length + tt.length + (dof.risk ? 1 : 0);
+  const list = (arr, f) => `<details><summary class="small">Show ${arr.length}</summary><ul class="small files">${arr.slice(0, 200).map(f).join('')}</ul></details>`;
+  const tie = t => `${esc(t.window)}: ${t.renderers.map(esc).join(' and ')} both at ${t.value}`;
+  el.innerHTML = `<div class="decision"${n ? ' style="border-color:var(--warn)"' : ''}><h3>Table settings carried over from 10.8 ${n ? `<span class="stchip st-todo" style="vertical-align:middle">${n} to fix</span>` : '<span class="stchip st-done" style="vertical-align:middle">Done</span>'}</h3>
+    ${!n ? '<p class="small ok" style="margin:0">\u2713 No 10.8 window settings in the table settings, no tied renderer priorities, every table has PinMAME\'s default.cfg, and DOF is not driven twice.</p>' : ''}
+    ${w.length ? `<div class="tini"><strong>${w.length} table${w.length === 1 ? '' : 's'} with 10.8 window settings.</strong> <span class="small">Their <code>.ini</code> names a window's display the 10.8 way (a number), so VPX 10.9 puts that window on the main screen, whatever your VPinballX.ini says.</span>
+      ${list(w, x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${x.keys.map(esc).join(', ')}</span></li>`)}
+      <div class="row tight"><button type="button" class="primary tini-fix" data-what="windows">Backup &amp; Remove them</button><span class="small muted">Removes only those lines; VPinballX.ini then places the windows. A dated backup of each file is made first.</span></div></div>` : ''}
+    ${miss.length ? `<div class="tini"><strong>${miss.length} table${miss.length === 1 ? '' : 's'} without PinMAME's default.cfg.</strong> <span class="small">VPinMAME applied <code>cfg\\default.cfg</code> (its defaults for every ROM) in 10.8; VPX 10.9 reads it from each table's <code>pinmame\\cfg</code>.</span>
+      ${list(miss, x => `<li>${esc(x)}</li>`)}
+      <div class="row tight"><button type="button" class="primary tini-fix" data-what="default_cfg">Copy default.cfg into them</button><span class="small muted">From <code>${esc(dc.source)}</code>. Existing files are not touched.</span></div></div>` : ''}
+    ${tg.length ? `<div class="tini"><strong>Tied renderer priorities in VPinballX.ini:</strong> ${tg.map(tie).join('; ')}. <span class="small">With a tie, the order the plugins load decides which one shows. Run the VPX Health Check below and apply the priorities it recommends.</span></div>` : ''}
+    ${tt.length ? `<div class="tini"><strong>${tt.length} table${tt.length === 1 ? '' : 's'} with tied renderer priorities</strong> <span class="small">(their own <code>.ini</code> against VPinballX.ini). Give the one that should show a higher number in that table's <code>[ScoreView]</code> / <code>[Backglass]</code> / <code>[Topper]</code>.</span>
+      ${list(tt, x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${x.ties.map(tie).join('; ')}</span></li>`)}</div>` : ''}
+    ${dof.risk ? `<div class="tini"><strong>DOF may fire twice.</strong> <span class="small">${esc(dof.why)} Fix: in <code>${esc(dof.xml)}</code> set <code>&lt;ArePluginsOn&gt;0&lt;/ArePluginsOn&gt;</code> (or turn plugins off in the B2S settings), or move DirectOutput out of <code>${esc(dof.plugin_dir)}</code>. 10.8 needs that plugin, so change it once you play on 10.9 only.</span></div>` : ''}
+  </div>`;
+  el.querySelectorAll('.tini-fix').forEach(b => b.addEventListener('click', () => guard(async () => {
+    const res = await api('/api/guide/table-ini-repair', {what: [b.dataset.what]}); banner(res.message, 'ok');
+    drawTini(el, await api('/api/guide/table-ini-review', {}));
+  })));
 }
 function drawNix(el, r) {
   const ST = {ok: ['ok', '\u2713 fine'], warning: ['warn', 'shows part of it'], problem: ['err', 'VPX ignores it'], unused: ['warn', 'never loaded']};

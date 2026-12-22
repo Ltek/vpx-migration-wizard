@@ -1,5 +1,13 @@
 # Changelog
 
+## v2026.12.21.58
+
+- **Next up**, under the steps at the top of every page: the first thing still to do (the first unfinished step and its first open To do item, with its hint) and **Go there**, which opens that step and scrolls to the part to work on. Every open To do item can be clicked the same way. When a step is done, its **Next** button turns green and names the next step (**Next: Before you start →**).
+- Migrate tables (step 5), from what VPin Studio 6.1 learned about VPX 10.9:
+  - A table `.ini` written by VPX 10.8 can name a window's display by number (`PlayfieldDisplay = 1`) with desktop positions. VPX 10.9 does not find that display and puts the window on the main screen, whatever VPinballX.ini says. Those lines (`<Window>Display`, `<Window>WndX`, `<Window>WndY`) are left out of the 10.9 copy; the table's other settings stay.
+  - VPinMAME's `cfg\default.cfg` (its defaults for every ROM) is copied into each table's `pinmame\cfg`, where VPX 10.9's PinMAME plugin reads it.
+- VPX Health Check (step 6), new box **Table settings carried over from 10.8**: tables already migrated with 10.8 window settings (**Backup & Remove them**), tables without `default.cfg` (**Copy default.cfg into them**), tied renderer priorities in VPinballX.ini or in a table's own `.ini` (with a tie, the plugin load order decides what shows), and DOF that may fire twice (DirectOutput as a B2S Server plugin with B2S plugins on, while VPX 10.9's own DOF plugin is enabled).
+
 ## v2026.12.21.57
 
 - VPX Health Check, **DMD positions from dmddevice.ini (10.8)** now recommends what to do with each table:

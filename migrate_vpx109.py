@@ -5422,6 +5422,7 @@ def analyze_table(
         plan.pup_pack = plan.rom
 
     _table_file_transfers(plan, cabinet, info, included, text or "", popper)
+    __import__("vpx109_tableini").plan_hook(sys.modules[__name__], plan, cabinet)  # 10.8 window keys, pinmame default.cfg
     return plan
 
 
@@ -11178,6 +11179,7 @@ def run_self_test() -> int:
     __import__("vpx109_audit_report").self_test()
     __import__("vpx109_popper_move").self_test()
     __import__("vpx109_nix").self_test(sys.modules[__name__])
+    __import__("vpx109_tableini").self_test()
     print("self-test passed")
     return 0
 
