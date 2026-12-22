@@ -1152,7 +1152,9 @@ function drawB2sArt(el, r) {
   if (B2SART_SEL === null) B2SART_SEL = new Set(r.popper ? [] : r.offer.map(x => x.table));  // Popper keeps its FullDMD video: off by default
   const n = r.offer.length;
   el.innerHTML = `<div class="decision"${r.empty.length ? ' style="border-color:var(--warn)"' : ''}><h3>DMD screen: backglass art ${r.empty.length ? `<span class="stchip st-todo" style="vertical-align:middle">${r.empty.length} empty DMD window${r.empty.length === 1 ? '' : 's'}</span>` : ''}</h3>
-    <p class="small" style="margin:0">Some backglasses (<code>.directb2s</code>) bring their own picture for the DMD screen, with an empty DMD window drawn in it. <strong>What a ticked table then shows on your DMD screen:</strong> that picture over the whole screen, with the live DMD inside its window, instead of ${r.popper ? 'Popper\'s FullDMD video around a DMD window' : 'a DMD window on a black screen'}. Unticked tables stay as they are.${r.popper ? ' Popper keeps showing its FullDMD video on that screen while you play, so this is off unless you tick a table.' : ''}</p>
+    <p class="small" style="margin:0">${r.popper
+      ? 'These tables have a DMD picture in their backglass (<code>.directb2s</code>) that is not shown now: your DMD screen shows Popper\'s FullDMD media, when the table has some. <strong>Tick a table</strong> to show its backglass\'s DMD picture instead, with the live DMD in it. Popper\'s media then no longer shows for that table; Popper\'s settings are not changed.'
+      : 'These tables have a DMD picture in their backglass (<code>.directb2s</code>) that is not shown now: your DMD screen shows only the DMD. <strong>Tick a table</strong> to show its backglass\'s DMD picture, with the live DMD in it.'}</p>
     <details style="margin-top:6px"><summary class="small">More info</summary><div class="small" style="margin-top:4px">
       <p style="margin:0">A table is listed only when all of these are true:</p>
       <ul style="margin:4px 0 0;padding-left:18px">

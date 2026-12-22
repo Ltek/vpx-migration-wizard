@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.22.64
+
+- **DMD screen: backglass art**: a shorter description. These tables have a DMD picture in their backglass that is not shown now; with Popper, the DMD screen shows Popper's FullDMD media when the table has some. Ticking a table shows the backglass's DMD picture instead, with the live DMD in it, and Popper's media no longer shows for that table, without changing Popper's settings.
+
 ## v2026.12.22.63
 
 - VPX Health Check, **Run Checks** scans your tables first when there is no table scan since the wizard started (the scan is kept only while the wizard runs), as step 5 does, with your step 5 options. It only reads and shows the usual progress bar, then runs the checks. Without it, the DMD positions and the backglass art had nothing to look at after a restart. Once scanned, Run Checks uses that scan; **Scan the tables again**, next to it, scans again for tables added or changed outside the wizard. If you had tables ticked in step 5, the banner says the scan cleared them.
