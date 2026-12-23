@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Ltek/vpx-migration-wizard/raw/release-files/vpx-migration-wizard-latest-win64-portable.zip"><strong>⬇️ Download the Windows portable ZIP</strong></a>
+  <a href="https://github.com/Ltek/vpx-migration-wizard/raw/release-files/vpx-migration-wizard-latest.zip"><strong>⬇️ Download the Windows portable ZIP</strong></a>
   · no Python needed · <a href="https://github.com/Ltek/vpx-migration-wizard/tree/release-files">all files</a>
 </p>
 
@@ -98,7 +98,7 @@ The screenshots below show a made-up 12-table vPin.
 ## 🚀 Quick install (5 minutes)
 
 1. **Make a full backup** of the vPin.
-2. Download the [Windows portable ZIP](https://github.com/Ltek/vpx-migration-wizard/raw/release-files/vpx-migration-wizard-latest-win64-portable.zip) (always the newest build; every file is on the
+2. Download the [Windows portable ZIP](https://github.com/Ltek/vpx-migration-wizard/raw/release-files/vpx-migration-wizard-latest.zip) (always the newest build; every file is on the
    [release-files branch](https://github.com/Ltek/vpx-migration-wizard/tree/release-files)). It carries the official
    signed Python.org runtime, so nothing else has to be installed.
 3. Extract it anywhere on the vPin (for example `C:\vPinball\vpxwiz`) and double-click **`run_migrator_ui.bat`**.

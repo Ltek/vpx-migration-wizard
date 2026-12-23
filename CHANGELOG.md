@@ -7,7 +7,7 @@
 ## v2026.12.23.72
 
 - **MediaLoop is released**: the Health Check section **DMD & FullDMD: tables without a PuP pack (MediaLoop)** is always shown (no more Ctrl+Alt+L). It says what gap it fills (in 10.8 Popper showed each table's FullDMD media under the DMD; VPX 10.9 draws that screen itself, so only tables with a PuP pack or B2S art get it) and which tables do not need it. Until MediaLoop is installed, the section offers **Install MediaLoop** (it looks up the newest build by itself) and lists the tables only after that.
-- The README's download button gets the newest portable ZIP straight away (a fixed-name copy on the release-files branch, `vpx-migration-wizard-latest-win64-portable.zip`), so the link no longer breaks with each build.
+- The README's download button gets the newest portable ZIP straight away (a fixed-name copy on the release-files branch, `vpx-migration-wizard-latest.zip`), so the link no longer breaks with each build.
 
 ## v2026.12.23.71
 
