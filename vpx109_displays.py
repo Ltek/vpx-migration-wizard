@@ -342,6 +342,7 @@ def place_plan(det: dict[str, Any], setup: dict[str, Any] | None, cp: configpars
     out["assign"].insert(0, {"output": "Playfield", "monitor": pf["vpx_id"], "size": f"{pf['width']} x {pf['height']}", "role": pf.get("role") or ""})
     changed = {sec: {k: v for k, v in kv.items() if _get(cp, sec, k) != v} for sec, kv in ups.items()}
     out["updates"] = {sec: kv for sec, kv in changed.items() if kv}
+    out["current"] = {sec: {k: _get(cp, sec, k) for k in kv} for sec, kv in out["updates"].items()}
     out["lines"] = "\n".join(f"[{sec}]\n" + "\n".join(f"{k} = {v}" for k, v in kv.items()) for sec, kv in ups.items())
     out["ok"] = True
     return out

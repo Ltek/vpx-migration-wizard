@@ -2,6 +2,10 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.23.87
+
+- **History of every check:** each time a step or a Health Check section finds something new, finds it changed or finds it fixed, the wizard records what and why, for example `Place the windows: NEEDS ATTENTION: [Backglass] BackglassDisplay: is 'HDMI-1 [2560, 0]', wanted 'K3A8F HDMI [2560, 0]'  [VPX build 7468 -> 7477 at 18:02; VPinballX.ini was written at 18:03:10]`. It covers every step's state and To do list, and the Health Check's sections (Place the windows, VPinballX.ini settings, clean-up, settings sync, table settings, DMD & FullDMD with PuP and with MediaLoop, ScoreView layouts, backglass art, DMD positions). Where the wizard can see it, the cause is added: a new VPX build, or VPinballX.ini written since the last check. **History of this step's checks** at the bottom of each step lists that step's entries; the full list is in `wizard-history.log` next to the progress file (started over past 1 MB).
+
 ## v2026.12.23.86
 
 - **The LTek logo** sits left of the title in the wizard's header; clicking it opens [github.com/Ltek](https://github.com/Ltek). The README's Credits name LTek as the wizard's author, and `LICENSE` carries LTek's copyright next to the original one.

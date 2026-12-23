@@ -41,6 +41,7 @@ import vpx109_install as inst
 import vpx109_layout as lay
 import vpx109_popper as pop
 import vpx109_selfupdate as selfup
+import vpx109_history as hist
 
 STATUS_NAME = "migration-status.json"
 STATUS_VERSION = 1
@@ -1367,6 +1368,10 @@ def state_payload(core: Any, state: Any) -> dict[str, Any]:
     discover_note = auto_discover(core, state, data)
     before = json.dumps(data.get("done_once", {}), sort_keys=True)
     steps = compute_steps(core, state, data)
+    try:
+        hist.observe_steps(history_of(state), steps, history_cause(state))
+    except Exception:  # noqa: BLE001 - history never breaks the page
+        traceback.print_exc()
     if json.dumps(data.get("done_once", {}), sort_keys=True) != before:
         try:  # remember newly finished steps (only when that changed)
             save_status(core, state, data)
@@ -1684,7 +1689,58 @@ def handle_get(state: Any, path: str, query: dict[str, list[str]]) -> tuple[int,
     return 404, {"error": "Not found"}, "json"
 
 
+def history_of(state: Any) -> hist.History:
+    return hist.of(state, lambda st: status_path(st).parent)
+
+
+def history_cause(state: Any) -> str:
+    """What happened just before a check changed, when the wizard can see it: a new VPX build, or VPinballX.ini
+    written since the last check (VPX rewrites it when it exits)."""
+
+    h = history_of(state)
+    meta = h.snap.setdefault("_meta", {})
+    notes: list[str] = []
+    try:
+        build = str(vpx_build_number(state.paths) or "")
+    except Exception:  # noqa: BLE001
+        build = ""
+    if build and meta.get("vpx_build") and meta["vpx_build"] != build:
+        meta["vpx_build_changed"] = f"VPX build {meta['vpx_build']} -> {build} at {datetime.now():%H:%M}"
+    if build:
+        meta["vpx_build"] = build
+    ini = settings_ini(state)
+    try:
+        mt = f"{ini.stat().st_mtime:.0f}" if ini is not None and ini.is_file() else ""
+    except OSError:
+        mt = ""
+    if mt and meta.get("ini_mtime") and meta["ini_mtime"] != mt:
+        notes.append(f"VPinballX.ini was written at {datetime.fromtimestamp(float(mt)):%H:%M:%S}")
+    if mt:
+        meta["ini_mtime"] = mt
+    if meta.get("vpx_build_changed"):
+        notes.insert(0, str(meta["vpx_build_changed"]))
+    return "; ".join(notes)
+
+
+def observe_history(state: Any, path: str, res: Any) -> None:
+    try:
+        if hist.items_for(path, res) is not None:
+            hist.observe_result(history_of(state), path, res, history_cause(state))
+    except Exception:  # noqa: BLE001 - history never breaks a check
+        traceback.print_exc()
+
+
 def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
+    if path == "/api/guide/history":
+        step = str(body.get("step") or "") or None
+        h = history_of(state)
+        return {"entries": h.recent(step, int(body.get("limit") or 60)), "log": str(h.log)}
+    res = _handle_post(state, path, body)
+    observe_history(state, path, res)
+    return res
+
+
+def _handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
     core = _core()
     job = job_of(state)
     if path == "/api/guide/recheck":

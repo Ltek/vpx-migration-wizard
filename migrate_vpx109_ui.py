@@ -3521,6 +3521,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                 if path == "/api/check-vpx109-ini":
                     state.set_vpx109_paths(body.get("paths"))
                     res = state.check_vpx109_ini(str(body.get("ini_path") or ""))
+                    vpx109_wizard.observe_history(state, path, res)  # Ltek: what changed, and why
                     self._send_json(res)
                     return
                 if path.startswith("/api/guide/"):

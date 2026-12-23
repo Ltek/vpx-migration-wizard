@@ -11242,6 +11242,9 @@ def run_self_test() -> int:
     import vpx109_winlog
 
     vpx109_winlog.self_test(sys.modules[__name__])
+    import vpx109_history
+
+    vpx109_history.self_test(sys.modules[__name__])
     vpx109_autostop.self_test(sys.modules[__name__])
     vpx109_iniclean.self_test(sys.modules[__name__])
     vpx109_notes.self_test(sys.modules[__name__])

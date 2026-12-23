@@ -271,6 +271,7 @@ PAGE = r"""<!doctype html>
   <div id="banner"></div>
 </header>
 <section id="panel" aria-live="polite"></section>
+<details id="histbox" class="adv" style="margin-top:10px"><summary>History of this step's checks</summary><div id="histbody" class="small muted">Loading\u2026</div></details>
 <div class="muted small" style="margin-top:8px">Progress is saved in <span id="statusfile"></span>.</div>
 <script>
 const CSRF = "__CSRF__";
@@ -505,11 +506,23 @@ async function render() {
   }
   drawScanLine();
   autoScanOnce();
+  drawHistory();
   if (JOB_RUNNING) setJobRunning(true);  // the redrawn page's scan buttons stay off while a job runs
   else if (!RESUMED) { RESUMED = true; api('/api/job').then(j => { if (((j || {}).job || {}).status === 'running' && !JOB_RUNNING) legacyJob(async () => { await render(); }); }).catch(() => {}); }
   if (!VPXUPD_CHECKED) { VPXUPD_CHECKED = true; checkVpxUpdate(); }
 }
 let RESUMED = false;
+// What each check found and why it changed (wizard-history.log): the entries for the step shown
+async function drawHistory() {
+  const box = document.getElementById('histbody'); if (!box) return;
+  const r = await api('/api/guide/history', {step: CUR}).catch(() => null);
+  if (!r) { box.textContent = ''; return; }
+  const K = {needs: ['warn', 'needs attention'], changed: ['warn', 'changed'], resolved: ['ok', 'resolved'], first: ['muted', 'open at the first check']};
+  box.innerHTML = (r.entries || []).length
+    ? `<table class="fixes"><thead><tr><th>When</th><th>Check</th><th>What</th><th>Details</th></tr></thead><tbody>${r.entries.map(e => `<tr><td class="kv small">${esc(e.at)}</td><td class="small">${esc(e.label)}</td><td class="small"><span class="${K[e.kind][0]}">${K[e.kind][1]}</span><div><strong>${esc(e.key)}</strong></div></td><td class="small">${esc(e.text && e.text !== e.key ? e.text : '')}${e.cause ? `<div class="muted">${esc(e.cause)}</div>` : ''}</td></tr>`).join('')}</tbody></table>
+       <div class="small muted" style="margin-top:4px">The full history is in <code>${esc(r.log)}</code>.</div>`
+    : `Nothing changed in this step's checks yet. The full history is in <code>${esc(r.log)}</code>.`;
+}
 let AUTO_SCANNED = false;
 const sessionScanned = () => !!(S.steps.find(z => z.id === 'migrate') || {}).scanned;
 const canScan = () => ['cabinet', 'layout'].every(id => ((S.steps.find(z => z.id === id) || {}).state) === 'done');
