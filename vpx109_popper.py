@@ -480,7 +480,7 @@ def format_before_after(plan: PopperPlan) -> str:
     out.append(
         "  Update the emulator this wizard added before:"
         if plan.mode == "update"
-        else "  Add a new emulator (copy of your 10.8 VPX emulator with these columns changed):"
+        else "  Add a new emulator (copy of the 10.8 VPX emulator with these columns changed):"
     )
     if not plan.changes:
         out.append("  (nothing to change)")
@@ -910,7 +910,7 @@ def apply_popper(
         raise OSError(f"{problem}. The backup {backup.name} was put back; nothing is changed.")
     return backup, (
         f"{'Updated' if plan.mode == 'update' else 'Added'} the '{EMU_NAME}' emulator. Backup: {backup}. "
-        "Then move your tables to it in this step (no Scan for new games: that would add every table a second time)."
+        "Then move the tables to it in this step (no Scan for new games: that would add every table a second time)."
     )
 
 

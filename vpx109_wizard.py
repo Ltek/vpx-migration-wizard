@@ -47,8 +47,8 @@ STATUS_VERSION = 1
 
 STEPS: list[tuple[str, str]] = [
     ("cabinet", "Find the vPin"),
-    ("before", "Before you start"),
-    ("layout", "Choose your layout"),
+    ("before", "Before starting"),
+    ("layout", "Choose the layout"),
     ("install", "Install VPX 10.9"),
     ("migrate", "Migrate tables"),
     ("settings", "Health Check"),  # after Migrate (the folders exist), before Popper (a table must look right first)
@@ -81,9 +81,9 @@ STEP_GUIDE: dict[str, dict[str, list[str]]] = {
     "cabinet": {
         "gather": [
             "Where the tool runs: on the vPin, on a remote PC with the vPin on a mapped drive, or on a backup copy.",
-            "Your 10.8 VPX folder and its Tables folder.",
+            "The 10.8 VPX folder and its Tables folder.",
             "Popper's PUPDatabase.db, the ROMs and media folders, the DirectOutput (DOF) folder.",
-            "Remote or backup only: the drive letter you see here (for example Z:\\) and the path the vPin itself uses (for example C:\\).",
+            "Remote or backup only: the drive letter shown here (for example Z:\\) and the path the vPin itself uses (for example C:\\).",
         ],
         "decide": [
             "Where the tool runs (below). A remote or backup run can scan and stage tables but cannot install, change settings or edit Popper: those are done on the vPin.",
@@ -92,22 +92,22 @@ STEP_GUIDE: dict[str, dict[str, list[str]]] = {
     },
     "layout": {
         "gather": [
-            "Which structure you want: Default (VPX's own: program, settings in AppData, tables in a folder you pick) or Unified (everything under one top-level folder).",
-            "The folders for it. They start from what the wizard found on this PC; type any folder you like.",
+            "Which structure to use: Default (VPX's own: program, settings in AppData, tables in a chosen folder) or Unified (everything under one top-level folder).",
+            "The folders for it. They start from what the wizard found on this PC; type any folder.",
         ],
         "decide": [
             "Default or Unified. Unified is not VPX's discouraged \"legacy\" layout: tables still get their own folders and settings stay per version.",
-            "Whether the tables stay on the same drive as your 10.8 tables (hardlinks) or go elsewhere (Copy). Nothing in 10.8 is ever moved.",
+            "Whether the tables stay on the same drive as the 10.8 tables (hardlinks) or go elsewhere (Copy). Nothing in 10.8 is ever moved.",
         ],
     },
     "before": {
-        "gather": ["Where your backup is (a note for yourself)."],
-        "decide": ["Whether you have a full backup of the VPX 10.8 folder, PinUPSystem and DirectOutput. A backup tool may store hardlinked files twice; that is fine."],
+        "gather": ["Where the backup is (a note)."],
+        "decide": ["Whether there is a full backup of the VPX 10.8 folder, PinUPSystem and DirectOutput. A backup tool may store hardlinked files twice; that is fine."],
     },
     "install": {
         "gather": [
-            "The VPX 10.9 release zip (VPinballX-10.9.*-windows-x64-Release.zip, the BGFX x64 build). It is a ZIP, not an installer: the wizard unpacks it into your layout.",
-            "Download it yourself from the release page, or let the wizard download it and check it against GitHub's checksum.",
+            "The VPX 10.9 release zip (VPinballX-10.9.*-windows-x64-Release.zip, the BGFX x64 build). It is a ZIP, not an installer: the wizard unpacks it into the chosen layout.",
+            "Download it by hand from the release page, or let the wizard download it and check it against GitHub's checksum.",
         ],
         "decide": [
             "Fresh install or update of an existing folder (the plan says which).",
@@ -116,8 +116,8 @@ STEP_GUIDE: dict[str, dict[str, list[str]]] = {
     },
     "settings": {
         "gather": [
-            "Nothing to type: the Health Check reads your VPinballX.ini (Settings\\10.9 or %APPDATA%\\VPinballX\\10.9, depending on your layout). Run Checks at the top reads everything on this page again.",
-            "The first time you start VPX 10.9 it shows its own startup wizard (displays, cabinet size, table folders). Finish it if you like, or dismiss it with \"Don't ask again\" (do not import settings from 10.8), then click Run Checks again.",
+            "Nothing to type: the Health Check reads VPinballX.ini (Settings\\10.9 or %APPDATA%\\VPinballX\\10.9, depending on the layout). Run Checks at the top reads everything on this page again.",
+            "On its first start, VPX 10.9 shows its own startup wizard (displays, cabinet size, table folders). Finish it, or dismiss it with \"Don't ask again\" (do not import settings from 10.8), then click Run Checks again.",
         ],
         "decide": ["Which recommended fixes to apply (the safe ones are ticked; a backup is made first)."],
     },
@@ -143,7 +143,7 @@ STEP_GUIDE: dict[str, dict[str, list[str]]] = {
         ],
     },
     "test": {
-        "gather": ["For each table: whether you played it in 10.9 and any problem you saw."],
+        "gather": ["For each table: whether it was played in 10.9 and any problem seen."],
         "decide": [
             "Pass or Fail per table, with the problem boxes and a note.",
             "Audit one table first, then all; whether new tables are audited after each migration.",
@@ -153,7 +153,7 @@ STEP_GUIDE: dict[str, dict[str, list[str]]] = {
         "gather": ["Nothing: the check is read-only."],
         "decide": [
             "Rename, keep or delete the 10.8 folder. The tool never deletes it.",
-            "Delete only when the check says yes and you have played your tables in 10.9.",
+            "Delete only when the check says yes and the tables have been played in 10.9.",
         ],
     },
 }
@@ -206,7 +206,7 @@ def require_cabinet(state: Any, path: str) -> None:
     where = where_runs(load_status(state))
     if where != "cabinet":
         raise ValueError(
-            f"{what} has to be done on the vPin. You told the wizard it runs "
+            f"{what} has to be done on the vPin. The wizard was set to run "
             f"{'on a backup copy' if where == 'backup' else 'on a remote PC'} (step 1), so this is switched off. "
             "Run the wizard on the vPin for this step."
         )
@@ -630,7 +630,7 @@ def ini_folder_problems(ini: Path | None, tables: str) -> list[str]:
     tf = disp._get(cp, "Frontend", "TableFolders")
     parts = [x.strip() for x in tf.split(";") if x.strip()]
     if not any(lay.same_path(x, tables) for x in parts):
-        out.append(f"[Frontend] TableFolders does not list your 10.9 Tables folder {tables}" + (f" (it says {tf})" if tf else "") + ".")
+        out.append(f"[Frontend] TableFolders does not list the 10.9 Tables folder {tables}" + (f" (it says {tf})" if tf else "") + ".")
     gone = [x for x in parts if not Path(x).is_dir() and not lay.same_path(x, tables)]
     if gone:
         out.append("[Frontend] TableFolders lists folders that do not exist: " + ", ".join(gone) + ".")
@@ -642,7 +642,7 @@ def ini_folder_problems(ini: Path | None, tables: str) -> list[str]:
     if changed:
         old = [v for v in before if not any(lay.same_path(v, a) for a in after)]
         out.append(f"[RecentDir] {len(old)} recently opened table{'' if len(old) == 1 else 's'} (VPX's File menu) "
-                   f"point{'s' if len(old) == 1 else ''} outside your 10.9 Tables folder, for example {old[0]}. "
+                   f"point{'s' if len(old) == 1 else ''} outside the 10.9 Tables folder, for example {old[0]}. "
                    "Fix the folders points them at the migrated tables and drops the rest.")
     return out
 
@@ -805,7 +805,7 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
         _step(
             "cabinet",
             "done" if vpx_ok else "todo",
-            f"10.8 tables folder found: {len(stems)} table(s)." if vpx_ok else "Find your 10.8 install (Auto-Discover, below).",
+            f"10.8 tables folder found: {len(stems)} table(s)." if vpx_ok else "Find the 10.8 install (Auto-Discover, below).",
         )
     )
 
@@ -845,7 +845,7 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
                   pending_fixes=pend_names)
         )
     else:
-        out.append(_step("settings", "todo", "No settings file yet (the install creates it)." if layout.kind == "unified" else "No settings file yet: start VPX 10.9 once (the install creates it from your 10.8 settings)."))
+        out.append(_step("settings", "todo", "No settings file yet (the install creates it)." if layout.kind == "unified" else "No settings file yet: start VPX 10.9 once (the install creates it from the 10.8 settings)."))
 
     db = paths.get("source_popper_db", "")
     if ticks.get("popper_skip", {}).get("done"):
@@ -862,9 +862,9 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
         elif popper_row(db) is not None:
             out.append(_step("popper", "done", f"'{pop.EMU_NAME}' is in Popper's database."))
         else:
-            out.append(_step("popper", "done", "A 10.9 emulator you added is in Popper's database."))
+            out.append(_step("popper", "done", "A 10.9 emulator added by hand is in Popper's database."))
     elif ticks.get("popper_manual", {}).get("done"):
-        out.append(_step("popper", "done", "You added the emulator by hand."))
+        out.append(_step("popper", "done", "Emulator added by hand."))
     else:
         out.append(_step("popper", "todo", "Add the 10.9 emulator in Popper (manual or automatic)." if db else "No PUPDatabase.db found; tick 'not using Popper' if that is right."))
 
@@ -875,7 +875,7 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
     skipped = [s for s in stems if s.casefold() not in migrated and s.casefold() in left_out]
     extra = {"total": len(stems), "migrated": len(migrated), "remaining": [_why_not_migrated(state, s) for s in remaining[:200]],
              "left_out": skipped}
-    lo_note = f" ({len(skipped)} left out by you)" if skipped else ""
+    lo_note = f" ({len(skipped)} left out by hand)" if skipped else ""
     if not stems:
         out.append(_step("migrate", "todo", "No 10.8 tables to migrate yet.", **extra))
     elif not remaining:
@@ -905,7 +905,7 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
     elif verdict:
         out.append(_step("remove", "attention", f"Last check ({rem.get('at', '')}): {verdict}."))
     else:
-        out.append(_step("remove", "todo", "Run the check when you have played your tables in 10.9."))
+        out.append(_step("remove", "todo", "Run the check once the tables have been played in 10.9."))
     return out
 
 
@@ -936,12 +936,12 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
         return [
             {"text": "Say where the tool runs", "hint": "Choose below. On the vPin is the normal case; on a remote PC or a backup copy the steps that change the vPin are switched off.", "done": "where" in cfg},
             {"text": "10.8 VPX and Tables folders found", "hint": "Press Auto-Discover below and check the folders it fills in.", "done": _exists_dir(paths.get("source_vpx", "")) and _exists_dir(paths.get("source_tables", ""))},
-            {"text": "Popper database found (or you do not use Popper)", "hint": "Auto-Discover finds it. No Popper on this vPin? Tick the box below.", "done": bool(paths.get("source_popper_db")) or bool(ticks.get("popper_skip", {}).get("done"))},
+            {"text": "Popper database found (or Popper is not used)", "hint": "Auto-Discover finds it. No Popper on this vPin? Tick the box below.", "done": bool(paths.get("source_popper_db")) or bool(ticks.get("popper_skip", {}).get("done"))},
         ]
     if sid == "layout":
         return [
             {"text": "Choose Default or Unified", "hint": "Click one of the two boxes below. Nothing is created or moved.", "done": bool(step.get("chosen"))},
-            {"text": "The folders pass the checks", "hint": "Keep the suggested folders or type your own. Another drive than your 10.8 tables means Copy instead of Hardlink.", "done": bool(step.get("chosen")) and not step.get("problems")},
+            {"text": "The folders pass the checks", "hint": "Keep the suggested folders or type others. Another drive than the 10.8 tables means Copy instead of Hardlink.", "done": bool(step.get("chosen")) and not step.get("problems")},
         ]
     if sid == "before":
         return [
@@ -951,7 +951,7 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
     if sid == "install":
         return [
             {"text": "Layout chosen (step 3)", "hint": "Change it in step 3.", "done": bool(layout.root)},
-            {"text": "Release zip chosen", "hint": "Let the wizard download it, or enter the file you downloaded.", "done": bool(ticks.get("install_zip", {}).get("path")) or exe},
+            {"text": "Release zip chosen", "hint": "Let the wizard download it, or enter a downloaded file.", "done": bool(ticks.get("install_zip", {}).get("path")) or exe},
             {"text": "VPX 10.9 installed", "hint": "Click Review Plan, tick \"Plan Reviewed & Approved\", then Install.", "done": exe},
             {"text": f"VPX 10.9 is build {pmove.RC_BUILD} (Release Candidate) or newer", "hint": _build_hint(paths, exe),
              "done": exe and (vpx_build_number(paths) or 0) >= pmove.RC_BUILD},
@@ -961,12 +961,12 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
         ini = sdir / lay.INI_NAME if (sdir is not None and layout.configured) else None
         return [
             {"text": "Settings file exists", "hint": "The install creates it. Start VPX 10.9 once and finish (or dismiss) its own setup wizard.", "done": bool(ini and ini.is_file())},
-            {"text": "Folders in VPinballX.ini point at your 10.9 Tables folder", "hint": "They still point at an old folder: click Fix the folders just below (a backup is made first).", "done": bool(ini and ini.is_file()) and not ini_folder_problems(ini, layout.tables), "problems": ini_folder_problems(ini, layout.tables)},
-            {"text": "VPX settings synced: default location and your custom location have the same input setup",
-             "hint": "The plunger, nudge or button settings in VPX's default location (%APPDATA%\\VPinballX\\10.9, used when VPinballX_BGFX64.exe is started on its own) differ from your custom location (Settings\\10.9, used by VPinballX.cmd and Popper). Copy them across, or keep the custom location as it is, below.",
+            {"text": "Folders in VPinballX.ini point at the 10.9 Tables folder", "hint": "They still point at an old folder: click Fix the folders just below (a backup is made first).", "done": bool(ini and ini.is_file()) and not ini_folder_problems(ini, layout.tables), "problems": ini_folder_problems(ini, layout.tables)},
+            {"text": "VPX settings synced: default location and custom location have the same input setup",
+             "hint": "The plunger, nudge or button settings in VPX's default location (%APPDATA%\\VPinballX\\10.9, used when VPinballX_BGFX64.exe is started on its own) differ from the custom location (Settings\\10.9, used by VPinballX.cmd and Popper). Copy them across, or keep the custom location as it is, below.",
              "done": not input_drift_open(paths, data)},
             {"text": "Settings file has no repeated or unused settings", "hint": "Clean it up below: a dated backup is made first, and nothing changes in how VPX behaves.", "done": bool(ini and ini.is_file()) and not _ini_findings(ini)},
-            {"text": "Your screens confirmed", "hint": "Check the screens the wizard found and pick your setup below. The checks after it then only recommend what fits it.", "done": bool((cfg.get("display") or {}).get("screens"))},
+            {"text": "Screens confirmed", "hint": "Check the screens the wizard found and pick the setup below. The checks after it then only recommend what fits it.", "done": bool((cfg.get("display") or {}).get("screens"))},
             {"text": "VPinballX.ini has nothing left to fix",
              "hint": (f"To fix now: {', '.join(step.get('pending_fixes') or [])}. " if step.get("pending_fixes") else "")
                      + "Click Run Checks at the top, then Apply ticked fixes under VPinballX.ini settings to fix.", "done": done},
@@ -992,9 +992,9 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
     if sid == "migrate":
         return [
             {"text": "10.8 tables found", "hint": "From step 1.", "done": step.get("total", 0) > 0},
-            {"text": "Destination folder chosen", "hint": "From your layout (step 3).", "done": bool(paths.get("dest_tables"))},
+            {"text": "Destination folder chosen", "hint": "From the layout (step 3).", "done": bool(paths.get("dest_tables"))},
             {"text": "Scan the tables", "hint": "Set the migration type, then click Scan. Scanning only reads; nothing is copied yet.", "done": bool(step.get("scanned")) or done},
-            {"text": "All tables migrated (or left out)", "hint": "Pick the tables in the scan results, then migrate. A table you do not want in 10.9 can be left out below.", "done": done},
+            {"text": "All tables migrated (or left out)", "hint": "Pick the tables in the scan results, then migrate. A table not wanted in 10.9 can be left out below.", "done": done},
         ]
     if sid == "test":
         return [
@@ -1060,7 +1060,7 @@ def _layout_step(core: Any, state: Any, data: dict[str, Any]) -> dict[str, Any]:
     res = choose.check(core, state, cur.kind, cur.root, cur.tables)
     what = "Unified" if cur.kind == "unified" else "Default"
     where = cur.root if cur.kind == "unified" else f"program {cur.root}, tables {cur.tables}"
-    origin = "" if saved else " (from your saved settings)"
+    origin = "" if saved else " (from the saved settings)"
     if res["errors"]:
         return _step("layout", "attention", f"{what}: {res['errors'][0]}", chosen=True, problems=res["errors"])
     return _step("layout", "done", f"{what}: {where}{origin}", chosen=True, problems=[])
@@ -1093,8 +1093,8 @@ def source_scan_notes(state: Any) -> list[dict[str, Any]]:
         dmdish = all(re.search(r"\.(flexdmd|ultradmd)[\\/]", p, re.IGNORECASE) for p in sub)
         out.append({
             "issue": f"{len(sub)} .vpx file{'s' if len(sub) != 1 else ''} in subfolders {'are' if len(sub) != 1 else 'is'} not part of the scan",
-            "risk": "If they are tables you play, they will not be migrated to 10.9 and will not show up there.",
-            "fix": ("They all sit in FlexDMD / UltraDMD folders, which usually hold DMD content, not tables: you can most likely ignore this."
+            "risk": "If they are tables in use, they will not be migrated to 10.9 and will not show up there.",
+            "fix": ("They all sit in FlexDMD / UltraDMD folders, which usually hold DMD content, not tables: most likely safe to ignore."
                     if dmdish else "If they are real tables, turn on Scan subfolders in the scan options. If they belong to DMD or asset folders, ignore this."),
             "items": sub[:60],
             "more": max(0, len(sub) - 60),
@@ -1108,7 +1108,7 @@ def source_scan_notes(state: Any) -> list[dict[str, Any]]:
         out.append({
             "issue": f"{len(dups)} table name{'s' if len(dups) != 1 else ''} {'exist' if len(dups) != 1 else 'exists'} in more than one place",
             "risk": "In 10.9 each table gets a folder named after it, so two tables with the same name would end up in one folder and share (or overwrite) each other's files.",
-            "fix": "Keep one of them, or rename one in 10.8 before you migrate. If one is in a DMD folder only, you can ignore it.",
+            "fix": "Keep one of them, or rename one in 10.8 before migrating. If one is in a DMD folder only, it can ignore it.",
             "items": items[:60],
             "more": max(0, len(items) - 60),
         })
@@ -1137,7 +1137,7 @@ def compute_steps(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str,
     raw = {s["id"]: s for s in _compute_steps_raw(core, state, data)}
     raw["layout"] = _layout_step(core, state, data)
     if not raw["layout"]["chosen"] and raw["install"]["state"] != "done":
-        raw["install"]["summary"] = "Choose your layout first (step 3)."
+        raw["install"]["summary"] = "Choose the layout first (step 3)."
     raw["migrate"]["notes"] = source_scan_notes(state)
     where = where_runs(data)
     ticks = data["steps"]
@@ -1149,13 +1149,13 @@ def compute_steps(core: Any, state: Any, data: dict[str, Any]) -> list[dict[str,
         if where != "cabinet" and sid in CABINET_ONLY_STEPS and step["state"] != "done":
             step["cabinet_only"] = True
             step["state"] = "todo"
-            step["summary"] = "Do this on the vPin: the wizard is not running there." if where == "remote" else "Do this on the vPin after you copy the tables over."
+            step["summary"] = "Do this on the vPin: the wizard is not running there." if where == "remote" else "Do this on the vPin after copying the tables over."
         manual = ticks.get(f"manual_{sid}", {})
         if manual.get("done") and step["state"] != "done":
             note = str(manual.get("note") or "").strip()
             step["state"] = "done"
             step["manual"] = True
-            step["summary"] = "Done (by you)" + (f": {note}" if note else ".")
+            step["summary"] = "Done (by hand)" + (f": {note}" if note else ".")
         if sid == "migrate":
             step["scanned"] = bool(getattr(state, "last_plans", None))
         if sid == "test":
@@ -1514,7 +1514,7 @@ def b2s_art_review(core: Any, state: Any) -> dict[str, Any]:
     plans = getattr(state, "last_plans", None) or []
     tables = Path(state.paths.get("dest_tables") or "")
     if not plans or not tables.is_dir():
-        out["reason"] = "Scan your tables in step 5 first."
+        out["reason"] = "Scan the tables in step 5 first."
         return out
     vm = (state.paths.get("source_vpinmame") or "").strip()
     g_ov, per_rom = core.load_dmddevice_overrides(Path(vm)) if vm and Path(vm).is_dir() else (None, {})
@@ -1538,10 +1538,10 @@ def b2s_art_review(core: Any, state: Any) -> dict[str, Any]:
     rv = b2art.review(tables, plans, per_rom, g_ov, mons, lambda p: core.read_ini_values(p) if p is not None and p.is_file() else {}, app_prio, pup_sv)
     out.update(rv)
     if (disp_saved.get("screens") or 0) < 3 or disp_saved.get("real_dmd"):
-        out["reason"] = "Only for a DMD screen (three or four screens, no real DMD): pick your setup above."
+        out["reason"] = "Only for a DMD screen (three or four screens, no real DMD): pick the setup above."
         out["offer"], out["skipped"] = [], []
     elif build is not None and build < b2art.MIN_BUILD:
-        out["reason"] = f"Needs VPX 10.9 build {b2art.MIN_BUILD} or newer (you have {build}): the B2S plugin of older builds does not read the DMD entry."
+        out["reason"] = f"Needs VPX 10.9 build {b2art.MIN_BUILD} or newer (installed: {build}): the B2S plugin of older builds does not read the DMD entry."
         out["offer"], out["skipped"] = [], []
     out["ok"] = True
     return out
@@ -1555,7 +1555,7 @@ def pupdmd_review(core: Any, state: Any) -> dict[str, Any]:
     plans = getattr(state, "last_plans", None) or []
     tables = Path(state.paths.get("dest_tables") or "")
     if not plans or not tables.is_dir():
-        out["reason"] = "This needs this session's table scan (Run Checks scans first)."
+        out["reason"] = "Shown after this session's table scan."
         return out
     vm = (state.paths.get("source_vpinmame") or "").strip()
     g_ov, per_rom = core.load_dmddevice_overrides(Path(vm)) if vm and Path(vm).is_dir() else (None, {})
@@ -1591,7 +1591,7 @@ def medialoop_review(core: Any, state: Any) -> dict[str, Any]:
     plans = getattr(state, "last_plans", None) or []
     tables = Path(state.paths.get("dest_tables") or "")
     if not plans or not tables.is_dir():
-        out["reason"] = "This needs this session's table scan (Run Checks scans first)."
+        out["reason"] = "Shown after this session's table scan."
         return out
     vm = (state.paths.get("source_vpinmame") or "").strip()
     g_ov, per_rom = core.load_dmddevice_overrides(Path(vm)) if vm and Path(vm).is_dir() else (None, {})
@@ -1659,7 +1659,7 @@ def handle_get(state: Any, path: str, query: dict[str, list[str]]) -> tuple[int,
 
         tables = Path(state.paths.get("dest_tables") or "")
         if not tables.is_dir():
-            return 404, {"error": "No 10.9 Tables folder yet: migrate your tables first (step 5)."}, "json"
+            return 404, {"error": "No 10.9 Tables folder yet: migrate the tables first (step 5)."}, "json"
         rev = nix_review(core, state, tables)
         stamp = datetime.now().strftime("%Y%m%d-%H%M")
         if path.endswith(".html"):
@@ -1776,7 +1776,7 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
             for k, v in given.items():
                 if k in keys:
                     state.paths[k] = str(v or "").strip().strip('"')[:400]
-                    getattr(state, "provenance", {})[k] = "set by you" if state.paths[k] else "not set"
+                    getattr(state, "provenance", {})[k] = "set by hand" if state.paths[k] else "not set"
         try:
             cfg = Path(state.config_path)
             text = cfg.read_text(encoding="utf-8") if cfg.is_file() else ""
@@ -1858,7 +1858,7 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
     if path in {"/api/guide/nix-review", "/api/guide/nix-repair"}:
         tables = Path(state.paths.get("dest_tables") or "")
         if not tables.is_dir():
-            raise ValueError("No 10.9 Tables folder yet: migrate your tables first (step 5).")
+            raise ValueError("No 10.9 Tables folder yet: migrate the tables first (step 5).")
         if path.endswith("review"):
             return nix_review(core, state, tables)
         if inst.running_blockers():
@@ -1870,7 +1870,7 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
     if path == "/api/guide/display-set":
         screens = int(body.get("screens") or 0)
         if screens not in disp.SETUPS:
-            raise ValueError("Choose how many screens your vPin has (1 to 4).")
+            raise ValueError("Choose how many screens the vPin has (1 to 4).")
         data = load_status(state)
         data.setdefault("settings", {})["display"] = {"screens": screens, "real_dmd": bool(body.get("real_dmd")), "at": _now()}
         save_status(core, state, data)
@@ -1892,7 +1892,7 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("Wait for the job that is running to finish first.")
         port = int(getattr(state, "web_port", 0) or 0)
         if not port:
-            raise ValueError("The wizard's port is not known: unzip the download over this folder yourself.")
+            raise ValueError("The wizard's port is not known: unzip the download over this folder by hand.")
         args = selfup.restart_args(list(getattr(state, "web_argv", None) or []), port)
         selfup.launch_helper(selfup.helper_script(app_dir, prep, os.getpid(), args))
         state._self_update = None
@@ -2077,7 +2077,7 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if not root:
             root = str(body.get("root") or "").strip()
             if not root:
-                raise ValueError("Choose your layout first (step 3).")
+                raise ValueError("Choose the layout first (step 3).")
             with state.lock:  # no layout chosen: the old behaviour, a unified install in this folder
                 state.paths["vpx109_root"] = root
                 state.paths["vpx109_pref_path"] = ""
@@ -2175,7 +2175,7 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if not plan.can_auto:
             raise ValueError("Not automatic: " + plan.reason)
         if not body.get("confirm") or body.get("digest") != payload["digest"]:
-            raise ValueError("Review the before/after and confirm again (the database changed since you looked).")
+            raise ValueError("Review the before/after and confirm again (the database changed since it was shown).")
         backup, msg = pop.apply_popper(plan)
         return {"ok": True, "backup": str(backup), "message": msg}
     if path == "/api/guide/popper-hide-old":
@@ -2189,7 +2189,7 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "backup": str(backup), "hidden": names}
     if path == "/api/guide/setting":
         key = str(body.get("key") or "")
-        if key not in {"audit_after", "where", "remote_local", "remote_cabinet", "popper_mode"}:
+        if key not in {"audit_after", "where", "remote_local", "remote_cabinet", "popper_mode", "auto_scan"}:
             raise ValueError("Unknown setting.")
         data = load_status(state)
         if key == "where":
@@ -2320,7 +2320,7 @@ def run_guide_cli(core: Any, args: Any) -> int:
     st = _ArgsState(core, args)
     data = load_status(st)
     mark = {"done": "[x]", "todo": "[ ]", "attention": "[!]"}
-    print("VPX Migration Wizard: where you are")
+    print("VPX Migration Wizard: progress")
     for i, step in enumerate(compute_steps(core, st, data), start=1):
         print(f"  {mark[step['state']]} {i}. {step['label']}: {step['summary']}")
     rows = table_rows(st, data)
@@ -2646,7 +2646,7 @@ def self_test(core: Any) -> None:
             st2.paths["dest_tables"] = ""
             s2 = {x["id"]: x for x in compute_steps(core, st2, load_status(st2))}
             assert s2["layout"]["state"] == "todo" and s2["layout"]["recommended"] in {"unified", "default"}
-            assert s2["install"]["summary"] == "Choose your layout first (step 3)."
+            assert s2["install"]["summary"] == "Choose the layout first (step 3)."
             det = handle_post(st2, "/api/guide/layout-detect", {})
             assert det["unified"]["root"] and det["default"]["tables"] and det["facts"]
             prog = base / "Prog"
@@ -2776,7 +2776,7 @@ def self_test(core: Any) -> None:
                 finally:
                     disp.detect = real_detect  # type: ignore[assignment]
             assert ds["saved"]["screens"] == 3 and ds["advice"]["fixes"]["topper_priorities"]["verdict"] == "not_needed"
-            item = next(i for i in {x["id"]: x for x in ds["state"]["steps"]}["settings"]["items"] if i["text"] == "Your screens confirmed")
+            item = next(i for i in {x["id"]: x for x in ds["state"]["steps"]}["settings"]["items"] if i["text"] == "Screens confirmed")
             assert item["done"]
             assert {x["id"]: x for x in ds["state"]["steps"]}["settings"]["label"] == "Health Check"
 

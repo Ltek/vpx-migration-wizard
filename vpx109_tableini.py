@@ -296,7 +296,7 @@ def dof_twice(tables_108: Path | None, app_ini: Path | None) -> dict[str, Any]:
         return out
     out.update(risk=True, plugin_dir=str(plug), xml=str(xml),
                why=("DirectOutput is a B2S Server plugin here and B2S plugins are switched on, while VPX 10.9 drives DOF itself "
-                    "(its DOF plugin is enabled). A table that starts the B2S Server then fires your toys twice."))
+                    "(its DOF plugin is enabled). A table that starts the B2S Server then fires the toys twice."))
     return out
 
 
@@ -374,7 +374,7 @@ def copy_input(app_ini: Path, pref_ini: Path, merge_ini_section: Any) -> dict[st
             text = merge_ini_section(text, sec, vals)
     _write(pref_ini, text)
     return {"changed": len(d["diffs"]), "backup": str(bak),
-            "message": f"Copied {len(d['diffs'])} input setting(s) from VPX's default location into your custom location ({pref_ini}). Backup: {bak.name}."}
+            "message": f"Copied {len(d['diffs'])} input setting(s) from VPX's default location into the custom location ({pref_ini}). Backup: {bak.name}."}
 
 
 # --------------------------------------------------------------------------- self test

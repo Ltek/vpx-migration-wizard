@@ -238,7 +238,7 @@ def check_root_vs_sources(root: Path, sources: list[Path]) -> tuple[list[str], l
             continue
         if _inside(root, src):
             errors.append(
-                f"{root} is inside the 10.8 folder {src}. Choose a folder outside your VPX 10.8 install."
+                f"{root} is inside the 10.8 folder {src}. Choose a folder outside the VPX 10.8 install."
             )
         elif _inside(src, root):
             try:
@@ -253,12 +253,12 @@ def check_root_vs_sources(root: Path, sources: list[Path]) -> tuple[list[str], l
             else:
                 errors.append(
                     f"{root} contains the 10.8 folder {src}. Choose a folder that does not contain "
-                    "your 10.8 install."
+                    "the 10.8 install."
                 )
     if protected_seen:
         names = " and ".join(protected_seen)
         notes.append(
-            f"Your 10.8 folder{'s' if len(protected_seen) > 1 else ''} {names} "
+            f"The 10.8 folder{'s' if len(protected_seen) > 1 else ''} {names} "
             f"{'are' if len(protected_seen) > 1 else 'is'} inside the install folder (the Baller layout). "
             "The install never writes to or changes them."
         )
@@ -412,7 +412,7 @@ def plan_install(
         plan.same_drive_as_10_8 = _drive(layout.tables) == _drive(inputs.tables_10_8)
         if not plan.same_drive_as_10_8:
             plan.warnings.append(
-                "The 10.9 Tables folder is on a different drive than your 10.8 tables, so the table "
+                "The 10.9 Tables folder is on a different drive than the 10.8 tables, so the table "
                 "step must use Copy (hardlinks only work on one drive). Nothing in 10.8 is moved."
             )
 
@@ -439,8 +439,8 @@ def plan_install(
             plan.rows.append(InstallRow("KEEP", str(root / "Tables"), "never touched"))
         if plan.previous_exists:
             plan.warnings.append(
-                f"{root / '_previous'} already holds an older update. It is kept; delete it yourself "
-                "when you no longer need it."
+                f"{root / '_previous'} already holds an older update. It is kept; delete it by hand "
+                "when it is no longer needed."
             )
 
     sdir = layout.settings_dir
@@ -624,7 +624,7 @@ def launcher_text(layout: lay.Vpx109Layout) -> str:
 def write_launcher(layout: lay.Vpx109Layout) -> str:
     cmd = Path(layout.root) / LAUNCHER_NAME
     if cmd.is_file() and LAUNCHER_MARK not in _read(cmd):
-        return f"kept your own {cmd.name}"
+        return f"kept the existing {cmd.name}"
     cmd.write_bytes(launcher_text(layout).encode("utf-8"))
     return f"wrote {cmd}"
 
@@ -854,16 +854,16 @@ def popper_values(layout: lay.Vpx109Layout, inputs: InstallInputs, popper_ini: b
         "Emulator name": "Visual Pinball X 10.9",
         "Launch": layout.launch_line(popper_ini=popper_ini),
         "Games folder": layout.tables,
-        "Media folder": media or "(your existing POPMedia\\Visual Pinball X)",
+        "Media folder": media or "(the existing POPMedia\\Visual Pinball X)",
         "ROMs folder": "(blank)",
-        "Keep Displays On": "the same as your 10.8 emulator (for example 5 keeps Popper's FullDMD media showing)",
+        "Keep Displays On": "the same as the 10.8 emulator (for example 5 keeps Popper's FullDMD media showing)",
     }
 
 
 def format_popper_manual(layout: lay.Vpx109Layout, inputs: InstallInputs) -> str:
     out = ["", "Popper: add an emulator (Popper Setup > Emulators) with these values:"]
     out += [f"  {k + ':':<16} {v}" for k, v in popper_values(layout, inputs).items()]
-    out.append("  Name it exactly 'Visual Pinball X 10.9', then move your tables to it in the wizard's PinUP Popper step")
+    out.append("  Name it exactly 'Visual Pinball X 10.9', then move the tables to it in the wizard's PinUP Popper step")
     out.append("  (do not run Scan for new games on it: that adds every table a second time).")
     return "\n".join(out)
 
@@ -935,7 +935,7 @@ def fetch_release(version: str = "", http: Callable[[str], Any] | None = None) -
                     found = cand
                     break
     except Exception as exc:  # noqa: BLE001 - offline, rate limit, bad JSON: all just "could not check"
-        return {"error": f"Could not reach GitHub ({exc}). Download the file from {RELEASES_PAGE} yourself."}
+        return {"error": f"Could not reach GitHub ({exc}). Download the file from {RELEASES_PAGE} by hand."}
     if found is None:
         return {"error": f"No Windows x64 release zip was found on GitHub. See {RELEASES_PAGE}."}
     return found
@@ -1170,7 +1170,7 @@ def _run_checks(core: Any, base: Path) -> None:
     assert (root / "Settings" / "10.9" / lay.INI_NAME).read_bytes() == ini_before
     assert (root / "assets" / "a.png").is_file()  # not in the new zip: moved nowhere, left alone
     (root / LAUNCHER_NAME).write_text("@echo mine\r\n", encoding="utf-8")
-    assert "kept your own" in write_launcher(lay.layout_from_values(str(root), ""))
+    assert "kept the existing" in write_launcher(lay.layout_from_values(str(root), ""))
 
     # a failure part-way puts the old program back and keeps the unpacked files
     z3 = base / "VPinballX-10.9.0-5-eeeeeee-windows-x64-Release.zip"

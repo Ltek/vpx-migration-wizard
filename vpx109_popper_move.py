@@ -75,7 +75,7 @@ def keys_check(popper_db: str, settings_ini: Path | None, vpx_build: int | None 
         up = ver is not None and ver >= MIN_PINUPMENU
         why = (f"VPX 10.9 build {vpx_build} no longer reads the keyboard at a low level, so Popper sees the keys"
                + (f" (PinUpMenu.exe v{vtext})." if up else ". Updating PinUpMenu.exe to v2.0.0.24 is still recommended"
-                  + (f" (you have v{vtext})." if vtext else ".")))
+                  + (f" (installed: v{vtext})." if vtext else ".")))
         return {"ok": True, "recommended": not up, "version": vtext, "exe": str(exe or ""), "raw_keyboard_off": raw_off,
                 "why": why, "vpx_build": vpx_build, "update_url": PINUPMENU_UPDATE, "page": NAILBUSTER_PAGE}
     if ver is not None and ver >= MIN_PINUPMENU:

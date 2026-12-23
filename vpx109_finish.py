@@ -440,7 +440,7 @@ def check(
     if tables is None or not tables.is_dir():
         res.notes.append(
             "The 10.9 Tables folder does not exist yet, so every file counts as 'only in 10.8'. "
-            "Migrate your tables first."
+            "Migrate the tables first."
         )
         idx = TablesIndex()
     else:
@@ -470,7 +470,7 @@ def check(
                     Finding(
                         label,
                         f"{path} is inside the 10.8 folder {src}.",
-                        "Do not delete it with 10.8. Delete only the subfolders you checked above.",
+                        "Do not delete it with 10.8. Delete only the subfolders checked above.",
                     )
                 )
     # Baller layout: say exactly which subfolder is safe
@@ -607,7 +607,7 @@ def format_cli(res: FinishResult) -> str:
     out.extend("  Note: " + n for n in res.notes)
     out.append(f"  Space freed by deleting 10.8: about {_fmt(res.freed_bytes)} (linked files free nothing).")
     out.append("  Tip: rename the folder first (e.g. 'Visual Pinball (old)'), play for a while, then delete it.")
-    out.append("  This check changed nothing. You delete the folder yourself.")
+    out.append("  This check changed nothing. Deleting the folder is done by hand.")
     return "\n".join(out)
 
 
@@ -639,7 +639,7 @@ def format_html(res: FinishResult) -> str:
         "<style>body{font-family:sans-serif;margin:24px}code{background:#eee;padding:1px 4px}"
         ".bad{color:#b00020}.ok{color:#146c2e}</style></head><body>",
         f"<h1>Safe to delete VPX 10.8? <span class='{'ok' if res.safe else 'bad'}'>{e(res.verdict)}</span></h1>",
-        "<p>This report changed nothing. Delete the 10.8 folder yourself.</p>",
+        "<p>This report changed nothing. Delete the 10.8 folder by hand.</p>",
         f"<p>Checked: {', '.join('<code>' + e(s) + '</code>' for s in res.scope)}</p>",
         "<ul>"
         f"<li>Linked: {res.linked_files} files, {_fmt(res.linked_bytes)} (deleting loses nothing)</li>"

@@ -291,12 +291,12 @@ def place_plan(det: dict[str, Any], setup: dict[str, Any] | None, cp: configpars
     out: dict[str, Any] = {"ok": False, "reason": "", "assign": [], "updates": {}, "lines": ""}
     n = int((setup or {}).get("screens") or 0)
     if n < 2:
-        out["reason"] = "Confirm your screens above first (two or more)." if not n else "One screen: nothing to place."
+        out["reason"] = "Confirm the screens above first (two or more)." if not n else "One screen: nothing to place."
         return out
     mons = list(det.get("monitors") or [])
     pf = next((m for m in mons if m.get("role") == "Playfield"), None) or next((m for m in mons if m.get("primary")), None)
     if pf is None or len(mons) < 2:
-        out["reason"] = "The wizard could not read your monitors here; it reads them from Windows on the vPin."
+        out["reason"] = "The wizard could not read the monitors here; it reads them from Windows on the vPin."
         return out
     want = ["Backglass"] + (["ScoreView"] if n >= 3 else []) + (["Topper"] if n >= 4 else [])
     if (setup or {}).get("real_dmd") and n == 3:
@@ -441,23 +441,23 @@ def advice(setup: dict[str, Any] | None, vpx: dict[str, Any] | None = None) -> d
         fx[fid] = {"verdict": verdict, "why": why}
 
     if n == 1:
-        why1 = "You have one screen: VPX shows no separate backglass, DMD or topper window."
+        why1 = "One screen: VPX shows no separate backglass, DMD or topper window."
         for fid in ("scoreview_priorities", "backglass_priorities", "topper_priorities", "scoreview_windowed"):
             put(fid, "not_needed", why1)
     else:
         put("backglass_priorities", "recommended", "Decides what the backglass screen shows when B2S, PinUp Player and the frontend all have something.")
         if lcd_dmd:
-            put("scoreview_priorities", "recommended", "Your DMD is drawn by VPX on a screen, so this decides whether it shows the DMD, a B2S score area, PinUp Player or the frontend picture.")
+            put("scoreview_priorities", "recommended", "The DMD is drawn by VPX on a screen, so this decides whether it shows the DMD, a B2S score area, PinUp Player or the frontend picture.")
             put("scoreview_windowed", "recommended",
                 "The DMD window sits on its own screen." if n >= 3 else
                 "With two screens the DMD is a window placed over the DMD area of the backglass screen.")
         else:
-            put("scoreview_priorities", "optional", "Your DMD is a real DMD (driven by the DMDUtil plugin), not a VPX window. Only needed if you also show a DMD window.")
-            put("scoreview_windowed", "optional", "Your DMD is a real DMD, so VPX does not need a DMD window.")
+            put("scoreview_priorities", "optional", "The DMD is a real DMD (driven by the DMDUtil plugin), not a VPX window. Only needed when a DMD window is shown too.")
+            put("scoreview_windowed", "optional", "The DMD is a real DMD, so VPX does not need a DMD window.")
         if n >= 4:
             put("topper_priorities", "recommended", "Decides what the topper screen shows (PinUp Player, Nixie or the frontend).")
         else:
-            put("topper_priorities", "not_needed", "You have no topper screen.")
+            put("topper_priorities", "not_needed", "No topper screen.")
 
     problems: list[dict[str, str]] = []
     outs = (vpx or {}).get("outputs") or {}
@@ -468,14 +468,14 @@ def advice(setup: dict[str, Any] | None, vpx: dict[str, Any] | None = None) -> d
     if vpx and vpx.get("exists"):
         if n >= 2 and mode("Backglass") in (None, 0):
             problems.append({"what": "The Backglass output is switched off in VPinballX.ini.",
-                             "fix": "Start VPX 10.9, press F12, Display settings > Backglass: set Output Mode to Floating on your backglass screen (or run VPX's setup wizard again)."})
+                             "fix": "Start VPX 10.9, press F12, Display settings > Backglass: set Output Mode to Floating on the backglass screen (or run VPX's setup wizard again)."})
         if lcd_dmd and mode("ScoreView") in (None, 0):
             problems.append({"what": "The ScoreView (DMD) output is switched off in VPinballX.ini, so the DMD has nowhere to show.",
-                             "fix": ("F12 > Display settings > ScoreView: Output Mode Floating on your DMD screen." if n >= 3 else
+                             "fix": ("F12 > Display settings > ScoreView: Output Mode Floating on the DMD screen." if n >= 3 else
                                      "F12 > Display settings > ScoreView: Output Mode Floating on the backglass screen, Windowed, sized over the DMD area of the backglass.")})
         if n >= 4 and mode("Topper") in (None, 0):
             problems.append({"what": "The Topper output is switched off in VPinballX.ini.",
-                             "fix": "F12 > Display settings > Topper: Output Mode Floating on your topper screen."})
+                             "fix": "F12 > Display settings > Topper: Output Mode Floating on the topper screen."})
         for sec, needed in (("Backglass", n >= 2), ("ScoreView", lcd_dmd and n >= 3), ("Topper", n >= 4)):
             o = outs.get(sec) or {}
             if needed and o.get("mode") == 1 and not o.get("display"):
@@ -485,11 +485,11 @@ def advice(setup: dict[str, Any] | None, vpx: dict[str, Any] | None = None) -> d
             problems.append({"what": f"VPX could not find the display \"{conf}\" the last time it ran and used \"{used}\" instead.",
                              "fix": "Click Place the windows below to use the monitor names VPX reports, or pick the monitor again with F12 > Display settings."})
         if n < 4 and mode("Topper") == 1:
-            problems.append({"what": "A Topper window is switched on, but you said you have no topper.",
-                             "fix": "F12 > Display settings > Topper: set Output Mode to Disabled, unless you do use a topper."})
+            problems.append({"what": "A Topper window is switched on, but the setup has no topper.",
+                             "fix": "F12 > Display settings > Topper: set Output Mode to Disabled, unless a topper is used."})
         if real and not vpx.get("real_dmd"):
-            problems.append({"what": "You have a real DMD, but no real DMD is switched on in VPX 10.9's DMDUtil plugin.",
-                             "fix": "F12 > Plugins > DMDUtil: switch on your DMD type (ZeDMD, PIN2DMD, PinDMD3 or Pixelcade)."})
+            problems.append({"what": "The setup has a real DMD, but no real DMD is switched on in VPX 10.9's DMDUtil plugin.",
+                             "fix": "F12 > Plugins > DMDUtil: switch on the DMD type (ZeDMD, PIN2DMD, PinDMD3 or Pixelcade)."})
     summary = SETUPS[n] + (", with a real DMD" if real else "")
     return {"fixes": fx, "problems": problems, "summary": summary}
 

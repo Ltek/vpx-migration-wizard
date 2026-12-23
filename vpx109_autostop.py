@@ -80,7 +80,7 @@ class AutoStop:
             if self.stopped:
                 return False
             self.stopped = True
-        self.say(f"Stopping the wizard: {why}. Start it again with run_migrator_ui.bat; your progress is saved.")
+        self.say(f"Stopping the wizard: {why}. Start it again with run_migrator_ui.bat; progress is saved.")
         self.stop()
         return True
 

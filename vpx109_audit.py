@@ -272,7 +272,7 @@ What is in here
 - summary.csv: one row per migrated table: audit status; how many findings are worth checking, may
   cause stutters, or are notes that are safe to ignore on a cabinet (storage formats, stereo sounds,
   desktop/VR only); VPX's own error and warning counts; seconds; the VPX 10.9 build that ran it; the
-  result you gave it in step 8 (if any); and the findings ([check] and [stutter] first).
+  result given in step 8 (if any); and the findings ([check] and [stutter] first).
 - logs/<Table>.log: the full vpinball.log VPX 10.9 wrote while auditing that table
   (VPinballX_BGFX64.exe -Audit). The findings are the "Error:" / "Warning:" lines after "Table audit:".
 
@@ -297,7 +297,7 @@ def build_logs_zip(layout: lay.Vpx109Layout, tables: dict[str, Any], *, version:
     sheet = io.StringIO()
     w = csv.writer(sheet)
     w.writerow(["table", "audit status", "to check", "may stutter", "notes (safe to ignore)", "errors (VPX's count)", "warnings (VPX's count)",
-                "seconds", "vpx version", "audited at", "your result", "log file", "findings"])
+                "seconds", "vpx version", "audited at", "result", "log file", "findings"])
     seen: set[str] = set()
     audit_dir = lay.work_dir(layout, "Audit") if layout.root else None
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:

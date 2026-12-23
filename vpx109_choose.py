@@ -134,11 +134,11 @@ def detect(core: Any, state: Any) -> dict[str, Any]:
     # own subfolder there, named like VPX's own settings folder (%APPDATA%\VPinballX).
     if saved.root:
         base = _parent(saved.root) or _norm(saved.root)
-        basis = "your saved setting"
+        basis = "the saved setting"
     elif baller:
-        base, basis = parent, "the folder that holds your 10.8 install and Popper"
+        base, basis = parent, "the folder that holds the 10.8 install and Popper"
     elif src_vpx and drive_of(src_vpx):
-        base, basis = drive_of(src_vpx) + "\\vPinball", "the drive of your 10.8 install"
+        base, basis = drive_of(src_vpx) + "\\vPinball", "the drive of the 10.8 install"
     else:
         base, basis = lay.DEFAULT_ROOT, "the usual folder"
 
@@ -155,7 +155,7 @@ def detect(core: Any, state: Any) -> dict[str, Any]:
     if not src_vpx:
         facts.append("No 10.8 install found yet (use Find the vPin first).")
     if baller:
-        facts.append(f"{parent} already holds your 10.8 install and PinUPSystem, so everything lives under one folder.")
+        facts.append(f"{parent} already holds the 10.8 install and PinUPSystem, so everything lives under one folder.")
 
     # an install that is already there
     found: list[str] = []
@@ -187,7 +187,7 @@ def detect(core: Any, state: Any) -> dict[str, Any]:
 
     recommended = "unified" if (baller or saved.kind == "unified" and saved.root) else "default"
     if recommended == "unified":
-        why = (f"Your 10.8 install, Popper and DirectOutput already live under {base}, so 10.9 goes into its own folder there ({prog}): "
+        why = (f"The 10.8 install, Popper and DirectOutput already live under {base}, so 10.9 goes into its own folder there ({prog}): "
                "everything for 10.9 in one folder, easy to back up, and the tables stay on the same drive for hardlinks.")
     else:
         why = "VPX's own layout is what its authors recommend; nothing on this PC points to a single top-level folder."
@@ -237,15 +237,15 @@ def check(core: Any, state: Any, kind: str, root: str, tables: str = "") -> dict
             if "\\program files" in root.replace("/", "\\").casefold():
                 warnings.append("C:\\Program Files needs administrator rights. Start the wizard as administrator, or choose a folder outside Program Files.")
             if _under(tables, root):
-                errors.append("Put the Tables folder outside the program folder, so updating the program never touches your tables.")
+                errors.append("Put the Tables folder outside the program folder, so updating the program never touches the tables.")
             terrs, _tn = inst.check_root_vs_sources(Path(tables), sources)
             for e in terrs:
-                msg = e.replace("Choose a folder outside your VPX 10.8 install.", "Choose a Tables folder outside your VPX 10.8 install.")
+                msg = e.replace("Choose a folder outside the VPX 10.8 install.", "Choose a Tables folder outside the VPX 10.8 install.")
                 if msg not in errors:
                     errors.append(msg)
             src_tables = _norm(paths.get("source_tables", ""))
             if src_tables and lay.same_path(tables, src_tables):
-                errors.append("The 10.9 Tables folder cannot be your 10.8 Tables folder.")
+                errors.append("The 10.9 Tables folder cannot be the 10.8 Tables folder.")
 
     src_tables = _norm(paths.get("source_tables", ""))
     t = layout.tables
@@ -254,7 +254,7 @@ def check(core: Any, state: Any, kind: str, root: str, tables: str = "") -> dict
         hardlink = drive_of(src_tables) == drive_of(t)
         if not hardlink:
             warnings.append(
-                f"The 10.9 Tables folder is on {drive_of(t)} but your 10.8 tables are on {drive_of(src_tables)}. "
+                f"The 10.9 Tables folder is on {drive_of(t)} but the 10.8 tables are on {drive_of(src_tables)}. "
                 "The table step will use Copy (hardlinks only work on one drive) and needs the free space for a full copy. "
                 "Nothing in 10.8 is moved or changed."
             )
@@ -262,7 +262,7 @@ def check(core: Any, state: Any, kind: str, root: str, tables: str = "") -> dict
         if not notes and _exists(root) and not _exists(lay.join_path(root, lay.EXE_NAME)):
             try:
                 if any(Path(root).iterdir()):
-                    warnings.append(f"{root} already has files in it. The wizard only adds its own folders and never overwrites the folders of your 10.8 install or Popper.")
+                    warnings.append(f"{root} already has files in it. The wizard only adds its own folders and never overwrites the folders of the 10.8 install or Popper.")
             except OSError:
                 pass
     existing = lay.join_path(root, lay.EXE_NAME) if root else ""
@@ -299,7 +299,7 @@ def preview_tree(layout: lay.Vpx109Layout, sources_note: bool = False) -> list[s
         out.append("")
         out.append("%APPDATA%\\VPinballX\\10.9\\            settings (VPinballX.ini), VPX's own place")
         out.append("")
-        out.append(f"{layout.tables or '<tables folder>'}\\          your migrated tables, one folder each")
+        out.append(f"{layout.tables or '<tables folder>'}\\          migrated tables, one folder each")
         out.append("    <Table name>\\<Table name>.vpx, pinmame\\, pupvideos\\, user\\ ...")
         out.append("")
         out.append("Start it with VPinballX_BGFX64.exe (no -PrefPath needed).")
@@ -307,10 +307,10 @@ def preview_tree(layout: lay.Vpx109Layout, sources_note: bool = False) -> list[s
         out.append(f"{root}\\                         the one top-level folder")
         out.append("    VPinballX_BGFX64.exe, plugins\\, scripts\\, assets\\, docs\\ ...   VPX 10.9 program")
         out.append("    Settings\\10.9\\VPinballX.ini                                 settings (used with -PrefPath)")
-        out.append("    Tables\\<Table name>\\                                        your migrated tables, one folder each")
+        out.append("    Tables\\<Table name>\\                                        migrated tables, one folder each")
         out.append("    VPinballX.cmd                                                launcher that adds -PrefPath")
         if sources_note:
-            out.append("    (your 10.8 folders such as VisualPinball and PinUPSystem are never written to)")
+            out.append("    (the 10.8 folders such as VisualPinball and PinUPSystem are never written to)")
         out.append("")
         out.append("Start it with VPinballX.cmd, or with -PrefPath in Popper's launch line.")
     return out

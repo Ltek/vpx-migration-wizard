@@ -283,7 +283,7 @@ def review(tables: Path, plans: list[Any], overrides: dict[str, Any], global_ov:
         pos = (int(src.left), int(src.top), int(w), int(h))
         mon = next((m for m in monitors if m["left"] <= pos[0] < m["left"] + m["width"] and m["top"] <= pos[1] < m["top"] + m["height"]), None)
         if mon is None:
-            skipped.append({"table": folder.name, "why": f"its DmdDevice.ini position ({pos[0]}, {pos[1]}) is not on any of your screens"})
+            skipped.append({"table": folder.name, "why": f"its DmdDevice.ini position ({pos[0]}, {pos[1]}) is not on any of the screens"})
             continue
         rect = scaled_rect(pos, mon, info["size"])
         if rect is None:
@@ -391,7 +391,7 @@ def self_test(core: Any) -> None:
         nopos = review(tables, [P()], {}, None, [mon], vals, {}, nopup)
         assert not nopos["offer"] and "no DMD position" in nopos["skipped"][0]["why"], nopos
         offscr = review(tables, [P()], {"ft_l5": Ov(100, 100, 50, 50)}, None, [mon], vals, {}, nopup)
-        assert not offscr["offer"] and "not on any of your screens" in offscr["skipped"][0]["why"], offscr
+        assert not offscr["offer"] and "not on any of the screens" in offscr["skipped"][0]["why"], offscr
         assert len(rv["empty"]) == 1, rv  # its own ini puts B2S (50) above Nixie (30): an empty DMD window today
         link = base / "linked.directb2s"
         try:

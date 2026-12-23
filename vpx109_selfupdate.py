@@ -115,10 +115,10 @@ def check(current: str, portable: bool, http: Callable[[str], Any] | None = None
         return out
     if newest_tag and version_key(newest_tag) > cur:
         out.update(status="no_download", latest=newest_tag.lstrip("v"),
-                   text=f"Version {newest_tag.lstrip('v')} exists on GitHub, but has no release with a ZIP yet. You have {current}.")
+                   text=f"Version {newest_tag.lstrip('v')} exists on GitHub, but has no release with a ZIP yet. Installed: {current}.")
         return out
     out.update(status="current", latest=str((best or {}).get("tag_name", "")).lstrip("v") or current,
-               text=f"You have the newest version ({current}).")
+               text=f"The newest version is installed ({current}).")
     return out
 
 
@@ -207,19 +207,19 @@ def install_blocker(app_dir: Path, windows: bool | None = None) -> str:
     """Why the wizard cannot install an update by itself here (then it only downloads), or ``""``."""
 
     if not (os.name == "nt" if windows is None else windows):
-        return "Install & restart works on Windows only: unzip the download over this folder yourself."
+        return "Install & restart works on Windows only: unzip the download over this folder by hand."
     s = str(app_dir)
     if re.search(r"\.zip[\\/]", s, re.I) or re.search(r"[\\/]Temp\d*_[^\\/]*\.zip", s, re.I):
         return "The wizard is running from inside a ZIP file: unzip it to a folder first, then start it from there."
     if not (app_dir / "run_migrator_ui.bat").is_file():
-        return "run_migrator_ui.bat is not in the wizard's folder, so it cannot start itself again: unzip the download over this folder yourself."
+        return "run_migrator_ui.bat is not in the wizard's folder, so it cannot start itself again: unzip the download over this folder by hand."
     try:
         (app_dir / UPDATE_DIR).mkdir(exist_ok=True)
         t = app_dir / UPDATE_DIR / "write-test"
         t.write_bytes(b"x")
         t.unlink()
     except OSError:
-        return f"Windows does not let the wizard write to its own folder ({app_dir}): move it to a folder of your own (for example C:\\vPinball\\vpxwiz)."
+        return f"Windows does not let the wizard write to its own folder ({app_dir}): move it to another folder (for example C:\\vPinball\\vpxwiz)."
     return ""
 
 

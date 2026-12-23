@@ -1,6 +1,13 @@
 @echo off
 setlocal
 
+rem Run minimised: the console only shows the server's messages (VPXWIZ_NOMIN=1 keeps it open)
+if not defined VPXWIZ_MIN if not "%VPXWIZ_NOMIN%"=="1" (
+    set "VPXWIZ_MIN=1"
+    start "VPX Migration Wizard" /min cmd /c ""%~f0" %*"
+    exit /b 0
+)
+
 set "SCRIPT=%~dp0migrate_vpx109.py"
 set "BUNDLED_PY=%~dp0python\python.exe"
 set "PY_CMD="

@@ -230,6 +230,8 @@ PAGE = r"""<!doctype html>
   #banner.err { display:block; background:#3b1519; border:1px solid var(--err); }
   #banner.warn { display:block; background:#2d2610; border:1px solid var(--warn); }
   #banner.ok { display:block; background:#12301b; border:1px solid var(--ok); }
+  .stchip.st-opt { color:#0d1117; background:var(--accent); border-color:var(--accent); }
+  #scanline .notice { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
   h3 .scan-do { color:var(--warn); text-transform:none; letter-spacing:0; font-size:15px; margin-left:6px; vertical-align:middle; }
   .spin { width:14px; height:14px; border:2px solid var(--border); border-top-color:var(--accent, #4aa3ff); border-radius:50%; animation:spin .8s linear infinite; }
   @keyframes spin { to { transform:rotate(360deg); } }
@@ -250,6 +252,7 @@ PAGE = r"""<!doctype html>
   <div id="summary-strip"></div>
   <div id="nextup"></div>
   <div id="vpxupd"></div><div id="migwarn"></div><div id="popwarn"></div>
+  <div id="scanline"></div>
   <div id="jobbar" role="status" aria-live="polite"><span class="spin" aria-hidden="true"></span><span id="jobmsg"></span> <progress id="jobprog" max="100" value="0"></progress> <button id="jobcancel" class="small-btn">Cancel</button></div>
   <div id="banner"></div>
 </header>
@@ -302,15 +305,29 @@ function statusBanner(head, n, what, yellowTail, greenTail, extra) {
   window.scrollTo({top: 0, behavior: 'smooth'});
 }
 // the chip of a part that needs this session's table scan, and what to do, in bold beside it
-const SCAN_CHIP = '<span class="stchip st-todo" style="vertical-align:middle">Needs a table scan</span> <strong class="scan-do">Click Run Checks at the top</strong>';
+const SCAN_CHIP = '<span class="stchip st-idle" style="vertical-align:middle" title="Shown after this session\'s table scan (status bar at the top)">Not checked yet</span>';
+const OPT_CHIP = '<span class="stchip st-opt" style="vertical-align:middle" title="Nothing required: only a choice">Optional</span>';
 const stepNo = id => S.steps.findIndex(x => x.id === id) + 1;
 const curStep = () => S.steps.find(x => x.id === CUR);
-const chipHtml = s => s.state === 'done' && s.more ? `<span class="stchip st-todo" title="Done, and ${s.more} more table(s) can still be moved">MORE</span>` : `<span class="stchip ${s.state === 'done' ? 'st-done' : s.state === 'changed' ? 'st-review' : 'st-todo'}" title="${esc(s.state === 'done' ? (s.manual ? 'Done (marked by you)' : 'Done') : s.state === 'changed' ? 'Was done, but something changed since' : s.state === 'attention' ? 'Needs attention' : 'To do')}">${STATE_LABEL[s.state] || s.state}</span>`;
+const chipHtml = s => s.state === 'done' && s.more ? `<span class="stchip st-todo" title="Done, and ${s.more} more table(s) can still be moved">MORE</span>` : `<span class="stchip ${s.state === 'done' ? 'st-done' : s.state === 'changed' ? 'st-review' : 'st-todo'}" title="${esc(s.state === 'done' ? (s.manual ? 'Done (marked by hand)' : 'Done') : s.state === 'changed' ? 'Was done, but something changed since' : s.state === 'attention' ? 'Needs attention' : 'To do')}">${STATE_LABEL[s.state] || s.state}</span>`;
 
+// This session's findings per step (set after a step's page is drawn): a step saved as Done shows Check when a part
+// on its page needs attention, "optional left" when only optional parts are open, "re-checking" while a scan runs
+const ATTN = {}, OPTL = {};
+const scanSteps = ['migrate', 'settings'];
+function barChip(s) {
+  if (s.state === 'done' && ATTN[s.id]) return `<span class="stchip st-todo" title="${ATTN[s.id]} part(s) on this step need attention">Check</span>`;
+  return chipHtml(s);
+}
+function barNote(s) {
+  if (JOB_RUNNING && JOB_KIND === 'scan' && scanSteps.includes(s.id)) return '<span class="small muted">re-checking\u2026</span>';
+  if (s.state === 'done' && !ATTN[s.id] && OPTL[s.id]) return '<span class="small muted">optional left</span>';
+  return '';
+}
 function drawBar() {
   const bar = document.getElementById('bar');
-  bar.innerHTML = S.steps.map((s, i) => `<button type="button" class="stepbtn ${s.state === 'done' ? 'isdone' : s.state === 'changed' ? 'ischanged' : ''}" data-id="${s.id}" ${s.id === CUR ? 'aria-current="step"' : ''} title="${esc(s.summary)}">
-      <span class="r1"><span class="n">Step ${i + 1}</span>${chipHtml(s)}</span><span class="t">${esc(s.label)}</span></button>`).join('');
+  bar.innerHTML = S.steps.map((s, i) => `<button type="button" class="stepbtn ${s.state === 'done' && !ATTN[s.id] ? 'isdone' : s.state === 'changed' || ATTN[s.id] ? 'ischanged' : ''}" data-id="${s.id}" ${s.id === CUR ? 'aria-current="step"' : ''} title="${esc(s.summary)}">
+      <span class="r1"><span class="n">Step ${i + 1}</span>${barChip(s)}</span><span class="t">${esc(s.label)}</span>${barNote(s)}</button>`).join('');
   bar.querySelectorAll('.stepbtn').forEach(b => {
     b.addEventListener('click', () => gotoStep(b.dataset.id));
     b.addEventListener('keydown', e => {
@@ -343,7 +360,7 @@ function drawSummary() {
   const lay = S.layout && S.layout.kind ? (S.layout.kind === 'unified' ? 'Unified' : 'Default') : (S.paths.vpx109_root ? (S.layout_kind === 'default' ? 'Default' : 'Unified') : '');
   drawMigWarn();
   drawPopWarn();
-  document.getElementById('summary-strip').innerHTML = '<span class="muted"><b>Your choices so far</b></span>' +
+  document.getElementById('summary-strip').innerHTML = '<span class="muted"><b>Choices so far</b></span>' +
     item('Runs', st('cabinet').where_chosen ? WHERE[S.where] : '') + item('10.8 tables', p.source_tables) + item('Layout', lay) +
     item('Install folder', p.vpx109_root) + item('10.9 tables', p.dest_tables) +
     item('Popper', st('popper').state === 'done' ? st('popper').summary : '') + item('Audit after migration', cfg.audit_after ? 'on' : 'off');
@@ -380,7 +397,7 @@ async function goItem(sid, idx) {
 function drawNextUp() {
   const box = document.getElementById('nextup'); if (!box) return;
   const n = nextUp();
-  if (!n) { box.innerHTML = '<div class="nu alldone"><span class="lab">All steps done</span><span class="what">Your vPin runs on VPX 10.9.</span></div>'; return; }
+  if (!n) { box.innerHTML = '<div class="nu alldone"><span class="lab">All steps done</span><span class="what">The vPin runs on VPX 10.9.</span></div>'; return; }
   const remote = n.step.cabinet_only;
   const what = n.item ? n.item.text : n.step.summary;
   box.innerHTML = `<div class="nu"><span class="lab">Next up</span><span class="what">Step ${stepNo(n.step.id)} &middot; ${esc(n.step.label)}: ${esc(what)}</span>
@@ -419,13 +436,13 @@ async function drawPanel() {
     ${s.state === 'changed' ? `<div class="notice changed"><strong>Needs review:</strong> this step was done, but a file has changed since${(s.changed_items || []).length ? ' and these items are open again' : ''}.
       ${(s.changed_items || []).length ? `<ul style="margin:4px 0 0;padding-left:18px">${s.changed_items.map(i => `<li><strong>${esc(i.text)}</strong>${i.hint ? ` <span class="small">${esc(i.hint)}</span>` : ''}</li>`).join('')}</ul>` : `<div style="margin-top:4px">Now: ${esc(s.summary)}</div>`}
       <div class="row tight" style="margin-top:6px"><button type="button" id="chg-again" class="btn-outline">Check again</button><span class="small muted">After fixing the items above, this reads the files and Popper's database again.</span></div></div>` : ''}
-    ${s.cabinet_only ? `<div class="notice">${S.where === 'remote' ? 'The wizard is running on a remote PC.' : 'The wizard is running on a backup copy.'} This step changes the vPin itself, so it is switched off here. Do it on the vPin (run the wizard there), or mark it done below if you did it another way.</div>` : ''}
+    ${s.cabinet_only ? `<div class="notice">${S.where === 'remote' ? 'The wizard is running on a remote PC.' : 'The wizard is running on a backup copy.'} This step changes the vPin itself, so it is switched off here. Do it on the vPin (run the wizard there), or mark it done below if it was done another way.</div>` : ''}
     <details class="adv" id="adv" ${advOpen ? 'open' : ''}><summary>Details</summary><div id="adv-body"></div></details>
     <div class="main" id="main"></div>
     <div class="below" id="below"></div>`;
   drawHead();
   const note = panel.querySelector('#man-note');
-  note.value = s.manual ? s.summary.replace(/^Done \(by you\):?\s*/, '').replace(/\.$/, '') : '';
+  note.value = s.manual ? s.summary.replace(/^Done \(by (?:you|hand)\):?\s*/, '').replace(/\.$/, '') : '';
   const again = panel.querySelector('#chg-again');
   if (again) again.addEventListener('click', () => guard(async () => { await render(); const n = attentionCount(); statusBanner('Re-checked', n, n === 1 ? 'section' : 'sections'); }));
   const man = panel.querySelector('#man');
@@ -464,18 +481,60 @@ async function render() {
     CUR = S.steps.some(s => s.id === S.current) ? S.current : (S.steps.find(s => s.state !== 'done') || S.steps[0]).id;
   }
   drawBar(); drawSummary(); drawNextUp(); await drawPanel();
+  if (scanSteps.includes(CUR)) {  // what this step's page shows now decides its chip in the step bar
+    const panel = document.getElementById('panel');
+    ATTN[CUR] = attentionCount(panel);
+    OPTL[CUR] = panel.querySelectorAll('.decision > h3 .stchip.st-opt').length;
+    drawBar();
+  }
+  drawScanLine();
+  autoScanOnce();
   if (JOB_RUNNING) setJobRunning(true);  // the redrawn page's scan buttons stay off while a job runs
   else if (!RESUMED) { RESUMED = true; api('/api/job').then(j => { if (((j || {}).job || {}).status === 'running' && !JOB_RUNNING) legacyJob(async () => { await render(); }); }).catch(() => {}); }
   if (!VPXUPD_CHECKED) { VPXUPD_CHECKED = true; checkVpxUpdate(); }
 }
-let RESUMED = false;  // after a reload: show a scan or migration that is still running
+let RESUMED = false;
+let AUTO_SCANNED = false;
+const sessionScanned = () => !!(S.steps.find(z => z.id === 'migrate') || {}).scanned;
+const canScan = () => ['cabinet', 'layout'].every(id => ((S.steps.find(z => z.id === id) || {}).state) === 'done');
+// One line in the status area while there is no table scan this session: the sections that need one show grey
+function drawScanLine() {
+  const box = document.getElementById('scanline');
+  if (!box) return;
+  if (sessionScanned() || JOB_RUNNING || !canScan()) { box.innerHTML = ''; return; }
+  const auto = (S.settings || {}).auto_scan !== false;
+  box.innerHTML = `<div class="notice"><strong>Table scan: not run since the wizard started.</strong><span class="small">Parts that need it show <em>Not checked yet</em>. Reads only.</span>
+    <button type="button" id="scan-now" class="run-needed">Scan tables</button>
+    <label class="small"><input type="checkbox" id="scan-auto" ${auto ? 'checked' : ''}> Scan when the wizard starts</label></div>`;
+  box.querySelector('#scan-now').addEventListener('click', () => guard(async () => {
+    const st = await migState();
+    if (await startScan(st, st.options || {}) !== 'started') { await render(); return; }
+    MIG.sel = new Set(); MIG.loaded = false;
+    legacyJob(async () => { await render(); });
+  }));
+  box.querySelector('#scan-auto').addEventListener('change', e => guard(async () => {
+    await api('/api/guide/setting', {key: 'auto_scan', value: e.target.checked}); S.settings = Object.assign(S.settings || {}, {auto_scan: e.target.checked});
+  }));
+}
+// On start: scan the tables once (reads only; no step 5 ticks to lose yet), unless switched off
+function autoScanOnce() {
+  if (AUTO_SCANNED) return;
+  AUTO_SCANNED = true;
+  if ((S.settings || {}).auto_scan === false || sessionScanned() || JOB_RUNNING || !canScan()) return;
+  guard(async () => {
+    const st = await migState();
+    if ((st.job || {}).status === 'running') return;
+    if (await startScan(st, st.options || {}) !== 'started') return;
+    legacyJob(async () => { await render(); });
+  });
+}  // after a reload: show a scan or migration that is still running
 // On start: is a newer VPX 10.9 build on GitHub than the installed one?
 let VPXUPD_CHECKED = false;
 function checkVpxUpdate() {
   api('/api/guide/release-info', {}).then(r => {
     const box = document.getElementById('vpxupd');
     if (!box || !r || r.error || !r.installed_build || r.newer !== true) return;
-    box.innerHTML = `<div class="notice"><strong>A newer VPX 10.9 is available:</strong> ${esc(r.name || r.tag)} (build ${r.release_build}). You have build ${r.installed_build}.
+    box.innerHTML = `<div class="notice"><strong>A newer VPX 10.9 is available:</strong> ${esc(r.name || r.tag)} (build ${r.release_build}). Installed: build ${r.installed_build}.
       <div class="row tight" style="margin-top:6px"><button type="button" id="vpxupd-go" class="primary">Download &amp; Install</button><button type="button" id="vpxupd-show" class="btn-outline">Show me (step ${stepNo('install')})</button>
       <a href="${esc(r.page)}" target="_blank" rel="noopener">What's new</a><button type="button" id="vpxupd-x" class="btn-outline small-btn" style="margin-left:auto">Later</button></div></div>`;
     box.querySelector('#vpxupd-go').addEventListener('click', () => downloadAndInstall(r));
@@ -486,7 +545,7 @@ function checkVpxUpdate() {
 // Download the newest release from GitHub, review its install plan, and install it (after one confirmation)
 function downloadAndInstall(r) {
   const root = (S.layout && S.layout.root) || S.paths.vpx109_root || '';
-  if (!root) { banner('Choose your layout first (step 3).', 'err'); return; }
+  if (!root) { banner('Choose the layout first (step 3).', 'err'); return; }
   if (!confirm(`Download ${r.name || r.tag} from GitHub and install it into ${root}?\n\nYour settings and tables are kept; the program files it replaces move to _previous. Close VPX and Popper first.`)) return;
   guard(async () => {
     await api('/api/guide/download', {});
@@ -525,10 +584,11 @@ async function startScan(st, opts, force) {
   return 'started';
 }
 // A scan / migration started on any page: its progress shows in the status bar at the top (#jobbar)
-let JOB_RUNNING = false;
+let JOB_RUNNING = false, JOB_KIND = '';
 function setJobRunning(on) {
   JOB_RUNNING = on;
-  ['st-check', 'st-rescan', 'mig-scan'].forEach(id => { const b = document.getElementById(id); if (b) b.disabled = on; });
+  ['st-check', 'st-rescan', 'mig-scan', 'scan-now'].forEach(id => { const b = document.getElementById(id); if (b) b.disabled = on; });
+  if (S) drawScanLine();
 }
 function legacyJob(onDone) {
   const bar = document.getElementById('jobbar'), msg = document.getElementById('jobmsg'), prog = document.getElementById('jobprog');
@@ -541,11 +601,12 @@ function legacyJob(onDone) {
     let j; try { j = await api('/api/job'); } catch (e) { return; }
     const job = j.job || {};
     msg.textContent = (job.message || '') + (job.current_item ? ' \u00b7 ' + job.current_item : '');
+    if (JOB_KIND !== (job.kind || '')) { JOB_KIND = job.kind || ''; drawBar(); }
     prog.value = job.total ? Math.round(100 * job.current / job.total) : 0;
     prog.style.display = job.total ? 'inline-block' : 'none';
     if (job.status !== 'running') {
       clearInterval(jobTimer); bar.style.display = 'none';
-      setJobRunning(false);
+      setJobRunning(false); JOB_KIND = '';
       cancel.onclick = () => api('/api/guide/job-cancel', {});
       if (job.status === 'error') banner(job.error || job.message || 'The job failed.', 'err');
       else if (job.status === 'cancelled') banner('Cancelled.', 'err');
@@ -644,7 +705,7 @@ function optionRows(opts, locked) {
   };
   return `<div class="cols2"><div><h4 class="sub">Exceptions</h4><p class="small muted" style="margin-top:0">Leave these unticked to migrate everything the VPX 10.9 way. Tick one only to keep something out.</p>
     <div class="opts">${OPT_GROUPS.exceptions.map(row).join('')}</div></div>
-    <div><h4 class="sub">Extras</h4><p class="small muted" style="margin-top:0">Off unless you want them.</p>
+    <div><h4 class="sub">Extras</h4><p class="small muted" style="margin-top:0">Off unless ticked.</p>
     <div class="opts">${OPT_GROUPS.extras.map(row).join('')}</div></div></div>
     <div class="row"><label class="small">Renamed (parked) backglasses</label>
       <select id="mo-parked" ${locked ? 'disabled' : ''}><option value="auto">Find them automatically</option><option value="none">Ignore them</option></select>
@@ -687,12 +748,12 @@ async function drawMigrate(s, el, x) {
       <div class="small muted infoline">${hlNote}</div>
       ${sum.hardlink_issue && mode === 'hardlink' ? `<div class="err small">${esc(sum.hardlink_issue)}</div>` : ''}</div>`;
   el.insertAdjacentHTML('beforeend', `
-    <details class="decision advopts" ${(S.ui || {})['advopts'] ? 'open' : ''}><summary><h3 style="display:inline">Advanced Options</h3> <span class="small muted">${scanned ? 'locked to the last scan; click Scan again to change them' : 'everything is migrated unless you set an exception'}</span></summary>
+    <details class="decision advopts" ${(S.ui || {})['advopts'] ? 'open' : ''}><summary><h3 style="display:inline">Advanced Options</h3> <span class="small muted">${scanned ? 'locked to the last scan; click Scan again to change them' : 'everything is migrated unless an exception is ticked'}</span></summary>
       <div id="mig-opts">${optionRows(opts, scanned)}</div></details>
     ${typeBox}
     <div class="row"><button id="mig-scan" class="primary">${scanned ? 'Scan again' : 'Scan the tables'}</button>
       ${scanned ? '<button id="mig-reset">Clear the scan</button>' : ''}
-      <span class="small muted">Scanning only reads; nothing is copied until you migrate.</span></div>`);
+      <span class="small muted">Scanning only reads; nothing is copied until Migrate.</span></div>`);
   const ao = el.querySelector('details.advopts');
   ao.addEventListener('toggle', () => api('/api/guide/open', {id:'advopts', open:ao.open}).then(() => { S.ui = S.ui || {}; S.ui.advopts = ao.open; }).catch(() => {}));
   const bindOpts = () => {
@@ -785,7 +846,7 @@ function drawResults(el, st) {
   el.querySelector('#r-desel').addEventListener('click', () => { pick(false); redraw(); });
   el.querySelector('#r-clean').addEventListener('click', () => { MIG.sel = new Set(tables.filter(t => !t.migrated && !has(t, 'action-needed') && !has(t, 'errors')).map(t => t.stem)); redraw(); });
   el.querySelector('#r-go').addEventListener('click', () => guard(async () => {
-    if (!confirm(`Migrate ${MIG.sel.size} table(s) now (${st.options.mode || 'copy'})? Your 10.8 tables stay where they are.`)) return;
+    if (!confirm(`Migrate ${MIG.sel.size} table(s) now (${st.options.mode || 'copy'})? The 10.8 tables stay where they are.`)) return;
     await api('/api/execute', {stems: [...MIG.sel]});
     const did = [...MIG.sel];
     legacyJob(async job => {
@@ -801,7 +862,7 @@ function drawResults(el, st) {
 /* ---------- step bodies: (step, main, {main, below, adv}) ---------- */
 const BODY = {};
 BODY.before = async (s, el, x) => {
-  el.innerHTML = `<p>Back up all Visual Pinball related folders. Depending on your backup software, it may store hardlinked files twice, this is normal. More advanced backup software will store the file once, even with multiple hardlinks.</p>
+  el.innerHTML = `<p>Back up all Visual Pinball related folders. Depending on the backup software, it may store hardlinked files twice, this is normal. More advanced backup software will store the file once, even with multiple hardlinks.</p>
     <div class="row"><label class="big"><input type="checkbox" id="tick-backup" ${s.backup ? 'checked' : ''}> I have a full backup of the vPin</label></div>`;
   el.querySelector('#tick-backup').addEventListener('change', e => guard(async () => { await api('/api/guide/tick', {key:'backup', value:e.target.checked}); await render(); }));
 };
@@ -864,14 +925,14 @@ BODY.layout = async (s, el, x) => {
   const laySaved = S.layout && S.layout.kind ? S.layout : null;
   if (laySaved && isLocked('layout')) {
     const warn = S.installed_version ? 'VPX 10.9 is already installed in ' + laySaved.root + '. Changing the layout now points the wizard at a different VPX folder: it does not move the install. Unlock anyway?' : '';
-    el.innerHTML = lockedBox('layout', 'Your layout', `<strong>${KIND_LABEL[laySaved.kind]}</strong>: program in <code>${esc(laySaved.root)}</code>${laySaved.kind === 'default' && laySaved.tables ? `, tables in <code>${esc(laySaved.tables)}</code>` : ''}`, warn);
+    el.innerHTML = lockedBox('layout', 'Layout', `<strong>${KIND_LABEL[laySaved.kind]}</strong>: program in <code>${esc(laySaved.root)}</code>${laySaved.kind === 'default' && laySaved.tables ? `, tables in <code>${esc(laySaved.tables)}</code>` : ''}`, warn);
     el.insertAdjacentHTML('beforeend', whyBox(det));
     bindLocks(el);
     return;
   }
   el.innerHTML = `${laySaved ? `<div class="row tight" style="margin:0 0 6px"><span class="small muted">Layout saved.</span>${lockBtn('layout')}</div>` : ''}<div class="cards2">
       <button type="button" class="lcard" data-kind="default"><span class="lh"><span class="radio"></span><h4>Default</h4>${rec('default')}</span>
-        <span class="muted small">VPX's own layout. Program in its own folder, settings in <code>%APPDATA%\\VPinballX\\10.9</code>, tables in a folder you pick.</span></button>
+        <span class="muted small">VPX's own layout. Program in its own folder, settings in <code>%APPDATA%\\VPinballX\\10.9</code>, tables in a chosen folder.</span></button>
       <button type="button" class="lcard" data-kind="unified"><span class="lh"><span class="radio"></span><h4>Unified</h4>${rec('unified')}</span>
         <span class="muted small">Everything under one folder: program, <code>Settings\\10.9</code> and <code>Tables</code>. One folder to back up.</span></button>
     </div>
@@ -901,8 +962,8 @@ BODY.layout = async (s, el, x) => {
     if (!LAYOUT.kind) return;
     const v = LAYOUT.vals[LAYOUT.kind];
     const r = await api('/api/guide/layout-check', {kind:LAYOUT.kind, root:v.root, tables:v.tables});
-    const hl = r.hardlink === true ? '<span class="ok">\u2713 Same drive as your 10.8 tables: hardlinks possible.</span>'
-      : r.hardlink === false ? '<span class="warn">Different drive from your 10.8 tables: the table step will use Copy.</span>' : '';
+    const hl = r.hardlink === true ? '<span class="ok">\u2713 Same drive as the 10.8 tables: hardlinks possible.</span>'
+      : r.hardlink === false ? '<span class="warn">Different drive from the 10.8 tables: the table step uses Copy.</span>' : '';
     const st = el.querySelector('#lay-status');
     st.innerHTML = r.ok ? `${hl}${r.free_gb != null ? ` <span class="muted">${r.free_gb} GB free.</span>` : ''}` : r.errors.map(e => `<div class="err">${esc(e)}</div>`).join('');
     const pv = x.adv.querySelector('#lay-preview');
@@ -926,22 +987,22 @@ BODY.install = async (s, el, x) => {
   const lay = S.layout && S.layout.root ? S.layout : null;
   const root = lay ? lay.root : (S.paths.vpx109_root || '');
   const kind = lay ? lay.kind : (S.layout_kind || 'unified');
-  el.innerHTML = `<div class="small">${root ? `<strong>${KIND_LABEL[kind]}</strong> layout: program in <code>${esc(root)}</code>${kind === 'default' ? `, tables in <code>${esc(S.paths.dest_tables)}</code>` : ''}. <a href="#" id="in-change">Change</a>` : '<span class="warn">Choose your layout first (step 3).</span> <a href="#" id="in-change">Choose</a>'}</div>
+  el.innerHTML = `<div class="small">${root ? `<strong>${KIND_LABEL[kind]}</strong> layout: program in <code>${esc(root)}</code>${kind === 'default' ? `, tables in <code>${esc(S.paths.dest_tables)}</code>` : ''}. <a href="#" id="in-change">Change</a>` : '<span class="warn">Choose the layout first (step 3).</span> <a href="#" id="in-change">Choose</a>'}</div>
     <div class="decision" id="rel-box"><span class="muted">Looking up the newest 10.9 release on GitHub...</span></div>
-    <div class="lrow"><span class="lab">Release zip</span><input type="text" id="in-zip" placeholder="C:\\Users\\you\\Downloads\\VPinballX-10.9.0-...-windows-x64-Release.zip" value="${esc(S.zip_path || '')}"></div>
+    <div class="lrow"><span class="lab">Release zip</span><input type="text" id="in-zip" placeholder="C:\\Users\\<name>\\Downloads\\VPinballX-10.9.0-...-windows-x64-Release.zip" value="${esc(S.zip_path || '')}"></div>
     <div class="row"><button id="in-preview" class="btn-pending" ${root ? '' : 'disabled'}>Review Plan</button>
       <label id="in-confirm-lab" class="muted"><input type="checkbox" id="in-confirm" disabled> Plan Reviewed &amp; Approved</label>
       <button id="in-go" class="primary" disabled>Install / update</button></div>`;
   x.below.innerHTML = '<div id="in-plan"></div>' + (S.installed_version ? `<details class="adv" id="in-first"${iniExists() ? '' : ' open'}><summary>First start of VPX 10.9${iniExists() ? ' <span class="stchip st-done" style="vertical-align:middle">Done</span>' : ''}</summary><div><ul style="margin:4px 0 0;padding-left:18px">
       <li>Start VPX 10.9 with ${startExe()}${S.layout_kind !== 'default' ? ': it uses the Unified layout\'s settings, the same ones Popper uses' : ''}.</li>
-      <li>The first time, VPX shows its own setup wizard. Finish it if you like, or dismiss it with "Don't ask again". Don't import settings from your 10.8 install. The screen choices are corrected in the Health Check (step 6).</li>
+      <li>The first time, VPX shows its own setup wizard. Finish it, or dismiss it with "Don't ask again". Don't import settings from the 10.8 install. The screen choices are corrected in the Health Check (step 6).</li>
       <li>That first start creates VPX 10.9's settings file, which the Health Check reads.</li></ul></div></details>` : '');
   if (s.moved_to) {
     el.insertAdjacentHTML('afterbegin', `<div class="notice changed"><strong>VPX 10.9 was moved.</strong> It is now in <code>${esc(s.moved_to)}</code>.
       <div class="row"><button id="in-use-moved" class="primary">Use ${esc(s.moved_to)}</button><span class="small">Updates the wizard's folders; nothing is moved or installed. The Health Check (step 6) then checks the folders in VPinballX.ini.</span></div></div>`);
     el.querySelector('#in-use-moved').addEventListener('click', () => guard(async () => { await api('/api/guide/use-install', {root: s.moved_to}); banner('Now using ' + s.moved_to + '.', 'ok'); await render(); }));
   }
-  x.adv.innerHTML = `<p>VPX 10.9 for Windows is a ZIP, not an installer. The wizard unpacks it into your layout. On an update it keeps your settings and tables and moves the replaced program files to <code>_previous</code>.</p>
+  x.adv.innerHTML = `<p>VPX 10.9 for Windows is a ZIP, not an installer. The wizard unpacks it into the chosen layout. On an update it keeps the settings and tables and moves the replaced program files to <code>_previous</code>.</p>
     <p>Only <code>VPinballX-10.9.\u2026-windows-x64-Release.zip</code> (the BGFX 64-bit build) is accepted; the "Legacy" zips are the old editor builds. If the zip's SHA-256 does not match the one GitHub lists, the install stops.</p>`;
   el.querySelector('#in-change').addEventListener('click', e => { e.preventDefault(); gotoStep('layout'); });
   const go = el.querySelector('#in-go'), conf = el.querySelector('#in-confirm');
@@ -984,9 +1045,9 @@ BODY.install = async (s, el, x) => {
       ${ib && ib < rc ? `<p class="warn" style="margin:12px 0 0">Build ${ib} is older than ${rc} (the Release Candidate). ${rc} fixes Popper's keys (no more low-level keyboard mode), stops the backglass and DMD windows stalling the playfield, and brings the new DMD look. Update to it.</p>` : ''}
       <div class="relstat"><span class="st ${stat[0]}">${stat[1]}</span>
         ${have && newer ? `<button id="rel-dlin" class="primary" title="Download the newest build, check its install plan and install it, after one confirmation">Download &amp; Install</button>` : ''}
-        <button id="rel-dl" class="${newer && !have ? 'dl-go' : 'dl-idle'}" title="${newer ? 'Download the newest build from GitHub; you review the plan and install it below' : 'You have the newest build; this downloads it again'}">${have && newer ? 'Download only' : 'Download it for me'}</button>
+        <button id="rel-dl" class="${newer && !have ? 'dl-go' : 'dl-idle'}" title="${newer ? 'Download the newest build from GitHub; review the plan and install it below' : 'The newest build is installed; this downloads it again'}">${have && newer ? 'Download only' : 'Download it for me'}</button>
         <a href="${esc(r.page)}" target="_blank" rel="noopener">Release page</a>
-        <span class="spacer"></span><button type="button" id="rel-refresh" class="btn-outline" title="Read the installed VPinballX_BGFX64.exe and GitHub's newest release again (after you updated VPX by hand, for example)">&#x21BB; Refresh version info</button></div>`;
+        <span class="spacer"></span><button type="button" id="rel-refresh" class="btn-outline" title="Read the installed VPinballX_BGFX64.exe and GitHub's newest release again (after updating VPX by hand, for example)">&#x21BB; Refresh version info</button></div>`;
     box.querySelector('#rel-refresh').addEventListener('click', () => guard(async () => { await api('/api/guide/release-info', {fresh: true}); await render(); banner('Version info read again.', 'ok'); }));
     box.querySelector('#rel-dl').addEventListener('click', () => guard(async () => { await api('/api/guide/download', {}); watchJob(async () => { installPlan = null; await render(); }); }));
     const dlin = box.querySelector('#rel-dlin'); if (dlin) dlin.addEventListener('click', () => downloadAndInstall(r));
@@ -997,7 +1058,7 @@ let planFilter = 'all', planText = '';
 function renderInstallPlan(el) {
   const pl = installPlan;
   if (pl.installed_only) {
-    el.innerHTML = `<div class="decision"><p style="margin:0">VPX 10.9 <strong>${esc(pl.installed_version)}</strong> is already installed, so there is nothing to plan. To update it, download a newer release zip (or enter one you downloaded), then click Review Plan.</p></div>`;
+    el.innerHTML = `<div class="decision"><p style="margin:0">VPX 10.9 <strong>${esc(pl.installed_version)}</strong> is already installed, so there is nothing to plan. To update it, download a newer release zip (or enter one already downloaded), then click Review Plan.</p></div>`;
     return;
   }
   const acts = ['all', ...Array.from(new Set(pl.rows.map(r => r.action)))];
@@ -1029,27 +1090,27 @@ BODY.settings = async (s, el, x) => {
   const real = saved.screens ? !!saved.real_dmd : DISPLAY.suggested_real_dmd;
   const mons = DISPLAY.monitors || [];
   const out = (DISPLAY.vpx || {}).outputs || {};
-  const outputsHtml = `<p class="small" style="margin-top:0">VPX 10.9 has three extra outputs next to the playfield: Backglass, ScoreView (the DMD) and Topper. Each is Disabled, Floating (its own window) or Embedded in the playfield. Now in your VPinballX.ini: ${['Backglass', 'ScoreView', 'Topper'].map(k => `${k} <strong>${esc((out[k] || {}).mode_name || 'not set')}</strong>`).join(', ')}.</p>
+  const outputsHtml = `<p class="small" style="margin-top:0">VPX 10.9 has three extra outputs next to the playfield: Backglass, ScoreView (the DMD) and Topper. Each is Disabled, Floating (its own window) or Embedded in the playfield. Now in VPinballX.ini: ${['Backglass', 'ScoreView', 'Topper'].map(k => `${k} <strong>${esc((out[k] || {}).mode_name || 'not set')}</strong>`).join(', ')}.</p>
       <p class="small">Several plugins can draw on each output (Nixie for DMDs, B2S, PinUp Player, VPX's frontend). VPX tries them from the highest priority down and shows the first one that has something to draw. A real DMD is driven by the DMDUtil plugin and is not a Windows screen.</p>`;
   const scrLocked = !!saved.screens && !(S.ui || {})['unlock:screens'];
   const scrSum = `${esc((DISPLAY.setups || {})[String(saved.screens)] || '')}${saved.real_dmd ? ', with a real DMD' : ''}`;
-  const scrHtml = (scrLocked ? `<div class="decision" id="st-screens"><h3>Your vPin's screens <span class="stchip st-done" style="vertical-align:middle">Done</span> <span class="small muted" title="Locked">&#x1F512;</span></h3>
+  const scrHtml = (scrLocked ? `<div class="decision" id="st-screens"><h3>The vPin's screens <span class="stchip st-done" style="vertical-align:middle">Done</span> <span class="small muted" title="Locked">&#x1F512;</span></h3>
       <div class="row tight" style="margin:0"><span><strong>${saved.screens} screen${saved.screens > 1 ? 's' : ''}:</strong> ${scrSum}</span><button type="button" id="scr-unlock" class="btn-outline">&#x1F513; Unlock to change</button></div></div>`
-    : `<div class="decision" id="st-screens"><h3>Your vPin's screens ${saved.screens ? '<span class="stchip st-done" style="vertical-align:middle">Done</span>' : '<span class="stchip st-todo" style="vertical-align:middle">To do</span>'}${saved.screens ? ' <button type="button" id="scr-lock" class="btn-outline" style="margin-left:8px">&#x1F512; Lock</button>' : ''}</h3>
+    : `<div class="decision" id="st-screens"><h3>The vPin's screens ${saved.screens ? '<span class="stchip st-done" style="vertical-align:middle">Done</span>' : '<span class="stchip st-todo" style="vertical-align:middle">To do</span>'}${saved.screens ? ' <button type="button" id="scr-lock" class="btn-outline" style="margin-left:8px">&#x1F512; Lock</button>' : ''}</h3>
       ${outputsHtml}
       ${mons.length ? `<table class="fixes"><thead><tr><th>Screen</th><th>Size</th><th>Position</th><th>Popper uses it for</th><th>Name in VPX 10.9</th></tr></thead><tbody>${mons.map((m, i) => `<tr><td>${i + 1}${m.primary ? ' <span class="muted small">(main)</span>' : ''}</td><td>${m.width} &times; ${m.height}</td><td class="kv">${m.left}, ${m.top}</td><td>${esc(m.role || '-')}</td><td class="kv">${m.vpx_id ? esc(m.vpx_id) : '<span class="muted">-</span>'}</td></tr>`).join('')}</tbody></table>
         <div class="small muted">Found by ${esc(DISPLAY.source)}.${DISPLAY.real_dmd.length ? ' Real DMD switched on: ' + esc(DISPLAY.real_dmd.join(', ')) + '.' : ''}</div>`
-        : '<p class="muted small">The wizard could not read the screens here (it reads them from Windows or Popper on the vPin). Pick your setup below.</p>'}
+        : '<p class="muted small">The wizard could not read the screens here (it reads them from Windows or Popper on the vPin). Pick the setup below.</p>'}
       <div class="row"><label><input type="checkbox" id="scr-real" ${real ? 'checked' : ''}> I have a real DMD (ZeDMD, PIN2DMD, PinDMD3 or Pixelcade), not a DMD screen</label></div>
       <div class="opts" style="margin-top:8px">${Object.entries(DISPLAY.setups).map(([k, label]) => `<label class="opt"><input type="radio" name="scr" value="${k}" ${String(pick) === k ? 'checked' : ''}> <strong>${esc(label)}</strong>${String(DISPLAY.suggested) === k ? ' <span class="rec">Detected</span>' : ''}</label>`).join('')}</div>
-      ${saved.screens ? `<div class="small ok">\u2713 Saved: ${esc((DISPLAY.advice || {}).summary || '')}</div>` : '<div class="small warn">Pick your setup to finish this item.</div>'}
+      ${saved.screens ? `<div class="small ok">\u2713 Saved: ${esc((DISPLAY.advice || {}).summary || '')}</div>` : '<div class="small warn">Pick the setup to finish this item.</div>'}
     </div>`);
   // Run Checks first, then every part in the order to work through it: the settings file itself (folders,
   // which file, clean-up), your screens, VPinballX.ini's fixes for them, the windows, then the tables
   const scanned = !!(S.steps.find(z => z.id === 'migrate') || {}).scanned;
   el.innerHTML = `<div class="row" id="st-run" style="margin-top:0"><button id="st-check" class="${CHECKS_AT && scanned ? 'run-optional' : 'run-needed'}" title="${CHECKS_AT && scanned ? 'Checked at ' + esc(CHECKS_AT) + ': run again after a change' : 'Not run this session: needed to see what to fix'}">${CHECKS_AT && scanned ? 'Run Checks' : 'Run Checks (needed)'}</button>${scanned ? '<button type="button" id="st-rescan" class="btn-outline" title="Scan the tables again (as in step 5), then run the checks: for tables added or changed outside the wizard">Scan the tables again</button>' : ''}<span class="small muted">${CHECKS_AT
       ? `Checked at ${esc(CHECKS_AT)}. Each part below shows what it found; work down the page, in this order.`
-      : 'Runs every check on this page, in the order to work through them: VPinballX.ini, your screens and windows, the table settings, the ScoreView layouts and the backglasses. Reads only; nothing changes until you click a fix.'}${scanned ? '' : ' <strong>No table scan yet since the wizard started:</strong> it scans your tables first (as in step 5, with your step 5 options), which takes a moment.'}</span></div>`
+      : 'Runs every check on this page, in the order to work through them: VPinballX.ini, the screens and windows, the table settings, the ScoreView layouts and the backglasses. Reads only; nothing changes until a fix is clicked.'}${scanned ? '' : ' <strong>No table scan yet since the wizard started:</strong> it scans the tables first (as in step 5, with the step 5 options), which takes a moment.'}</span></div>`
     + '<div id="st-folders"></div><div id="st-input"></div><div id="st-clean"></div>' + scrHtml
     + '<div id="st-health"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-bright"></div><div id="st-tini"></div><div id="st-pupdmd"></div><div id="st-medialoop"></div><div id="st-nix"></div><div id="st-b2sart"></div>';
   x.below.innerHTML = '';
@@ -1057,7 +1118,7 @@ BODY.settings = async (s, el, x) => {
   if (fitem) {  // the first thing to fix
     const fb = el.querySelector('#st-folders');
     fb.innerHTML = `<div class="decision" style="border-color:var(--warn)"><h3>Folders in VPinballX.ini</h3><ul style="margin:0;padding-left:18px">${fitem.problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul>
-      <div class="row"><button id="st-fix-folders" class="primary">Fix the folders</button><span class="small muted">Sets TableFolders (keeping your other folders that exist) and LoadDir to <code>${esc(S.paths.dest_tables)}</code>. A dated backup is made first. Close VPX first.</span></div></div>`;
+      <div class="row"><button id="st-fix-folders" class="primary">Fix the folders</button><span class="small muted">Sets TableFolders (keeping the other folders that exist) and LoadDir to <code>${esc(S.paths.dest_tables)}</code>. A dated backup is made first. Close VPX first.</span></div></div>`;
     fb.querySelector('#st-fix-folders').addEventListener('click', () => guard(async () => { const r = await api('/api/guide/ini-fix-folders', {}); banner(r.message, 'ok'); await render(); }));
   }
   if (!iniExists()) {
@@ -1080,11 +1141,11 @@ BODY.settings = async (s, el, x) => {
     bb.innerHTML = `<div class="decision" style="border-color:var(--warn)"><h3>DMD brightness from an earlier beta <span class="stchip st-todo" style="vertical-align:middle">Check</span></h3>
       <p class="small" style="margin:0">VPX 10.9 build ${S.vpx_build} reworked DMD and segment brightness. Values saved by Beta 1 or 2 may now look far too bright: if they do, clear them (VPX then uses its new defaults), or scale DMD brightness by about 1/25 and segment brightness by about 1/2 in F12.</p>
       <ul class="small kv" style="margin:6px 0 0">${S.beta_brightness.map(v => `<li>${esc(v)}</li>`).join('')}</ul>
-      <div class="row"><button type="button" id="br-clear" class="btn-outline">Backup &amp; Clear them</button><span class="small muted">Close VPX first. Leave them if your DMD looks right.</span></div></div>`;
+      <div class="row"><button type="button" id="br-clear" class="btn-outline">Backup &amp; Clear them</button><span class="small muted">Close VPX first. Leave them if the DMD looks right.</span></div></div>`;
     bb.querySelector('#br-clear').addEventListener('click', () => guard(async () => { const r = await api('/api/guide/dmd-brightness-reset', {}); banner(r.message, 'ok'); await render(); }));
   }
   const probs = (DISPLAY.advice || {}).problems || [];
-  if (probs.length) el.querySelector('#st-problems').innerHTML = `<div class="decision"><h3>Display settings that do not match your screens</h3><table class="issues"><thead><tr><th>Found</th><th>What to do</th></tr></thead><tbody>${probs.map(p => `<tr><td>${esc(p.what)}</td><td>${esc(p.fix)}</td></tr>`).join('')}</tbody></table></div>`;
+  if (probs.length) el.querySelector('#st-problems').innerHTML = `<div class="decision"><h3>Display settings that do not match the screens</h3><table class="issues"><thead><tr><th>Found</th><th>What to do</th></tr></thead><tbody>${probs.map(p => `<tr><td>${esc(p.what)}</td><td>${esc(p.fix)}</td></tr>`).join('')}</tbody></table></div>`;
   const q = id => el.querySelector(id);
   drawInput(q('#st-input'), await api('/api/guide/input-drift', {}).catch(() => null));
   drawClean(q('#st-clean'), await api('/api/guide/ini-clean-scan', {}));
@@ -1121,7 +1182,7 @@ BODY.settings = async (s, el, x) => {
     if (how === 'busy') return;
     if (how === 'skipped') { await finish(); return; }
     MIG.sel = new Set(); MIG.loaded = false;
-    banner('Scanning your tables (reads only), then running the checks.', 'ok');
+    banner('Scanning the tables (reads only), then running the checks.', 'ok');
     legacyJob(async job => {
       if (job.status === 'done') await finish(ticked ? ` The scan cleared the ${ticked} table${ticked === 1 ? '' : 's'} ticked in step 5: tick ${ticked === 1 ? 'it' : 'them'} again before migrating.` : '');
       else await render();
@@ -1175,7 +1236,7 @@ function drawKeys(el, k) {
     : '<span class="stchip st-done" style="vertical-align:middle">Done</span>';
   el.innerHTML = `<div class="decision"${k.ok && !k.recommended ? '' : ' style="border-color:var(--warn)"'}><h3>Update Popper Install ${chip}</h3>
     <p class="small" style="margin:0">${nb ? ''
-      : `VPX 10.9 before build ${S.rc_build || 7447} reads the keyboard at a low level. Popper's <code>PinUpMenu.exe</code> before v2.0.0.24 then misses key presses, and Popper does not come back after you leave a table.`}
+      : `VPX 10.9 before build ${S.rc_build || 7447} reads the keyboard at a low level. Popper's <code>PinUpMenu.exe</code> before v2.0.0.24 then misses key presses, and Popper does not come back after leaving a table.`}
       ${k.ok && !k.recommended ? `<span class="ok">\u2713 ${esc(k.why || '')}</span>` : `<strong class="warn">${esc(k.why || '')}</strong>`}</p>
     ${k.ok && !k.recommended ? '' : `<ol class="small" style="margin:6px 0 0;padding-left:20px"><li>Close Popper.</li>
       <li>Download <a href="${esc(k.update_url || '')}" target="_blank" rel="noopener">PinUpMenu v2.0.0.24</a> from nailbuster, unblock the ZIP (right-click, Properties, Unblock), and copy <code>PinUpMenu.exe</code> over the one in <code>${esc(folder)}</code>.</li>
@@ -1239,9 +1300,9 @@ function drawPlace(el, p) {
       : `<p class="small" style="margin-top:0">${todo ? 'VPX 10.9 draws the backglass and the DMD itself, each in its own window on its own monitor. These monitors are not set yet:' : '\u2713 Each window is on its own monitor:'}</p>
       <table class="fixes"><thead><tr><th>Output</th><th>Monitor (as VPX 10.9 names it)</th><th>Size</th></tr></thead><tbody>
       ${p.assign.map(a => `<tr><td><strong>${esc(a.output)}</strong>${a.role ? `<div class="small muted">Popper: ${esc(a.role)}</div>` : ''}</td><td class="kv">${esc(a.monitor)}</td><td>${esc(a.size)}</td></tr>`).join('')}</tbody></table>
-      ${p.fulldmd ? `<div class="small" style="margin:6px 0">Your DMD screen is a FullDMD (${esc(p.fulldmd.monitor)}): the DMD goes in a window where it sat in 10.8 (from ${esc(p.fulldmd.source)}), so Popper's FullDMD media stays visible around it, as in 10.8. For that:
+      ${p.fulldmd ? `<div class="small" style="margin:6px 0">The DMD screen is a FullDMD (${esc(p.fulldmd.monitor)}): the DMD goes in a window where it sat in 10.8 (from ${esc(p.fulldmd.source)}), so Popper's FullDMD media stays visible around it, as in 10.8. For that:
         <ul style="margin:4px 0 0;padding-left:18px"><li>Popper keeps showing that media while a table runs: <strong>Keep Displays On</strong> of the 10.9 emulator must be the same as on 10.8 (for example 5). The PinUP Popper step's emulator check shows it.</li>
-        <li>Tables with their own DMD position in dmddevice.ini get it in their own settings: step 5 with <strong>Migrate DMD positions</strong> (switched on for you when you place the windows) and, for tables already migrated, the option that updates DMD settings in existing files, then Scan again and Migrate.</li></ul></div>` : ''}
+        <li>Tables with their own DMD position in dmddevice.ini get it in their own settings: step 5 with <strong>Migrate DMD positions</strong> (switched on when the windows are placed) and, for tables already migrated, the option that updates DMD settings in existing files, then Scan again and Migrate.</li></ul></div>` : ''}
       ${p.medialoop ? `<div class="small" style="margin:6px 0">MediaLoop is on, so the DMD screen gets a window over the whole screen: MediaLoop (or a PuP pack) draws the FullDMD video and puts the live DMD on it, at each table's own position (Health Check).</div>` : ''}
       <details><summary class="small">The lines for VPinballX.ini</summary><pre>${esc(p.lines)}</pre></details>
       ${todo ? `<div class="row"><button type="button" id="pl-go" class="primary">Backup &amp; Place the windows</button><span class="small muted">Sets each output to Floating on its monitor${p.fulldmd ? ' (the DMD in its window, the others borderless fullscreen)' : ', borderless fullscreen'}, in <code>${esc(p.ini)}</code>. A dated backup is made first. Close VPX first.</span></div>` : ''}`}</div>`;
@@ -1257,14 +1318,14 @@ function dmdHtml(d) {
   const L = {migrated: ['ok', 'migrated'], check: ['warn', 'migrated, check the screen'], global: ['ok', 'covered by the global position'], kept: ['ok', 'kept on purpose'], b2s: ['ok', '3-screen B2S'], not: ['warn', 'not migrated'], fulldmd: ['ok', 'on its FullDMD video']};
   const V = {migrate: ['stchip st-todo', 'Migrate again'], leave: ['stchip st-idle', 'Leave it'], check: ['stchip st-todo', 'Check on screen']};
   const c = d.counts || {}, f = d.in_file || {}, tm = c.to_migrate || 0;
-  const todo = !d.scanned || tm > 0;
+  const todo = d.scanned && tm > 0;
   const chip = !d.scanned ? SCAN_CHIP
     : todo ? '<span class="stchip st-todo" style="vertical-align:middle">To do</span>' : '<span class="stchip st-done" style="vertical-align:middle">Done</span>';
-  const head = !d.scanned ? 'Run Checks scans your tables first, then shows what happened to each table\'s DMD position.'
+  const head = !d.scanned ? 'Shown after this session\'s table scan: what happened to each table\'s DMD position.'
     : `${f.per_rom !== undefined ? `dmddevice.ini has ${f.per_rom} per-table position(s)${f.global ? ' and a global one' : ''}. ` : ''}${c.migrated || 0} migrated, ${c.check || 0} to check on screen, ${c.global || 0} covered by the global position, ${((c.kept || 0) + (c.b2s || 0))} 3-screen B2S, ${c.not || 0} not migrated${c.fulldmd ? `, ${c.fulldmd} on their FullDMD video (set up in DMD &amp; FullDMD below, not by migrating again)` : ''}.`;
   const rec = !d.scanned ? '' : tm
     ? `<div class="notice" style="margin:8px 0"><strong>Recommended: migrate ${tm} table${tm === 1 ? '' : 's'} again</strong> to carry ${tm === 1 ? 'its' : 'their'} 10.8 DMD position over${c.leave ? `; ${c.leave} other${c.leave === 1 ? ' is' : 's are'} fine as ${c.leave === 1 ? 'it is' : 'they are'}` : ''}.
-        <div class="row tight" style="margin-top:6px"><button type="button" id="dmd-prep" class="primary">Prepare ${tm === 1 ? 'it' : 'these ' + tm} in step 5</button><span class="small muted">Switches on Migrate DMD positions and Update existing 10.9 .ini / .nix files, scans the tables again if the last scan did not use those options, and ticks ${tm === 1 ? 'that table' : 'those tables'}. Nothing is written until you click Migrate there, and then only each table's [ScoreView].</span></div></div>`
+        <div class="row tight" style="margin-top:6px"><button type="button" id="dmd-prep" class="primary">Prepare ${tm === 1 ? 'it' : 'these ' + tm} in step 5</button><span class="small muted">Switches on Migrate DMD positions and Update existing 10.9 .ini / .nix files, scans the tables again if the last scan did not use those options, and ticks ${tm === 1 ? 'that table' : 'those tables'}. Nothing is written until Migrate is clicked there, and then only each table's [ScoreView].</span></div></div>`
     : `<p class="small ok" style="margin:8px 0">\u2713 Nothing to migrate again.${c.leave ? ` ${c.leave} table${c.leave === 1 ? '' : 's'} without a position ${c.leave === 1 ? 'is' : 'are'} fine as ${c.leave === 1 ? 'it is' : 'they are'} (see the reasons).` : ''}</p>`;
   const pills = [['all', 'All', (d.rows || []).length], ['migrate', 'To migrate', tm], ['leave', 'Leave it', c.leave || 0], ['migrated', 'Migrated', c.migrated || 0], ['check', 'Check on screen', c.check || 0], ['global', 'Global position', c.global || 0], ['b2s', '3-screen B2S', (c.kept || 0) + (c.b2s || 0)], ['fulldmd', 'On the FullDMD video', c.fulldmd || 0]];
   const keep = x => DMDF === 'all' || (DMDF === 'migrate' || DMDF === 'leave' ? x.verdict === DMDF : x.status === DMDF || (DMDF === 'b2s' && x.status === 'kept'));
@@ -1278,8 +1339,8 @@ function dmdHtml(d) {
 // DMD positions the user set (not the 10.8 one, not written by the wizard): kept; ticked ones go back to 10.8
 function customHtml(rows, cls, id, fmt) {
   if (!rows.length) return '';
-  return `<details class="tini"><summary class="small"><strong>${rows.length} position${rows.length === 1 ? '' : 's'} you set</strong> <span class="muted">(kept: different from 10.8 and not written by the wizard)</span></summary>
-    <table class="fixes"><thead><tr><th></th><th>Table</th><th>Your position</th><th>10.8 position</th></tr></thead><tbody>
+  return `<details class="tini"><summary class="small"><strong>${rows.length} position${rows.length === 1 ? '' : 's'} set by hand</strong> <span class="muted">(kept: different from 10.8 and not written by the wizard)</span></summary>
+    <table class="fixes"><thead><tr><th></th><th>Table</th><th>Set by hand</th><th>10.8 position</th></tr></thead><tbody>
     ${rows.map(x => `<tr><td class="ck"><input type="checkbox" class="${cls}" data-t="${esc(x.table)}"></td><td><strong>${esc(x.table)}</strong></td><td class="small">${fmt(x.have)}</td><td class="small">${fmt(x.plan.displays || x.plan.dmd)}<div class="muted">${esc(x.from || '')}</div></td></tr>`).join('')}</tbody></table>
     <div class="row tight"><button type="button" id="${id}" class="btn-outline">Use the 10.8 position for ticked</button><span class="small muted">A backup is made first. Close VPX first.</span></div></details>`;
 }
@@ -1288,7 +1349,7 @@ function bindReset(el, cls, id, url, again) {
   if (b) b.addEventListener('click', () => guard(async () => {
     const t = [...el.querySelectorAll('.' + cls + ':checked')].map(c => c.dataset.t);
     if (!t.length) { banner('Tick at least one table.', 'err'); return; }
-    if (!confirm(`Put the DMD of ${t.length} table(s) back where dmddevice.ini (10.8) put it? Your own position is replaced.`)) return;
+    if (!confirm(`Put the DMD of ${t.length} table(s) back where dmddevice.ini (10.8) put it? The position set by hand is replaced.`)) return;
     const res = await api(url, {tables: t}); banner(res.message, 'ok'); await again();
   }));
 }
@@ -1297,7 +1358,7 @@ function drawMediaLoop(el, r) {
   if (!r) { el.innerHTML = ''; return; }
   const head = `<h3>DMD &amp; FullDMD: tables without a PuP pack (MediaLoop)${r.ok ? '' : ' ' + SCAN_CHIP}</h3>`;
   const gap = `<p class="small" style="margin:0"><strong>The gap it fills:</strong> in 10.8, Popper showed each table's FullDMD video or image on the DMD screen and the DMD sat on top of it. VPX 10.9 draws the DMD screen itself, so that media is gone, unless the table has a PuP pack (the PuP plugin draws it, section above) or B2S backglass art.
-      <strong>MediaLoop</strong>, a small VPX 10.9 plugin, brings it back for every other table: it loops the table's <code>medias\\(ScoreView)</code> file (Popper's FullDMD media) on the whole DMD screen, with the live DMD where your 10.8 <code>DmdDevice.ini</code> put it. It works whether the table is started from Popper or from VPX's own menu.</p>
+      <strong>MediaLoop</strong>, a small VPX 10.9 plugin, brings it back for every other table: it loops the table's <code>medias\\(ScoreView)</code> file (Popper's FullDMD media) on the whole DMD screen, with the live DMD where the 10.8 <code>DmdDevice.ini</code> put it. It works whether the table is started from Popper or from VPX's own menu.</p>
     <p class="small muted" style="margin:4px 0 0">Not needed for: tables with a PuP pack on the DMD screen, tables whose DMD screen belongs to B2S art or their own <code>.nix</code> layout (MediaLoop steps aside), tables without a <code>(ScoreView)</code> file, and cabinets with a real DMD or no DMD screen.</p>`;
   const pi = r.plugin || {}, on = MEDIALOOP_ONLINE;
   const newer = on && on.version && (!pi.version || on.version.split('.').map(Number).join('.') !== pi.version.split('.').map(Number).join('.'));
@@ -1312,7 +1373,7 @@ function drawMediaLoop(el, r) {
   if (!r.ok) { el.innerHTML = `<div class="decision">${head}${plugRow}<p class="small muted" style="margin:8px 0 0">${esc(r.reason || '')}</p></div>`; bindML(el, r); return; }
   if (!pi.installed) {
     const n = (r.fix || []).length + (r.good || []).length;
-    el.innerHTML = `<div class="decision">${head}${gap}${plugRow}<p class="small" style="margin:8px 0 0">${n ? `${n} of your tables could use it. ` : ''}Install MediaLoop first; the tables to set up are listed here then.</p></div>`;
+    el.innerHTML = `<div class="decision">${head}${gap}${plugRow}<p class="small" style="margin:8px 0 0">${n ? `${n} tables could use it. ` : ''}Install MediaLoop first; the tables to set up are listed here then.</p></div>`;
     bindML(el, r); return;
   }
   const fix = r.fix || [], good = r.good || [], other = r.other || [], applied = r.applied || [], g = r.global;
@@ -1325,7 +1386,7 @@ function drawMediaLoop(el, r) {
     <details class="adv" style="margin-top:10px"><summary>More info</summary><div class="small"><ul style="margin:4px 0 0;padding-left:18px">
       <li>MediaLoop reads <code>[Plugin.MediaLoop]</code> in the table's own <code>.ini</code> itself, so it works the same from Popper and from VPX's table menu.</li>
       <li><strong>Whole screen:</strong> the table's <code>.ini</code> gets a ScoreView window over the whole DMD screen, so a DMD-sized window (in <code>VPinballX.ini</code> or the table's <code>.ini</code>) does not squeeze the video; <strong>the DMD's place:</strong> <code>ScoreView.DMD</code> from the table's <code>DmdDevice.ini</code> section, else <code>[virtualdmd]</code>.</li>
-      <li><strong>A position you set</strong> (a <code>ScoreView.DMD</code> the wizard did not write) is kept and listed under <em>Positions you set</em>; tick one there only to put it back to the 10.8 position.</li>
+      <li><strong>A position set by hand</strong> (a <code>ScoreView.DMD</code> the wizard did not write) is kept and listed under <em>Positions set by hand</em>; tick one there only to put it back to the 10.8 position.</li>
       <li>Tables whose DMD screen belongs to B2S (backglass art, a self-contained B2S DMD) or to their own <code>.nix</code> layout get <code>ScoreView = none</code>.</li>
       <li>Tables without a <code>(ScoreView)</code> video keep their DMD window. Segment (alphanumeric) tables are left to Nixie by MediaLoop itself.</li>
       <li>Globally: <code>[Plugin.MediaLoop] Enable = 1</code> and <code>[ScoreView] Priority.MediaLoop = 35</code> (above Nixie 30, below PuP).</li>
@@ -1340,7 +1401,7 @@ function drawMediaLoop(el, r) {
         <td class="small">${x.issues.map(i => `<div>${esc(i)}</div>`).join('')}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}</td><td class="small">${plan(x)}${x.from ? `<div class="muted">${esc(x.from)}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>
       <div class="row"><button type="button" id="ml-go" class="primary">Backup &amp; Change ticked</button><span class="small muted">Close VPX first.</span></div></div>` : ''}
     ${good.length ? `<details class="tini"><summary class="small"><strong>${good.length} table${good.length === 1 ? ' is' : 's are'} set up</strong></summary>
-      <ul class="small files">${good.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${x.why ? esc(x.why) + ': MediaLoop steps aside' : 'DMD at ' + esc(x.have || 'auto') + (x.custom ? ' (set by you)' : '')}${x.note ? ' &middot; ' + esc(x.note) : ''}</span></li>`).join('')}</ul></details>` : ''}
+      <ul class="small files">${good.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${x.why ? esc(x.why) + ': MediaLoop steps aside' : 'DMD at ' + esc(x.have || 'auto') + (x.custom ? ' (set by hand)' : '')}${x.note ? ' &middot; ' + esc(x.note) : ''}</span></li>`).join('')}</ul></details>` : ''}
     ${customHtml(custom, 'mlreset', 'ml-reset', v => esc(v))}
     ${other.length ? `<details class="tini"><summary class="small"><strong>${other.length} table${other.length === 1 ? '' : 's'} not changed</strong></summary>
       <ul class="small files">${other.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${esc(x.why)}</span></li>`).join('')}</ul></details>` : ''}
@@ -1393,13 +1454,13 @@ function drawPupDmd(el, r) {
     x.plan.displays ? `DMD at ${rect(x.plan.displays)}` : '', x.plan.copy ? 'copy the FullDMD video from PinUPSystem' : ''].filter(Boolean).join('; ');
   const top = g ? Object.entries(g.others).sort((a, b) => b[1] - a[1])[0] : null;
   el.innerHTML = `<div class="decision"${todo ? ' style="border-color:var(--warn)"' : ''}><h3>DMD &amp; FullDMD: tables with a PuP pack ${todo ? `<span class="stchip st-todo" style="vertical-align:middle">${todo} to fix</span>` : '<span class="stchip st-done" style="vertical-align:middle">Done</span>'}</h3>
-    <p class="small" style="margin:0">For tables whose PuP pack draws the DMD screen: the pack's FullDMD video on the whole screen, and the live DMD where your 10.8 <code>DmdDevice.ini</code> put it${r.screen ? ` (measured from the DMD screen's top left, ${r.screen.origin[0]}, ${r.screen.origin[1]}, ${r.screen.size[0]} &times; ${r.screen.size[1]})` : ''}.</p>
+    <p class="small" style="margin:0">For tables whose PuP pack draws the DMD screen: the pack's FullDMD video on the whole screen, and the live DMD where the 10.8 <code>DmdDevice.ini</code> put it${r.screen ? ` (measured from the DMD screen's top left, ${r.screen.origin[0]}, ${r.screen.origin[1]}, ${r.screen.size[0]} &times; ${r.screen.size[1]})` : ''}.</p>
     <details class="adv" style="margin-top:10px"><summary>More info</summary><div class="small">
       <ul style="margin:4px 0 0;padding-left:18px">
         <li>VPX 10.9's PuP plugin draws the pack's FullDMD screen (5), or its DMD screen (1), on the ScoreView, and puts the live DMD where the pack's <code>displays.pup</code> says.</li>
         <li><strong>Whole screen:</strong> a DMD-sized ScoreView window (for Popper-style play, in <code>VPinballX.ini</code> or, from earlier builds, in the table's <code>.ini</code>) squeezes the PuP video into it. The repair gives these tables only a window over the whole DMD screen in their own <code>.ini</code>.</li>
         <li><strong>PuP wins the screen:</strong> <code>Priority.PUP = 40</code> in the table's <code>.ini</code>. VPX ignores a table's own priorities when the table is started from VPX's table menu (a VPX bug), so the global <code>[ScoreView] Priority.PUP</code> must be above the other renderers too.</li>
-        <li><strong>The DMD's place:</strong> the table's own <code>DmdDevice.ini</code> section, else <code>[virtualdmd]</code>. A <code>displays.pup</code> the pack's author made is left alone (adjust it in F12 &gt; PUP &gt; Displays). A position you set (in F12 &gt; PUP &gt; Displays or by hand) is kept and listed under <em>Positions you set</em>; tick one there only to put it back to the 10.8 position.</li>
+        <li><strong>The DMD's place:</strong> the table's own <code>DmdDevice.ini</code> section, else <code>[virtualdmd]</code>. A <code>displays.pup</code> the pack's author made is left alone (adjust it in F12 &gt; PUP &gt; Displays). A position set in F12 &gt; PUP &gt; Displays or by hand is kept and listed under <em>Positions set by hand</em>; tick one there only to put it back to the 10.8 position.</li>
         <li><strong>The video:</strong> the background video the pack's <code>screens.pup</code> names must be in the table's copy of the pack; a missing one is copied from <code>PinUPSystem</code>. <code>PinUPSystem</code> itself is never changed.</li>
         <li>Only a <code>pupvideos</code> folder with a <code>screens.pup</code> counts as a PuP pack: PinUP makes an empty folder for every ROM table.</li>
         <li>Each changed file is copied to <code>vpxwiz-backup</code> in the table folder first; <strong>Put ticked back as before</strong> undoes it.</li></ul></div></details>
@@ -1412,7 +1473,7 @@ function drawPupDmd(el, r) {
         <td class="small">${x.issues.map(i => `<div>${esc(i)}</div>`).join('')}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}</td><td class="small">${plan(x)}<div class="muted">${esc(x.from || '')}</div></td></tr>`).join('')}</tbody></table></div>
       <div class="row"><button type="button" id="pd-go" class="primary">Backup &amp; Fix ticked</button><span class="small muted">Close VPX first. Then start a table to check the video and the DMD's place.</span></div></div>` : ''}
     ${good.length ? `<details class="tini"><summary class="small"><strong>${good.length} table${good.length === 1 ? ' is' : 's are'} right</strong></summary>
-      <ul class="small files">${good.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">DMD at ${rect(x.have || x.want)}${x.custom ? ' (set by you)' : ''}${x.note ? ' &middot; ' + esc(x.note) : ''}</span></li>`).join('')}</ul></details>` : ''}
+      <ul class="small files">${good.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">DMD at ${rect(x.have || x.want)}${x.custom ? ' (set by hand)' : ''}${x.note ? ' &middot; ' + esc(x.note) : ''}</span></li>`).join('')}</ul></details>` : ''}
     ${customHtml(r.custom || [], 'pdreset', 'pd-reset', rect)}
     ${other.length ? `<details class="tini"><summary class="small"><strong>${other.length} table${other.length === 1 ? '' : 's'} not changed</strong> <span class="muted">(their PuP pack does not use the DMD screen, or the PuP folder is empty)</span></summary>
       <p class="small" style="margin:4px 0">Started from Popper, these show Popper's FullDMD video around their DMD window, as in 10.8.</p>
@@ -1447,16 +1508,16 @@ function drawB2sArt(el, r) {
   const sk = (r && r.skipped) || [];
   if (r && !r.ok && r.reason) {  // no scan this session: say so, instead of hiding the part
     el.innerHTML = `<div class="decision"><h3>DMD screen: backglass art ${SCAN_CHIP}</h3>
-      <p class="small muted" style="margin:0">Some backglasses bring their own picture for the DMD screen. To find the tables that can show it, the wizard needs this session's table scan (Run Checks scans first).</p></div>`;
+      <p class="small muted" style="margin:0">Some backglasses bring their own picture for the DMD screen. The tables that can show it are listed after this session's table scan.</p></div>`;
     return;
   }
   if (!r || !r.ok || (!r.offer.length && !r.empty.length && !r.applied.length && !sk.length)) { el.innerHTML = ''; return; }
   if (B2SART_SEL === null) B2SART_SEL = new Set(r.popper ? [] : r.offer.map(x => x.table));  // Popper keeps its FullDMD video: off by default
   const n = r.offer.length;
-  el.innerHTML = `<div class="decision"${r.empty.length ? ' style="border-color:var(--warn)"' : ''}><h3>DMD screen: backglass art ${r.empty.length ? `<span class="stchip st-todo" style="vertical-align:middle">${r.empty.length} empty DMD window${r.empty.length === 1 ? '' : 's'}</span>` : ''}</h3>
+  el.innerHTML = `<div class="decision"${r.empty.length ? ' style="border-color:var(--warn)"' : ''}><h3>DMD screen: backglass art ${r.empty.length ? `<span class="stchip st-todo" style="vertical-align:middle">${r.empty.length} empty DMD window${r.empty.length === 1 ? '' : 's'}</span>` : (r.offer.length ? OPT_CHIP : '')}</h3>
     <p class="small" style="margin:0">${r.popper
-      ? 'These tables have a DMD picture in their backglass (<code>.directb2s</code>) that is not shown now: your DMD screen shows Popper\'s FullDMD media, when the table has some. <strong>Tick a table</strong> to show its backglass\'s DMD picture instead, with the live DMD in it. Popper\'s media then no longer shows for that table; Popper\'s settings are not changed.'
-      : 'These tables have a DMD picture in their backglass (<code>.directb2s</code>) that is not shown now: your DMD screen shows only the DMD. <strong>Tick a table</strong> to show its backglass\'s DMD picture, with the live DMD in it.'}</p>
+      ? 'These tables have a DMD picture in their backglass (<code>.directb2s</code>) that is not shown now: the DMD screen shows Popper\'s FullDMD media, when the table has some. <strong>Tick a table</strong> to show its backglass\'s DMD picture instead, with the live DMD in it. Popper\'s media then no longer shows for that table; Popper\'s settings are not changed.'
+      : 'These tables have a DMD picture in their backglass (<code>.directb2s</code>) that is not shown now: the DMD screen shows only the DMD. <strong>Tick a table</strong> to show its backglass\'s DMD picture, with the live DMD in it.'}</p>
     <details class="adv" style="margin-top:10px"><summary>More info</summary><div class="small">
       <p style="margin:0">A table is listed only when all of these are true:</p>
       <ul style="margin:4px 0 0;padding-left:18px">
@@ -1464,15 +1525,15 @@ function drawB2sArt(el, r) {
         <li>That picture doesn't draw its own scores in that window.</li>
         <li>It has no <code>.nix</code> file.</li>
         <li>Its PuP pack doesn't use the DMD screen. The wizard checks the pack's <code>screens.pup</code> for an active ScoreView screen, the same check it makes when migrating.</li>
-        <li>The 10.8 <code>DmdDevice.ini</code> gives a DMD position for it (its own or the global one), on one of your screens.</li></ul>
+        <li>The 10.8 <code>DmdDevice.ini</code> gives a DMD position for it (its own or the global one), on one of the screens.</li></ul>
       <p style="margin:6px 0 0">The <strong>Screens</strong> column says what else the table shows: <strong>B2S only</strong>, or its PuP pack and the screens that pack uses (Topper, Backglass). Ticking a table changes only its DMD screen: its own <code>.ini</code> gets <code>Priority.B2S = 40</code> and <code>ScoreViewFullScreen = 1</code> under <code>[ScoreView]</code>; the backglass and topper stay as they are, so a PuP pack on those keeps playing there.</p>
       <p style="margin:6px 0 0">The wizard only knows a PuP pack that step 5's scan matched to the table. A pack in a folder with another name is not seen: if such a pack uses the DMD screen, the table can be listed by mistake. <strong>Put ticked back as before</strong> undoes it.</p>
-      <p style="margin:6px 0 0"><strong>Before you tick a table:</strong></p>
+      <p style="margin:6px 0 0"><strong>Before ticking a table:</strong></p>
       <ul style="margin:4px 0 0;padding-left:18px">
         <li>With Popper, its FullDMD video no longer shows for that table.</li>
         <li>The DMD may not line up with the window in the picture, most likely on rows that use <em>the global DmdDevice.ini position</em> (one position for every table). Fine-tune it in VPX with F12 &gt; B2S.</li>
-        <li>The picture is stretched to fill your DMD screen, so art of another shape (for example 4:3 on a 16:9 screen) looks squashed. The picture's size is in the last column.</li>
-        <li>B2S then wins that table's DMD screen: a PuP pack or <code>.nix</code> that uses the DMD screen, added later, doesn't show until you put the table back.</li>
+        <li>The picture is stretched to fill the DMD screen, so art of another shape (for example 4:3 on a 16:9 screen) looks squashed. The picture's size is in the last column.</li>
+        <li>B2S then wins that table's DMD screen: a PuP pack or <code>.nix</code> that uses the DMD screen, added later, doesn't show until the table is put back.</li>
         <li>The DMD's place is written into the <code>.directb2s</code>: a newly downloaded backglass doesn't have it. Tick the table again after replacing it.</li>
         <li><strong>Put ticked back as before</strong> undoes all of it. Try two tables first, one of each position kind, and play them.</li></ul></div></details>
     ${r.empty.length ? `<div class="tini"><strong>${r.empty.length} table${r.empty.length === 1 ? ' shows' : 's show'} an empty DMD window today:</strong> <span class="small">B2S draws the backglass picture on the DMD screen, but the backglass has no place for the DMD in it, so the DMD is not shown. Tick ${r.empty.length === 1 ? 'it' : 'them'} below (when listed), or lower <code>Priority.B2S</code> below Nixie for ${r.empty.length === 1 ? 'it' : 'them'}.</span>
@@ -1510,9 +1571,9 @@ function drawB2sArt(el, r) {
 function drawInput(el, d) {
   if (!d || !d.found || d.kept) { el.innerHTML = ''; return; }
   const nice = v => v == null ? '<span class="muted">(not set)</span>' : v === '' ? '<span class="muted">(empty)</span>' : `<code>${esc(v)}</code>`;
-  el.innerHTML = `<div class="decision" style="border-color:var(--warn)"><h3>Sync VPX settings: default location &rarr; your custom location <span class="stchip st-todo" style="vertical-align:middle">${d.newer ? 'To do' : 'Check'}</span></h3>
-    <p class="small" style="margin:0">VPX 10.9 has two settings files here. Its <strong>default location</strong> <code>${esc(d.app)}</code> is used when VPX is started without <code>-PrefPath</code> (for example <code>VPinballX_BGFX64.exe</code> on its own). Your <strong>custom location</strong> <code>${esc(d.pref)}</code> (the Unified layout) is used by <code>VPinballX.cmd</code>, the Desktop shortcut and Popper. Their plunger, nudge or button settings differ.
-      ${d.newer ? '<strong>The default-location file was saved last, so your setup is most likely there</strong>: that is why it can work when you start the exe, and not from Popper or <code>VPinballX.cmd</code>.' : 'The custom-location file was saved last. If the plunger, nudge and buttons work from Popper, keep it as it is.'}</p>
+  el.innerHTML = `<div class="decision" style="border-color:var(--warn)"><h3>Sync VPX settings: default location &rarr; custom location <span class="stchip st-todo" style="vertical-align:middle">${d.newer ? 'To do' : 'Check'}</span></h3>
+    <p class="small" style="margin:0">VPX 10.9 has two settings files here. Its <strong>default location</strong> <code>${esc(d.app)}</code> is used when VPX is started without <code>-PrefPath</code> (for example <code>VPinballX_BGFX64.exe</code> on its own). The <strong>custom location</strong> <code>${esc(d.pref)}</code> (the Unified layout) is used by <code>VPinballX.cmd</code>, the Desktop shortcut and Popper. Their plunger, nudge or button settings differ.
+      ${d.newer ? '<strong>The default-location file was saved last, so the current setup is most likely there</strong>: that is why it can work when the exe is started directly, and not from Popper or <code>VPinballX.cmd</code>.' : 'The custom-location file was saved last. If the plunger, nudge and buttons work from Popper, keep it as it is.'}</p>
     <table class="fixes" style="margin-top:6px"><thead><tr><th>Setting</th><th>Custom location (now)</th><th>Default location</th></tr></thead><tbody>
       ${d.diffs.map(x => `<tr><td class="kv small">[${esc(x.section)}] ${esc(x.key)}</td><td class="small">${nice(x.unified)}</td><td class="small">${nice(x.appdata)}</td></tr>`).join('')}</tbody></table>
     <div class="row"><button type="button" id="in-copy" class="${d.newer ? 'primary' : 'btn-outline'}">Backup &amp; Copy into the custom location</button><button type="button" id="in-keep" class="btn-outline">Keep the custom location as it is</button>
@@ -1528,7 +1589,7 @@ function drawTini(el, r) {
   const tie = t => `${esc(t.window)}: ${t.renderers.map(esc).join(' and ')} both at ${t.value}`;
   el.innerHTML = `<div class="decision"${n ? ' style="border-color:var(--warn)"' : ''}><h3>Table settings carried over from 10.8 ${n ? `<span class="stchip st-todo" style="vertical-align:middle">${n} to fix</span>` : '<span class="stchip st-done" style="vertical-align:middle">Done</span>'}</h3>
     ${!n ? '<p class="small ok" style="margin:0">\u2713 No 10.8 window settings in the table settings, no tied renderer priorities, every table has PinMAME\'s default.cfg, and DOF is not driven twice.</p>' : ''}
-    ${w.length ? `<div class="tini"><strong>${w.length} table${w.length === 1 ? '' : 's'} with 10.8 window settings.</strong> <span class="small">Their <code>.ini</code> names a window's display the 10.8 way (a number), so VPX 10.9 puts that window on the main screen, whatever your VPinballX.ini says.</span>
+    ${w.length ? `<div class="tini"><strong>${w.length} table${w.length === 1 ? '' : 's'} with 10.8 window settings.</strong> <span class="small">Their <code>.ini</code> names a window's display the 10.8 way (a number), so VPX 10.9 puts that window on the main screen, whatever VPinballX.ini says.</span>
       ${list(w, x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${x.keys.map(esc).join(', ')}</span></li>`)}
       <div class="row tight"><button type="button" class="primary tini-fix" data-what="windows">Backup &amp; Remove them</button><span class="small muted">Removes only those lines; VPinballX.ini then places the windows. A dated backup of each file is made first.</span></div></div>` : ''}
     ${miss.length ? `<div class="tini"><strong>${miss.length} table${miss.length === 1 ? '' : 's'} without PinMAME's default.cfg.</strong> <span class="small">VPinMAME applied <code>cfg\\default.cfg</code> (its defaults for every ROM) in 10.8; VPX 10.9 reads it from each table's <code>pinmame\\cfg</code>.</span>
@@ -1537,7 +1598,7 @@ function drawTini(el, r) {
     ${tg.length ? `<div class="tini"><strong>Tied renderer priorities in VPinballX.ini:</strong> ${tg.map(tie).join('; ')}. <span class="small">With a tie, the order the plugins load decides which one shows. Apply the priorities recommended above, under VPinballX.ini settings to fix (click Run Checks at the top if it is not filled in).</span></div>` : ''}
     ${tt.length ? `<div class="tini"><strong>${tt.length} table${tt.length === 1 ? '' : 's'} with tied renderer priorities</strong> <span class="small">(their own <code>.ini</code> against VPinballX.ini). Give the one that should show a higher number in that table's <code>[ScoreView]</code> / <code>[Backglass]</code> / <code>[Topper]</code>.</span>
       ${list(tt, x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${x.ties.map(tie).join('; ')}</span></li>`)}</div>` : ''}
-    ${dof.risk ? `<div class="tini"><strong>DOF may fire twice.</strong> <span class="small">${esc(dof.why)} Fix: in <code>${esc(dof.xml)}</code> set <code>&lt;ArePluginsOn&gt;0&lt;/ArePluginsOn&gt;</code> (or turn plugins off in the B2S settings), or move DirectOutput out of <code>${esc(dof.plugin_dir)}</code>. 10.8 needs that plugin, so change it once you play on 10.9 only.</span></div>` : ''}
+    ${dof.risk ? `<div class="tini"><strong>DOF may fire twice.</strong> <span class="small">${esc(dof.why)} Fix: in <code>${esc(dof.xml)}</code> set <code>&lt;ArePluginsOn&gt;0&lt;/ArePluginsOn&gt;</code> (or turn plugins off in the B2S settings), or move DirectOutput out of <code>${esc(dof.plugin_dir)}</code>. 10.8 needs that plugin, so change it once only 10.9 is played.</span></div>` : ''}
   </div>`;
   el.querySelectorAll('.tini-fix').forEach(b => b.addEventListener('click', () => guard(async () => {
     const res = await api('/api/guide/table-ini-repair', {what: [b.dataset.what]}); banner(res.message, 'ok');
@@ -1547,7 +1608,7 @@ function drawTini(el, r) {
 function drawNix(el, r) {
   const ST = {ok: ['ok', '\u2713 fine'], warning: ['warn', 'shows part of it'], problem: ['err', 'VPX ignores it'], unused: ['warn', 'never loaded']};
   if (!r) {
-    el.innerHTML = `<div class="decision"><h3>ScoreView layouts (.nix): Review &amp; repair <span class="stchip st-todo" style="vertical-align:middle">To do</span></h3>
+    el.innerHTML = `<div class="decision"><h3>ScoreView layouts (.nix): Review &amp; repair ${SCAN_CHIP}</h3>
       <p class="small" style="margin:0">VPX 10.9 draws the DMD and score displays from a table's <code>.nix</code> layout, when it has one. VPX drops a whole file on its first mistake, with no message, and uses a plain DMD instead. The review reads every table's layout the way VPX does.</p>
       <div class="row"><button type="button" id="nix-go" class="btn-outline">Review the layouts</button><span class="small muted">Reads only. Run Checks at the top reviews them too.</span></div></div>`;
     el.querySelector('#nix-go').addEventListener('click', () => guard(async () => drawNix(el, await api('/api/guide/nix-review', {}))));
@@ -1618,7 +1679,7 @@ function renderHealth(el, chk) {
   const fixes = (chk.fixes || []).filter(f => f.needs_fix);
   const adv = ((DISPLAY || {}).advice || {}).fixes || {};
   const verdict = f => (adv[f.id] || {}).verdict || (f.tier === 1 ? 'recommended' : 'optional');
-  const VLAB = {recommended:['Recommended','ok'], optional:['Optional','muted'], not_needed:['Not needed for your screens','muted']};
+  const VLAB = {recommended:['Recommended','ok'], optional:['Optional','muted'], not_needed:['Not needed for these screens','muted']};
   const name = t => String(t).replace(/\s*\(.*\)\s*$/, '');
   const kv = (sec, o) => Object.keys(o || {}).length ? Object.entries(o).map(([k, v]) => `<div class="kv">${esc(k)} = ${v === '' || v == null ? '<span class="muted">(not set)</span>' : esc(v)}</div>`).join('') : '<span class="muted">(not set)</span>';
   const now = f => { const o = {}; for (const k of Object.keys(f.updates || {})) o[k] = (f.current || {})[k] ?? ''; return o; };
@@ -1629,7 +1690,7 @@ function renderHealth(el, chk) {
       <table class="fixes"><thead><tr><th>Fix</th><th>Setting</th><th>Why</th><th>Now</th><th>Will be</th></tr></thead><tbody>
       ${fixes.map(f => { const v = verdict(f), [vl, vc] = VLAB[v]; return `<tr class="${v === 'not_needed' ? 'dim' : ''}"><td class="ck"><input type="checkbox" class="fixchk" data-id="${esc(f.id)}" ${v === 'recommended' ? 'checked' : ''} aria-label="${esc(name(f.title))}"></td>
         <td><strong>${esc(name(f.title))}</strong><div class="small ${vc}">${vl}</div><div class="small muted">[${esc(f.section)}]</div></td>
-        <td>${esc(f.reason)}${adv[f.id] ? `<div class="small" style="margin-top:4px">For your screens: ${esc(adv[f.id].why)}</div>` : ''}</td><td>${kv(f.section, now(f))}</td><td>${kv(f.section, f.updates)}</td></tr>`; }).join('')}</tbody></table>
+        <td>${esc(f.reason)}${adv[f.id] ? `<div class="small" style="margin-top:4px">For these screens: ${esc(adv[f.id].why)}</div>` : ''}</td><td>${kv(f.section, now(f))}</td><td>${kv(f.section, f.updates)}</td></tr>`; }).join('')}</tbody></table>
       <div class="row"><button id="st-apply" class="primary">Apply ticked fixes</button><span class="muted small">A dated backup of the file is made first.</span></div></div>`
       : '<p class="ok" style="margin:6px 0 0">\u2713 Nothing to fix.</p>'}</div>`;
   const apply = el.querySelector('#st-apply');
@@ -1652,7 +1713,7 @@ BODY.popper = async (s, el, x) => {
   const added = !!(pcheck && pcheck.found) || !!s.manual_done;
   el.innerHTML = `<div class="decision"><h3>Add 10.9 Emulator${added ? ' <span class="stchip st-done" style="vertical-align:middle">Done</span>' : ''}
       ${added ? '<button type="button" id="pp-unlock" class="btn-outline small-btn" style="margin-left:8px;vertical-align:middle" title="Show the options again, to add or update the emulator once more">\u{1F512} Unlock to redo</button>' : ''}</h3>
-    <p class="warn" style="margin:0 0 8px">Do not run Scan for new games on the 10.9 emulator. The wizard moves your tables to it below (Set Tables to launch with 10.9), with their media, playlists and play counts. A scan would add every table a second time.</p>
+    <p class="warn" style="margin:0 0 8px">Do not run Scan for new games on the 10.9 emulator. The wizard moves the tables to it below (Set Tables to launch with 10.9), with their media, playlists and play counts. A scan would add every table a second time.</p>
     <div class="opts" id="pp-opts" ${added ? 'hidden' : ''}>
       ${box('manual', 'Manual', 'show me the values, I type them into Popper',
         `<div class="row"><button id="pp-show" class="primary">Show</button><label><input type="checkbox" id="pp-manual-done" ${s.manual_done ? 'checked' : ''}> I added the emulator by hand</label></div><div id="pp-manual-out"></div>`)}
@@ -1690,7 +1751,7 @@ BODY.popper = async (s, el, x) => {
   })));
   el.querySelector('#pp-show').addEventListener('click', () => guard(async () => {
     const r = await api('/api/guide/popper-manual', {});
-    el.querySelector('#pp-manual-out').innerHTML = '<p>In Popper: Setup &rarr; Emulators &rarr; add:</p><table><tbody>' + Object.entries(r.values).map(([k, v]) => `<tr><td>${esc(k)}</td><td><code>${esc(v)}</code></td></tr>`).join('') + '</tbody></table><p class="muted small">Name it exactly <strong>Visual Pinball X 10.9</strong>, then tick <em>I added the emulator by hand</em> and move your tables to it below. Do not run <em>Scan for new games</em> on it: that adds every table a second time.</p>';
+    el.querySelector('#pp-manual-out').innerHTML = '<p>In Popper: Setup &rarr; Emulators &rarr; add:</p><table><tbody>' + Object.entries(r.values).map(([k, v]) => `<tr><td>${esc(k)}</td><td><code>${esc(v)}</code></td></tr>`).join('') + '</tbody></table><p class="muted small">Name it exactly <strong>Visual Pinball X 10.9</strong>, then tick <em>I added the emulator by hand</em> and move the tables to it below. Do not run <em>Scan for new games</em> on it: that adds every table a second time.</p>';
   }));
   el.querySelector('#pp-confirm').addEventListener('change', e => { el.querySelector('#pp-apply').disabled = !e.target.checked; });
   el.querySelector('#pp-apply').addEventListener('click', () => guard(async () => {
@@ -1719,8 +1780,8 @@ function remainingBox(s) {
   if (!rem.length && !lo.length) return '';
   return `<div class="decision"><h3>Not migrated yet (${rem.length})</h3>
     ${rem.length ? `<table class="issues"><thead><tr><th>Table</th><th>Why</th><th></th></tr></thead><tbody>${rem.map(r => `<tr><td><strong>${esc(r.stem)}</strong></td><td>${esc(r.why)}</td>
-      <td><button type="button" class="small-btn leaveout" data-s="${esc(r.stem)}" title="Do not migrate this table; the step can then be Done">Leave out</button></td></tr>`).join('')}</tbody></table>` : '<p class="small ok">Every table you want is in 10.9.</p>'}
-    ${lo.length ? `<p class="small muted">Left out by you: ${lo.map(x => `${esc(x)} <a href="#" class="putback" data-s="${esc(x)}">put back</a>`).join(', ')}</p>` : ''}</div>`;
+      <td><button type="button" class="small-btn leaveout" data-s="${esc(r.stem)}" title="Do not migrate this table; the step can then be Done">Leave out</button></td></tr>`).join('')}</tbody></table>` : '<p class="small ok">Every wanted table is in 10.9.</p>'}
+    ${lo.length ? `<p class="small muted">Left out by hand: ${lo.map(x => `${esc(x)} <a href="#" class="putback" data-s="${esc(x)}">put back</a>`).join(', ')}</p>` : ''}</div>`;
 }
 function bindRemaining(root) {
   root.querySelectorAll('.leaveout').forEach(b => b.addEventListener('click', () => guard(async () => { await api('/api/guide/leave-out', {stem: b.dataset.s, value: true}); await render(); })));
@@ -1739,14 +1800,14 @@ BODY.migrate = async (s, el, x) => {
     const nMl = ml && ml.ok ? (ml.fix || []).filter(x => x.media).length + (mlOn ? 0 : (ml.good || []).filter(x => x.media).length) : 0;
     if (nPup + nMl) fdm = {pup: nPup, ml: nMl, mlOn};
   }
-  el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose your layout in step 3)')}</code>.</div>
+  el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose the layout in step 3)')}</code>.</div>
     ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the vPin.</div>' : ''}
     ${remainingBox(s)}
     ${DMD_LAST && (DMD_LAST.to_migrate || []).length ? `<div class="notice"><strong>${DMD_LAST.to_migrate.length} table(s) should be migrated again for their 10.8 DMD position</strong> (step 6, DMD positions from dmddevice.ini). Use <strong>Prepare</strong> there, or switch on Update existing 10.9 .ini / .nix files below, Scan again and tick: ${esc(DMD_LAST.to_migrate.slice(0, 6).join(', '))}${DMD_LAST.to_migrate.length > 6 ? ' and ' + (DMD_LAST.to_migrate.length - 6) + ' more' : ''}.</div>` : ''}
     ${fdm ? `<div class="notice"><strong>${fdm.pup + fdm.ml} migrated table${fdm.pup + fdm.ml === 1 ? ' has' : 's have'} FullDMD media to set up</strong>, so the FullDMD video or image shows under the DMD as in 10.8:
       ${[fdm.pup ? `${fdm.pup} with a PuP pack` : '', fdm.ml ? `${fdm.ml} with Popper FullDMD media and no PuP pack (through MediaLoop${fdm.mlOn ? '' : ', which the Health Check installs'})` : ''].filter(Boolean).join('; ')}.
       <a href="#" id="mig-fdm">Set them up in the Health Check</a> (step ${stepNo('settings')}, DMD &amp; FullDMD).</div>` : ''}
-    ${(s.notes || []).length ? `<div class="decision"><h3>Found in your 10.8 Tables folder</h3>
+    ${(s.notes || []).length ? `<div class="decision"><h3>Found in the 10.8 Tables folder</h3>
       <table class="issues"><thead><tr><th>What was found</th><th>What it could cause</th><th>What to do</th></tr></thead><tbody>
       ${s.notes.map(n => `<tr><td><strong>${esc(n.issue)}</strong>${n.items && n.items.length ? `<details><summary class="small">Show ${n.items.length}${n.more ? '+' : ''}</summary><ul class="files">${n.items.map(i => `<li><code>${esc(i)}</code></li>`).join('')}${n.more ? `<li class="muted">and ${n.more} more</li>` : ''}</ul></details>` : ''}</td>
         <td>${esc(n.risk)}</td><td>${esc(n.fix)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
@@ -1756,9 +1817,9 @@ BODY.migrate = async (s, el, x) => {
   if (fl) fl.addEventListener('click', e => { e.preventDefault(); guard(async () => { await gotoStep('settings'); const t = document.getElementById('st-pupdmd'); if (t) t.scrollIntoView({behavior: 'smooth'}); }); });
   x.title = 'Details';
   x.adv.innerHTML = `<p>After a scan, each table row shows:</p><ul>
-      <li><span class="stchip st-changed">USER ACTION NEEDED</span> something you have to do or check yourself (download a file, check a setting in VPX 10.9, replace a table).</li>
-      <li><span class="stchip st-done">FIXED BY APP</span> something the wizard handles during the migration: nothing for you to do.</li>
-      <li><strong>Table info</strong>: for your information only.</li>
+      <li><span class="stchip st-changed">USER ACTION NEEDED</span> something to do or check by hand (download a file, check a setting in VPX 10.9, replace a table).</li>
+      <li><span class="stchip st-done">FIXED BY APP</span> something the wizard handles during the migration: nothing to do.</li>
+      <li><strong>Table info</strong>: information only.</li>
       <li><strong>Missing</strong>: files the table needs but the wizard could not find. A missing backglass is only listed when the table also has no PuP pack (most tables have one or the other).</li></ul>
     <p class="small muted">Hover over a line to see the full note. The checklist of what to do after migrating is in step 8.</p>`;
   await drawMigrate(s, el, x);
@@ -1779,10 +1840,10 @@ BODY.test = async (s, el, x) => {
 };
 function drawPostChecklist(el, r) {
   const items = (r && r.items) || [];
-  if (!items.length) { el.innerHTML = r && !r.scanned ? '<p class="muted small">The after-migration checklist appears here once you have scanned your tables in step 5.</p>' : ''; return; }
+  if (!items.length) { el.innerHTML = r && !r.scanned ? '<p class="muted small">The after-migration checklist appears here after the tables are scanned in step 5.</p>' : ''; return; }
   const done = items.filter(i => i.done).length;
   el.innerHTML = `<div class="decision"><h3>After migrating: check these (${done} of ${items.length} done)</h3>
-    <p class="small muted" style="margin-top:0">From your last scan. Installing, the settings and PinUP Popper are steps 4, 6 and 7, so they are not repeated here.</p>
+    <p class="small muted" style="margin-top:0">From the last scan. Installing, the settings and PinUP Popper are steps 4, 6 and 7, so they are not repeated here.</p>
     ${items.map(i => `<label class="opt"><input type="checkbox" class="postchk" data-id="${esc(i.id)}" ${i.done ? 'checked' : ''}> <span>${i.html}</span></label>`).join('')}</div>`;
   el.querySelectorAll('.postchk').forEach(c => c.addEventListener('change', () => guard(async () => drawPostChecklist(el, await api('/api/guide/post-tick', {id: c.dataset.id, value: c.checked})))));
 }
@@ -1891,7 +1952,7 @@ BODY.remove = async (s, el, x) => {
   el.innerHTML = `<div class="row"><button id="rm-run" class="primary">Run the check</button><span class="muted small">Read-only: nothing is moved or deleted.</span></div>`;
   x.below.innerHTML = '<div id="rm-out"></div>';
   x.advAfter = el.querySelector('.row');
-  x.adv.innerHTML = `<p>The check says whether deleting the 10.8 folder would lose or break anything; you delete it yourself. Tip: rename the folder first (for example <em>Visual Pinball (old)</em>), play for a while, then delete it. Renaming it back undoes it.</p>`;
+  x.adv.innerHTML = `<p>The check says whether deleting the 10.8 folder would lose or break anything; deleting it is done by hand. Tip: rename the folder first (for example <em>Visual Pinball (old)</em>), play for a while, then delete it. Renaming it back undoes it.</p>`;
   el.querySelector('#rm-run').addEventListener('click', () => guard(async () => { await api('/api/guide/removal-check', {}); watchJob(async () => { removalResult = await api('/api/guide/removal-result'); await render(); }); }));
   if (!removalResult) removalResult = await api('/api/guide/removal-result').catch(() => null);
   if (removalResult && removalResult.verdict) drawRemoval(x.below.querySelector('#rm-out'), removalResult);
@@ -1961,11 +2022,11 @@ document.getElementById('btn-self-update').addEventListener('click', () => guard
   }
   b.className = 'ok';
   const canInstall = !r.install_blocker;
-  b.innerHTML = `<strong>Version ${esc(r.latest)} is available</strong> (you have ${esc(r.current)}). ${esc(r.asset)}, ${fmt(r.size)}.
+  b.innerHTML = `<strong>Version ${esc(r.latest)} is available</strong> (installed: ${esc(r.current)}). ${esc(r.asset)}, ${fmt(r.size)}.
     ${canInstall ? '<button id="upd-inst" class="primary small-btn" title="Downloads it, checks it, backs up the files it replaces, then the wizard closes, updates itself and starts again">Download, install &amp; restart</button> ' : ''}<button id="upd-dl" class="${canInstall ? 'btn-outline' : 'primary'} small-btn">Download only</button> <a href="${esc(r.release_page)}" target="_blank" rel="noopener">What's new</a>
     ${canInstall ? '' : `<div class="small" style="margin-top:4px">${esc(r.install_blocker)}</div>`}`;
   const start = install => guard(async () => {
-    if (install && !confirm(`Install VPX Migration Wizard ${r.latest} now?\n\nThe wizard downloads it, backs up the files it replaces (in _previous), closes, updates itself and starts again. This page reloads by itself. Your progress, settings and tables are kept.\n\nWait for any scan or migration to finish first.`)) return;
+    if (install && !confirm(`Install VPX Migration Wizard ${r.latest} now?\n\nThe wizard downloads it, backs up the files it replaces (in _previous), closes, updates itself and starts again. This page reloads by itself. Progress, settings and tables are kept.\n\nWait for any scan or migration to finish first.`)) return;
     await api('/api/guide/self-download', {install});
     watchJob(async j => {
       const res = j.result || {};
@@ -1976,7 +2037,7 @@ document.getElementById('btn-self-update').addEventListener('click', () => guard
         return;
       }
       bb.className = 'ok';
-      bb.innerHTML = `Downloaded <code>${esc(res.path)}</code> (checked against GitHub). To update: click Stop server, unzip it over this wizard folder <code>${esc(res.app_dir)}</code> (that keeps your <code>migrate_vpx109.ini</code>), and start the wizard again. Your progress and tables are kept; they are not in the wizard's folder.`;
+      bb.innerHTML = `Downloaded <code>${esc(res.path)}</code> (checked against GitHub). To update: click Stop server, unzip it over this wizard folder <code>${esc(res.app_dir)}</code> (that keeps <code>migrate_vpx109.ini</code>), and start the wizard again. Progress and tables are kept; they are not in the wizard's folder.`;
     });
   });
   const bi = document.getElementById('upd-inst'); if (bi) bi.addEventListener('click', () => start(true));
@@ -2006,8 +2067,8 @@ function selfRestartWait(version, appDir) {
   setTimeout(ping, 1500);
 }
 document.getElementById('btn-quit').addEventListener('click', async () => {
-  if (!confirm("Stop the wizard web server? Your progress is saved.")) return;
-  try { await api('/api/shutdown', {}); document.body.innerHTML = '<p style="padding:24px">The wizard has stopped. You can close this tab.</p>'; } catch (e) { banner(e.message, 'err'); }
+  if (!confirm("Stop the wizard web server? Progress is saved.")) return;
+  try { await api('/api/shutdown', {}); document.body.innerHTML = '<p style="padding:24px">The wizard has stopped. This tab can be closed.</p>'; } catch (e) { banner(e.message, 'err'); }
 });
 guard(render);
 </script>
@@ -2025,9 +2086,9 @@ OPTION_GROUPS = {
         ("opt-skip_menu_media", False, "Skip Popper Menu media",
          "Leaves out the pictures for Popper's own menu screen (only Popper's menu uses them)."),
         ("opt-include_tests", True, "Skip tables Popper hides",
-         "Popper's emulator setting IgnoreFileScan lists tables Popper does not show (often only for now: being worked on, testing). They are migrated too unless you tick this."),
+         "Popper's emulator setting IgnoreFileScan lists tables Popper does not show (often only for now: being worked on, testing). They are migrated too unless this is ticked."),
         ("opt-split_parents", True, "Skip parent ROM zips",
-         "A clone ROM needs its parent ROM zip to run (for example tz_92 for tz_94ch); both are copied. Tick only if all your ROMs are merged sets."),
+         "A clone ROM needs its parent ROM zip to run (for example tz_92 for tz_94ch); both are copied. Tick only if all ROMs are merged sets."),
         ("opt-migrate_dmd_positions", True, "Skip DMD positions from 10.8",
          "DMD positions and on/off settings for single tables in DmdDevice.ini are copied into the table's 10.9 settings, so the DMD shows where it did in 10.8. Tick to set them again in VPX 10.9 instead."),
         ("opt-empty_vpreg", False, "Start high scores and table saves fresh",
@@ -2035,13 +2096,13 @@ OPTION_GROUPS = {
     ],
     "extras": [
         ("opt-recursive", False, "Also scan subfolders",
-         "Also finds .vpx files in subfolders of the Tables folder. Tick if your 10.8 tables already sit in their own folders; subfolders usually only hold DMD or asset files (the table at the top lists them)."),
+         "Also finds .vpx files in subfolders of the Tables folder. Tick if the 10.8 tables already sit in their own folders; subfolders usually only hold DMD or asset files (the table at the top lists them)."),
         ("opt-verify_all_copies", False, "Check every copied file (slower)",
          "Compares every copied file by SHA-256. Files that change during play are always checked. Worth it when copying to another drive, a USB disk or over the network."),
         ("opt-generate_nix", False, "Make Nixie DMD layouts (.nix)",
          "Builds FullDMD background layouts from Popper's in-game DMD media. Videos need ffmpeg."),
         ("opt-force_dmd_ini", False, "Update DMD settings in tables already in 10.9",
-         "When you migrate again: also adds the DMD settings to .ini and .nix files that already exist in 10.9, without touching their other settings."),
+         "When migrating again: also adds the DMD settings to .ini and .nix files that already exist in 10.9, without touching their other settings."),
     ],
 }
 

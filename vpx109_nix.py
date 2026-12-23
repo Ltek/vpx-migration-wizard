@@ -353,7 +353,7 @@ def review(tables: Path, app_ini: Path | None = None) -> dict[str, Any]:
             fs = _ini_get(ini, "ScoreView", "ScoreViewFullScreen")
             if windowed and b2s > nixie and fs != "1":
                 items.append({"id": f"{d.name}/{stem}.ini", "table": d.name, "file": str(ini), "kind": "b2s", "status": "warning",
-                              "problems": ["Its B2S backglass draws the DMD screen art itself, but the ScoreView is the small DMD window of your FullDMD screen, so the art is squeezed into it."],
+                              "problems": ["Its B2S backglass draws the DMD screen art itself, but the ScoreView is the small DMD window of the FullDMD screen, so the art is squeezed into it."],
                               "notes": [], "fix": "b2s-fullscreen", "fix_text": f"Set ScoreViewFullScreen = 1 in {stem}.ini (backup first)"})
     counts = {k: sum(1 for i in items if i["status"] == k) for k in ("ok", "warning", "problem", "unused")}
     return {"items": items, "counts": counts, "scoreview_windowed": windowed, "tables": str(tables)}
@@ -492,7 +492,7 @@ def _verdict(status: str, text: str) -> dict[str, str]:
     ``check`` (look at it on screen) or '' (done)."""
 
     if status == "check":
-        return {"verdict": "check", "advice": "Migrated: check where the DMD shows when you play it (it was on another screen in 10.8)."}
+        return {"verdict": "check", "advice": "Migrated: check where the DMD shows in play (it was on another screen in 10.8)."}
     if status != "not":
         return {"verdict": "", "advice": ""}
     if text.startswith("Not written:") or "Migrate DMD positions is off" in text:
@@ -501,10 +501,10 @@ def _verdict(status: str, text: str) -> dict[str, str]:
         return {"verdict": "leave", "advice": "Leave it: VPX 10.9 shows the PuP pack on the ScoreView, so the position would not be used."}
     m = re.search(r"pos=(-?\d+),(-?\d+) did not match any connected monitor", text)
     if m:
-        return {"verdict": "leave", "advice": f"Leave it: its position (X {m.group(1)}, Y {m.group(2)}) is off all your screens, so it was off-screen in 10.8 too. Set the DMD in F12 if the table needs one."}
+        return {"verdict": "leave", "advice": f"Leave it: its position (X {m.group(1)}, Y {m.group(2)}) is off all the screens, so it was off-screen in 10.8 too. Set the DMD in F12 if the table needs one."}
     if "own FullDMD layout" in text:
         return {"verdict": "leave", "advice": "Leave it: the table's own .nix layout places the DMD."}
-    return {"verdict": "check", "advice": "Check the DMD when you play it, and set it in F12 if needed."}
+    return {"verdict": "check", "advice": "Check the DMD in play, and set it in F12 if needed."}
 
 
 NIX_LABEL = {"ok": "fine", "warning": "shows part of it", "problem": "VPX ignores it", "unused": "never loaded"}

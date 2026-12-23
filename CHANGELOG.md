@@ -1,5 +1,14 @@
 # Changelog
 
+## v2026.12.23.80
+
+- **The table scan runs by itself when the wizard starts** (reads only; its progress is in the status bar at the top), once the vPin and the layout are set. **Scan when the wizard starts** in the status area switches it off.
+- **One scan line in the status area** while there is no table scan this session: "Table scan: not run since the wizard started", with **Scan tables**. It replaces the yellow chip and hint on each section.
+- **Parts that cannot report yet are grey (Not checked yet), not yellow.** Yellow means "needs attention" only. The DMD positions part no longer has a yellow border before a scan, and ScoreView layouts shows Not checked yet until it is reviewed.
+- **Step chips match their page:** a step saved as Done shows **Check** when a part on its page needs attention this session, "optional left" when only optional parts are open, and "re-checking..." while a scan runs. Optional parts get a blue **Optional** chip (for example DMD screen: backglass art when it only offers a choice).
+- The wizard's console window starts minimised (it only shows the server's messages; `set VPXWIZ_NOMIN=1` before starting keeps it open).
+- App text no longer says "you" / "your": for example "Choose the layout", "Before starting", "Screens confirmed", "Done (by hand)", "Positions set by hand".
+
 ## v2026.12.23.79
 
 - **Status after a run says whether action is needed**, yellow when something does and green when nothing does: after **Run Checks** ("Checks complete: 3 sections need attention. Marked yellow below; work down from the top." / "Checks complete: nothing needs attention."), a scan and a migration in step 5 (counting the tables with USER ACTION NEEDED, errors or Missing), **Auto-Discover** (folders not found), and **Re-check everything** / **Check again**. A section counts when it has a yellow border or a To do, Needs a table scan or Check chip.

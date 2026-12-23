@@ -554,7 +554,7 @@ def install_note_html(root_label: str) -> str:
             "Never put a <code>VPinballX.ini</code> next to the exe."
         )
     return (
-        f"Verify VPX 10.9 x64 (BGFX) is installed in <code>{_esc(root_label)}</code> alongside your existing 10.8 install "
+        f"Verify VPX 10.9 x64 (BGFX) is installed in <code>{_esc(root_label)}</code> alongside the existing 10.8 install "
         "(if not already installed, install and launch it once so it creates "
         "<code>%APPDATA%\\VPinballX\\10.9\\VPinballX.ini</code>). Settings stay isolated from 10.8; for a custom local "
         "folder pass <code>-PrefPath \"&lt;folder&gt;\"</code> instead of placing an empty <code>VPinballX.ini</code> next to the exe."
@@ -595,12 +595,12 @@ def popper_emulator_cli() -> str:
             f"  3. In Popper, add a new emulator. Point it at {lay.root}. Do not reuse\n"
             "     Scripts\\vpx_launch.bat. Launch with:\n"
             f"       {lay.launch_line()}\n"
-            "     Turn on subfolder scanning when you import tables."
+            "     Turn on subfolder scanning when importing tables."
         )
     return (
         "  3. In Popper, add a new emulator. Point it at {root}. Do not reuse\n"
         "     Scripts\\vpx_launch.bat. Launch VPinballX_BGFX64.exe with -play \"[GAMEFULLNAME]\".\n"
-        "     Turn on subfolder scanning when you import tables."
+        "     Turn on subfolder scanning when importing tables."
     )
 
 

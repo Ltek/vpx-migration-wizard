@@ -109,7 +109,7 @@ def build_html(tables: list[dict[str, Any]], summary: dict[str, Any] | None = No
 <h3>Tables</h3>
 <table><thead><tr><th>Table</th><th>Size</th><th>ROM</th><th>PuP pack</th><th>Action</th><th>Table info</th><th>Missing</th></tr></thead>
 <tbody>{"".join(rows) or '<tr><td colspan="7" class="muted">No tables.</td></tr>'}</tbody></table>
-<p class="small muted">USER ACTION NEEDED: something you have to do or check. FIXED BY APP: handled by the wizard during the migration. Hover over a line for the full note.</p>
+<p class="small muted">USER ACTION NEEDED: something to do or check by hand. FIXED BY APP: handled by the wizard during the migration. Hover over a line for the full note.</p>
 <script>{JS}</script></body></html>"""
 
 
