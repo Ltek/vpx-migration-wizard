@@ -1561,11 +1561,8 @@ def pupdmd_review(core: Any, state: Any) -> dict[str, Any]:
     return out
 
 
-LABS_MEDIALOOP = "labs:medialoop"  # the hidden MediaLoop section (Ctrl+Alt+L on the guide page)
-
-
 def medialoop_review(core: Any, state: Any) -> dict[str, Any]:
-    """DMD & FullDMD of the tables without a PuP pack on the DMD screen, through MediaLoop (hidden test feature)."""
+    """DMD & FullDMD of the tables without a PuP pack on the DMD screen, through MediaLoop."""
 
     out: dict[str, Any] = {"ok": False, "reason": "", "fix": [], "good": [], "other": [], "applied": [], "custom": [], "global": None, "plugin": None}
     root = (state.paths.get("vpx109_root") or "").strip()
@@ -1909,8 +1906,6 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
             return pupdmd.apply(rows, core.merge_ini_section, core.INI_DELETE_KEY, core.render_pup_displays_json)
         return pupdmd.undo(rows)
     if path.startswith("/api/guide/medialoop-"):
-        if not load_status(state).get("ui", {}).get(LABS_MEDIALOOP):
-            raise ValueError("The MediaLoop section is hidden: press Ctrl+Alt+L on the guide page to show it.")
         if path == "/api/guide/medialoop-review":
             return medialoop_review(core, state)
         if path == "/api/guide/medialoop-online":

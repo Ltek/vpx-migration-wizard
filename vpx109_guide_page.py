@@ -1030,7 +1030,7 @@ BODY.settings = async (s, el, x) => {
   if (saved.screens >= 2) drawPlace(q('#st-place'), await api('/api/guide/display-place-plan', {}).catch(e => ({ok: false, reason: e.message})));
   drawTini(q('#st-tini'), await api('/api/guide/table-ini-review', {}).catch(() => null));
   drawPupDmd(q('#st-pupdmd'), await api('/api/guide/pupdmd-review', {}).catch(() => null));
-  if ((S.ui || {})['labs:medialoop']) drawMediaLoop(q('#st-medialoop'), await api('/api/guide/medialoop-review', {}).catch(e => ({ok: false, reason: e.message})));
+  drawMediaLoop(q('#st-medialoop'), await api('/api/guide/medialoop-review', {}).catch(e => ({ok: false, reason: e.message})));
   drawNix(q('#st-nix'), CHECKS_AT ? await api('/api/guide/nix-review', {}).catch(() => null) : null);
   drawB2sArt(q('#st-b2sart'), await api('/api/guide/b2sart-review', {}).catch(() => null));
   const runChecks = rescan => guard(async () => {
@@ -1201,18 +1201,6 @@ function dmdHtml(d) {
     ${(d.rows || []).length ? `<div class="pills">${pills.filter(([k, , n]) => k === 'all' || n).map(([k, lab, n]) => `<button type="button" class="pill dmdf ${DMDF === k ? 'active' : ''}" data-f="${k}">${lab} (${n})</button>`).join('')}</div>` : ''}
     ${(d.rows || []).length ? `<div style="max-height:360px;overflow:auto"><table class="fixes"><thead><tr><th>Table</th><th>ROM</th><th>Result</th><th>Recommendation</th></tr></thead><tbody>${d.rows.filter(keep).map(x => `<tr><td><strong>${esc(x.table)}</strong></td><td class="kv small">${esc(x.rom)}</td><td class="small"><span class="${L[x.status][0]}">${L[x.status][1]}</span><div class="muted">${esc(x.text)}</div></td><td class="small">${x.verdict ? `<span class="${V[x.verdict][0]}">${V[x.verdict][1]}</span><div class="muted" style="margin-top:3px">${esc(x.advice || '')}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>` : (d.scanned ? '<p class="small muted">No table has its own DMD position in dmddevice.ini, so there was nothing to carry over.</p>' : '')}</div>`;
 }
-// Hidden test feature: the MediaLoop section shows after Ctrl+Alt+L (and hides again); kept in the status file
-document.addEventListener('keydown', e => {
-  if (!(e.ctrlKey && e.altKey && e.code === 'KeyL') || e.repeat) return;
-  e.preventDefault();
-  guard(async () => {
-    const on = !(S.ui || {})['labs:medialoop'];
-    await api('/api/guide/open', {id: 'labs:medialoop', open: on});
-    S.ui = S.ui || {}; S.ui['labs:medialoop'] = on;
-    banner(on ? 'MediaLoop test section shown (Health Check). Ctrl+Alt+L hides it.' : 'MediaLoop test section hidden.', 'ok');
-    if (CUR === 'settings') await render();
-  });
-});
 // DMD positions the user set (not the 10.8 one, not written by the wizard): kept; ticked ones go back to 10.8
 function customHtml(rows, cls, id, fmt) {
   if (!rows.length) return '';
@@ -1233,21 +1221,33 @@ function bindReset(el, cls, id, url, again) {
 let MEDIALOOP_SEL = null, MEDIALOOP_ONLINE = null;
 function drawMediaLoop(el, r) {
   if (!r) { el.innerHTML = ''; return; }
-  const head = `<h3>DMD &amp; FullDMD: tables without a PuP pack (MediaLoop) <span class="stchip st-idle" style="vertical-align:middle">Test</span> <span class="small muted" style="text-transform:none;letter-spacing:0">hidden section: Ctrl+Alt+L</span></h3>`;
+  const head = `<h3>DMD &amp; FullDMD: tables without a PuP pack (MediaLoop)</h3>`;
+  const gap = `<p class="small" style="margin:0"><strong>The gap it fills:</strong> in 10.8, Popper showed each table's FullDMD video or image on the DMD screen and the DMD sat on top of it. VPX 10.9 draws the DMD screen itself, so that media is gone, unless the table has a PuP pack (the PuP plugin draws it, section above) or B2S backglass art.
+      <strong>MediaLoop</strong>, a small VPX 10.9 plugin, brings it back for every other table: it loops the table's <code>medias\\(ScoreView)</code> file (Popper's FullDMD media) on the whole DMD screen, with the live DMD where your 10.8 <code>DmdDevice.ini</code> put it. It works whether the table is started from Popper or from VPX's own menu.</p>
+    <p class="small muted" style="margin:4px 0 0">Not needed for: tables with a PuP pack on the DMD screen, tables whose DMD screen belongs to B2S art or their own <code>.nix</code> layout (MediaLoop steps aside), tables without a <code>(ScoreView)</code> file, and cabinets with a real DMD or no DMD screen.</p>`;
   const pi = r.plugin || {}, on = MEDIALOOP_ONLINE;
   const newer = on && on.version && (!pi.version || on.version.split('.').map(Number).join('.') !== pi.version.split('.').map(Number).join('.'));
   const plugRow = `<div class="tini"><div class="row tight" style="margin:0"><span><strong>MediaLoop plugin:</strong> ${pi.installed ? `installed, version ${esc(pi.version || '?')} <span class="small muted">(${esc(pi.folder)})</span>` : '<span class="warn">not installed</span>'}${on ? ` <span class="small muted">&middot; newest on GitHub: ${esc(on.version)}</span>` : ''}</span>
       <button type="button" id="ml-online" class="btn-outline small-btn">Check GitHub</button>
       ${on && (newer || !pi.installed) ? `<button type="button" id="ml-install" class="primary small-btn">${pi.installed ? 'Update' : 'Install'} MediaLoop ${esc(on.version)}</button>` : ''}</div>
       <div class="small muted" style="margin-top:4px">From the release-files branch of Ltek/vpx-medialoop, into VPX's <code>plugins\\medialoop</code>; an existing copy moves to <code>_previous</code>. Close VPX first.</div></div>`;
+  if (!pi.installed && MEDIALOOP_ONLINE === null) {  // not installed: look up the newest build once, for the Install button
+    MEDIALOOP_ONLINE = false;
+    api('/api/guide/medialoop-online', {}).then(o => { MEDIALOOP_ONLINE = o; drawMediaLoop(el, r); }).catch(() => {});
+  }
   if (!r.ok) { el.innerHTML = `<div class="decision">${head}${plugRow}<p class="small muted" style="margin:8px 0 0">${esc(r.reason || '')}</p></div>`; bindML(el, r); return; }
+  if (!pi.installed) {
+    const n = (r.fix || []).length + (r.good || []).length;
+    el.innerHTML = `<div class="decision">${head}${gap}${plugRow}<p class="small" style="margin:8px 0 0">${n ? `${n} of your tables could use it. ` : ''}Install MediaLoop first; the tables to set up are listed here then.</p></div>`;
+    bindML(el, r); return;
+  }
   const fix = r.fix || [], good = r.good || [], other = r.other || [], applied = r.applied || [], g = r.global;
   if (MEDIALOOP_SEL === null) MEDIALOOP_SEL = new Set(fix.map(x => x.table));
   const todo = fix.length + (g && g.needs ? 1 : 0);
   const plan = x => [x.plan.window ? 'make the DMD screen whole (a window over the whole screen, in the table\'s .ini)' : '', x.plan.dmd ? `ScoreView.DMD = ${x.plan.dmd}` : '', x.plan.none ? 'ScoreView = none (MediaLoop steps aside)' : ''].filter(Boolean).join('; ');
   const custom = r.custom || [];
   el.innerHTML = `<div class="decision"${todo ? ' style="border-color:var(--warn)"' : ''}>${head}
-    <p class="small" style="margin:0">For tables without a PuP pack on the DMD screen: MediaLoop loops the table's <code>medias\\(ScoreView)</code> video (Popper's FullDMD video) on the whole DMD screen, with the live DMD where your 10.8 <code>DmdDevice.ini</code> put it.</p>
+    ${gap}
     <details class="adv" style="margin-top:10px"><summary>More info</summary><div class="small"><ul style="margin:4px 0 0;padding-left:18px">
       <li>MediaLoop reads <code>[Plugin.MediaLoop]</code> in the table's own <code>.ini</code> itself, so it works the same from Popper and from VPX's table menu.</li>
       <li><strong>Whole screen:</strong> the table's <code>.ini</code> gets a ScoreView window over the whole DMD screen, so a DMD-sized window (in <code>VPinballX.ini</code> or the table's <code>.ini</code>) does not squeeze the video; <strong>the DMD's place:</strong> <code>ScoreView.DMD</code> from the table's <code>DmdDevice.ini</code> section, else <code>[virtualdmd]</code>.</li>

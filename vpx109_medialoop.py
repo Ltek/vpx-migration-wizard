@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """VPX Migration Wizard: DMD & FullDMD for tables without a PuP pack, through the MediaLoop plugin (step 6).
 
-Hidden test feature (Ctrl+Alt+L on the guide page).  MediaLoop (Ltek/vpx-medialoop) loops the table's
+The gap it fills: in 10.8, Popper showed a table's FullDMD media on the DMD screen under the DMD; VPX 10.9 draws
+that screen itself, so only tables with a PuP pack (or B2S art) get it.  MediaLoop (Ltek/vpx-medialoop) loops the table's
 ``medias\\(ScoreView) *`` video on the DMD screen and draws the live DMD on it at ``[Plugin.MediaLoop]
 ScoreView.DMD`` from the table's ``.ini``.  It reads that section itself, so the VPX bug that ignores a
 table's renderer priorities when it is started from VPX's table menu does not affect it.

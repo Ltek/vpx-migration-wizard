@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Ltek/vpx-migration-wizard/tree/release-files"><strong>⬇️ Download the Windows portable ZIP</strong></a>
-  · no Python needed
+  <a href="https://github.com/Ltek/vpx-migration-wizard/raw/release-files/vpx-migration-wizard-latest-win64-portable.zip"><strong>⬇️ Download the Windows portable ZIP</strong></a>
+  · no Python needed · <a href="https://github.com/Ltek/vpx-migration-wizard/tree/release-files">all files</a>
 </p>
 
 <p align="center">
@@ -26,6 +26,7 @@
 - 🛡️ **10.8 keeps working** the whole time: nothing in 10.8 is moved or changed, and Popper can launch both versions
 - 📦 **Installs VPX 10.9 for you** from the official release ZIP (downloads it from GitHub and checks its SHA-256)
 - 🩺 **Health Check** for your screen setup (1 to 4 screens, real DMD or not): places the backglass, DMD and topper windows on the right monitors, with fixes marked Recommended, Optional or Not needed, and a clean-up of old settings
+- 🎞️ **FullDMD videos under the DMD, as in 10.8**: for tables with a PuP pack (the PuP plugin) and, through the [MediaLoop](https://github.com/Ltek/vpx-medialoop) plugin, for every other table with Popper FullDMD media. It installs MediaLoop for you and keeps any DMD position you set by hand
 - 🟦 **ScoreView and DMD review**: finds `.nix` layouts VPX 10.9 would ignore and B2S DMDs that would be squeezed, repairs them after a backup, and shows what happened to every `DmdDevice.ini` position from 10.8 (exportable as CSV or HTML)
 - 🎰 **Migrates every table into its own folder** the 10.9 way: ROMs, saves, high scores, backglass, PuP packs, colorization, DMD positions and Popper media
 - 🔗 **Hardlinks** when 10.8 and 10.9 are on one NTFS drive: 176 tables take almost no extra space
@@ -97,8 +98,8 @@ The screenshots below show a made-up 12-table vPin.
 ## 🚀 Quick install (5 minutes)
 
 1. **Make a full backup** of the vPin.
-2. Download `vpx-migration-wizard-v<version>-win64-portable.zip` from the
-   [release-files branch](https://github.com/Ltek/vpx-migration-wizard/tree/release-files). It carries the official
+2. Download the [Windows portable ZIP](https://github.com/Ltek/vpx-migration-wizard/raw/release-files/vpx-migration-wizard-latest-win64-portable.zip) (always the newest build; every file is on the
+   [release-files branch](https://github.com/Ltek/vpx-migration-wizard/tree/release-files)). It carries the official
    signed Python.org runtime, so nothing else has to be installed.
 3. Extract it anywhere on the vPin (for example `C:\vPinball\vpxwiz`) and double-click **`run_migrator_ui.bat`**.
 4. The wizard opens in your browser and finds your 10.8, VPinMAME and Popper folders by itself. Work through the
