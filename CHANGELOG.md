@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.23.78
+
+- **Missing ROM** is no longer reported for original / custom tables whose `cGameName` PinMAME happens to know (in `gamelist.txt` or `VPMAlias.txt`) but whose script never starts PinMAME: no `LoadVPM`, no `VPinMAME`, no `Controller.GameName`, no PinMAME hardware script (for example Rambo, which only uses `core.vbs` / `controller.vbs` for B2S, FlexDMD and its high scores). Comments are ignored for this check.
+- Scan results: long table notes are shown in full and wrap in their cell (they were cut off with "..."), in the HTML report too.
+
 ## v2026.12.23.77
 
 - **DMD positions from dmddevice.ini (10.8)** no longer asks to migrate again the tables whose DMD sits on their FullDMD video (a PuP pack on the DMD screen, or a `(ScoreView)` file with MediaLoop installed). Migrating them again would write the DMD-sized window that squeezes the video. They are listed as **on its FullDMD video** (a filter of their own) and set up in the DMD & FullDMD sections instead.

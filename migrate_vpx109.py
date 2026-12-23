@@ -265,6 +265,7 @@ SAVEVALUE_CALL_RE = re.compile(r"(?i)(?<![\w])(?:SaveValue|LoadValue)\s*(?:\(\s*
 SAVEVALUE_RE = re.compile(r"(?i)(?<![\w])(?:SaveValue|LoadValue)\b")
 VPINSPA_RE = re.compile(r'(?i)CreateObject\s*\(\s*"VPinSPA\.Controller"\s*\)')
 LOADVPM_CALL_RE = re.compile(r"(?i)^(?:Call\s+)?LoadVPM\b")
+PINMAME_HINT_RE = re.compile(r"(?i)\bVPinMAME\b|\bController\.GameName\b|\bvpmInit\b|\bLoadVPM\b|\bUseVPMDMD\b|\bPinMAMETimer\b")
 SELECT_CASE_RE = re.compile(r"(?i)^Select\s+Case\s+([A-Za-z_][\w]*)\b")
 CASE_RE = re.compile(r"(?i)^Case\s+(.+)$")
 IF_EQ_RE = re.compile(r"(?i)^(?:If|ElseIf)\s+([A-Za-z_][\w]*)\s*=\s*([^\s]+)\s+Then(?:\s+(.*))?$")
@@ -298,6 +299,9 @@ class ScriptInfo:
     uses_vpreg: bool = False
     uses_vpinmame: bool = False
     uses_vpinspa: bool = False
+    # anything in the script that talks to PinMAME at all (VPinMAME, Controller.GameName, vpmInit...): a table
+    # without it never starts PinMAME, so its cGameName needs no ROM even when PinMAME knows the name
+    mentions_pinmame: bool = False
 
 
 @dataclass
@@ -1215,8 +1219,28 @@ def _extract_rom_value(expr: str, env: dict[str, str]) -> str | None:
     return val if ROM_TOKEN_RE.fullmatch(val) else None
 
 
+def _strip_comments_for_hint(text: str) -> str:
+    """The script without ``'`` comments and ``Rem`` lines (enough for the PinMAME hint; strings are kept)."""
+
+    out = []
+    for line in (text or "").splitlines():
+        t = line.lstrip()
+        if t.startswith("'") or t[:4].casefold() == "rem ":
+            continue
+        q = False
+        for i, ch in enumerate(line):
+            if ch == '"':
+                q = not q
+            elif ch == "'" and not q:
+                line = line[:i]
+                break
+        out.append(line)
+    return "\n".join(out)
+
+
 def parse_script(text: str) -> ScriptInfo:
     info = ScriptInfo()
+    info.mentions_pinmame = bool(PINMAME_HINT_RE.search(_strip_comments_for_hint(text)))
     statements = list(code_statements(text))
     env: dict[str, str] = {}
     num_env: dict[str, int] = {}
@@ -5345,6 +5369,7 @@ def analyze_table(
         info.vpreg_keys.extend(extra.vpreg_keys)
         info.uses_vpreg = info.uses_vpreg or extra.uses_vpreg
         info.uses_vpinmame = info.uses_vpinmame or extra.uses_vpinmame
+        info.mentions_pinmame = info.mentions_pinmame or extra.mentions_pinmame
         info.uses_vpinspa = info.uses_vpinspa or extra.uses_vpinspa
         if not info.roms:
             info.roms.extend(extra.roms)
@@ -5524,6 +5549,7 @@ def _table_file_transfers(
             info.alternate_roms,
             uses_vpinmame=info.uses_vpinmame,
             uses_vpinspa=info.uses_vpinspa,
+            mentions_pinmame=info.mentions_pinmame or info.uses_vpinmame,
         )
         _plan_color_and_sound(plan, cabinet)
         _plan_pup(plan, cabinet)
@@ -6312,6 +6338,7 @@ def _plan_rom(
     alternate_names: Sequence[str],
     uses_vpinmame: bool = True,
     uses_vpinspa: bool = False,
+    mentions_pinmame: bool = True,
 ) -> None:
     assert plan.rom is not None
     alias_lines: list[str] = []
@@ -6323,6 +6350,7 @@ def _plan_rom(
             "",
             uses_vpinmame=uses_vpinmame,
             uses_vpinspa=uses_vpinspa,
+            mentions_pinmame=mentions_pinmame,
         )
     )
     seen = {plan.rom.casefold()}
@@ -6342,6 +6370,7 @@ def _plan_rom(
                 f"alternate ROM {name}",
                 uses_vpinmame=uses_vpinmame,
                 uses_vpinspa=uses_vpinspa,
+                mentions_pinmame=mentions_pinmame,
             )
         )
     if alias_lines:
@@ -6366,6 +6395,7 @@ def _attach_rom(
     note: str,
     uses_vpinmame: bool = True,
     uses_vpinspa: bool = False,
+    mentions_pinmame: bool = True,
 ) -> list[str]:
     """Copy one ROM zip, its split-set parent, samples, and its nvram and cfg.
 
@@ -6386,7 +6416,7 @@ def _attach_rom(
         or (bool(chain) and chain[-1].casefold() in cabinet.gamelist_families)
         or bool(chain)
     )
-    expect_rom = uses_vpinmame or known_vpm_rom
+    expect_rom = uses_vpinmame or (known_vpm_rom and mentions_pinmame)
     if rom_zip is None:
         if expect_rom and (not uses_vpinspa or note):
             label = f"alternate ROM zip {rom_name}" if note else f"ROM zip {rom_name}"
@@ -10081,6 +10111,25 @@ def run_self_test() -> int:
         assert orig_plan.missing == [], orig_plan.missing
         assert orig_plan.rom_source == "non-ROM (Original/EM)"
 
+        # a custom table whose cGameName PinMAME knows (gamelist or VPMAlias), but that never starts PinMAME
+        # (no LoadVPM, no VPinMAME, only core.vbs / controller.vbs for B2S and FlexDMD): no ROM expected
+        rambo_script = """
+        Const cGameName = "Rambo"
+        ExecuteGlobal GetTextFile("core.vbs")
+        ExecuteGlobal GetTextFile("controller.vbs")
+        FlexDMD.GameName = cGameName
+        If B2SOn = true Then Controller.Stop
+        ' Set Controller = CreateObject("VPinMAME.Controller")
+        """
+        rambo_info = parse_script(rambo_script)
+        assert not rambo_info.uses_vpinmame and not rambo_info.mentions_pinmame, rambo_info
+        rambo_plan = TablePlan(stem="Rambo", vpx=root / "Rambo.vpx", dest_dir=root / "out" / "Rambo")
+        rambo_plan.rom = "Rambo"
+        rambo_cab = make_cabinet(zips={})
+        rambo_cab.aliases = {"rambo": "rambo_base"}
+        _plan_rom(rambo_plan, rambo_cab, [], uses_vpinmame=False, mentions_pinmame=rambo_info.mentions_pinmame)
+        assert rambo_plan.missing == [], rambo_plan.missing
+        assert parse_script('Set Controller = CreateObject("VPinMAME.Controller")').mentions_pinmame
         vpm_script = """
         Const cGameName = "poto"
         LoadVPM "01120100", "de.vbs", 3.12
