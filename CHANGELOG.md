@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.23.74
+
+- Health Check: the table scan that **Run Checks** starts shows its progress right under the Run Checks button (with Cancel), not in the bar at the bottom of the window. **Run Checks** and **Scan the tables again** are greyed out until the checks are done.
+- **DMD positions from dmddevice.ini (10.8)** and **DMD & FullDMD: tables without a PuP pack (MediaLoop)** show the **Needs a table scan** chip when there is no scan yet, like the other parts that need one.
+
 ## v2026.12.23.73
 
 - **Migrate tables (step 5)** says when migrated tables have FullDMD media to set up: how many have a PuP pack on the DMD screen, and how many have Popper FullDMD media and no PuP pack (MediaLoop), with a link to the Health Check's DMD & FullDMD sections.

@@ -223,6 +223,10 @@ PAGE = r"""<!doctype html>
   #banner.err { display:block; background:#3b1519; border:1px solid var(--err); }
   #banner.warn { display:block; background:#2d2610; border:1px solid var(--warn); }
   #banner.ok { display:block; background:#12301b; border:1px solid var(--ok); }
+  .jobinline { display:none; align-items:center; gap:10px; flex-wrap:wrap; margin:8px 0 0; padding:8px 12px; border:1px solid var(--border); border-radius:8px; background:var(--card); }
+  .jobinline progress { width:220px; }
+  .spin { width:14px; height:14px; border:2px solid var(--border); border-top-color:var(--accent, #4aa3ff); border-radius:50%; animation:spin .8s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
   #jobbar { display:none; position:fixed; left:0; right:0; bottom:0; background:var(--card); border-top:1px solid var(--border); padding:10px 20px; z-index:5; }
   progress { width:240px; }
   .nm { max-width:340px; }
@@ -480,9 +484,20 @@ const OPT_GROUPS = __OPTGROUPS__;
 let MIG = {state:null, filter:'all', q:'', sel:new Set(), loaded:false, sort:'name'};
 
 async function migState() { MIG.state = await api('/api/state'); return MIG.state; }
-function legacyJob(onDone) {
+// host: an element on the page to show the progress in (next to the button that started the job); the bar at the
+// bottom of the window is used when there is none, or once the host is gone (another step was opened)
+function legacyJob(onDone, host) {
   const bar = document.getElementById('jobbar'), msg = document.getElementById('jobmsg'), prog = document.getElementById('jobprog');
-  bar.style.display = 'block';
+  const inline = () => host && host.isConnected;
+  const show = (text, pct, total) => {
+    if (inline()) {
+      bar.style.display = 'none';
+      host.style.display = 'flex';
+      host.innerHTML = `<span class="spin" aria-hidden="true"></span><span class="small">${esc(text)}</span>${total ? `<progress max="100" value="${pct}"></progress>` : ''}<button type="button" class="btn-outline small-btn">Cancel</button>`;
+      host.querySelector('button').onclick = () => api('/api/cancel', {}).catch(() => {});
+    } else bar.style.display = 'block';
+  };
+  show('Starting\u2026', 0, 0);
   clearInterval(jobTimer);
   const cancel = document.getElementById('jobcancel');
   cancel.onclick = () => api('/api/cancel', {}).catch(() => {});
@@ -492,8 +507,10 @@ function legacyJob(onDone) {
     msg.textContent = (job.message || '') + (job.current_item ? ' \u00b7 ' + job.current_item : '');
     prog.value = job.total ? Math.round(100 * job.current / job.total) : 0;
     prog.style.display = job.total ? 'inline-block' : 'none';
+    if (job.status === 'running') show(msg.textContent || 'Working\u2026', prog.value, job.total);
     if (job.status !== 'running') {
       clearInterval(jobTimer); bar.style.display = 'none';
+      if (inline()) { host.innerHTML = ''; host.style.display = 'none'; }
       cancel.onclick = () => api('/api/guide/job-cancel', {});
       if (job.status === 'error') banner(job.error || job.message || 'The job failed.', 'err');
       else if (job.status === 'cancelled') banner('Cancelled.', 'err');
@@ -981,7 +998,7 @@ BODY.settings = async (s, el, x) => {
   el.innerHTML = `<div class="row" id="st-run" style="margin-top:0"><button id="st-check" class="primary">Run Checks</button>${scanned ? '<button type="button" id="st-rescan" class="btn-outline" title="Scan the tables again (as in step 5), then run the checks: for tables added or changed outside the wizard">Scan the tables again</button>' : ''}<span class="small muted">${CHECKS_AT
       ? `Checked at ${esc(CHECKS_AT)}. Each part below shows what it found; work down the page, in this order.`
       : 'Runs every check on this page, in the order to work through them: VPinballX.ini, your screens and windows, the table settings, the ScoreView layouts and the backglasses. Reads only; nothing changes until you click a fix.'}${scanned ? '' : ' <strong>No table scan yet since the wizard started:</strong> it scans your tables first (as in step 5, with your step 5 options), which takes a moment.'}</span></div>`
-    + '<div id="st-folders"></div><div id="st-input"></div><div id="st-clean"></div>' + scrHtml
+    + '<div id="st-job" class="jobinline" role="status" aria-live="polite"></div><div id="st-folders"></div><div id="st-input"></div><div id="st-clean"></div>' + scrHtml
     + '<div id="st-health"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-bright"></div><div id="st-tini"></div><div id="st-pupdmd"></div><div id="st-medialoop"></div><div id="st-nix"></div><div id="st-b2sart"></div>';
   x.below.innerHTML = '';
   const fitem = (s.items || []).find(i => (i.problems || []).length);
@@ -1034,6 +1051,7 @@ BODY.settings = async (s, el, x) => {
   drawNix(q('#st-nix'), CHECKS_AT ? await api('/api/guide/nix-review', {}).catch(() => null) : null);
   drawB2sArt(q('#st-b2sart'), await api('/api/guide/b2sart-review', {}).catch(() => null));
   const runChecks = rescan => guard(async () => {
+    ['#st-check', '#st-rescan'].forEach(id => { const b = q(id); if (b) b.disabled = true; });  // until the checks are done (render() redraws them)
     const finish = async note => {
       CHECKS_AT = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
       B2SART_SEL = null;
@@ -1052,8 +1070,8 @@ BODY.settings = async (s, el, x) => {
     legacyJob(async job => {
       if (job.status === 'done') await finish(ticked ? ` The scan cleared the ${ticked} table${ticked === 1 ? '' : 's'} you had ticked in step 5: tick ${ticked === 1 ? 'it' : 'them'} again there before you migrate.` : '');
       else await render();
-    });
-  });
+    }, q('#st-job'));
+  }).finally(() => { ['#st-check', '#st-rescan'].forEach(id => { const b = q(id); if (b && b.isConnected && !(document.getElementById('st-job') || {}).innerHTML) b.disabled = false; }); });
   q('#st-check').addEventListener('click', () => runChecks(false));
   const rs = q('#st-rescan'); if (rs) rs.addEventListener('click', () => runChecks(true));
 };
@@ -1185,7 +1203,8 @@ function dmdHtml(d) {
   const V = {migrate: ['stchip st-todo', 'Migrate again'], leave: ['stchip st-idle', 'Leave it'], check: ['stchip st-todo', 'Check on screen']};
   const c = d.counts || {}, f = d.in_file || {}, tm = c.to_migrate || 0;
   const todo = !d.scanned || tm > 0;
-  const chip = todo ? '<span class="stchip st-todo" style="vertical-align:middle">To do</span>' : '<span class="stchip st-done" style="vertical-align:middle">Done</span>';
+  const chip = !d.scanned ? '<span class="stchip st-todo" style="vertical-align:middle">Needs a table scan</span>'
+    : todo ? '<span class="stchip st-todo" style="vertical-align:middle">To do</span>' : '<span class="stchip st-done" style="vertical-align:middle">Done</span>';
   const head = !d.scanned ? 'No scan results yet: click Run Checks at the top (it scans your tables first) to see what happened to each table\'s DMD position.'
     : `${f.per_rom !== undefined ? `dmddevice.ini has ${f.per_rom} per-table position(s)${f.global ? ' and a global one' : ''}. ` : ''}${c.migrated || 0} migrated, ${c.check || 0} to check on screen, ${c.global || 0} covered by the global position, ${((c.kept || 0) + (c.b2s || 0))} 3-screen B2S, ${c.not || 0} not migrated.`;
   const rec = !d.scanned ? '' : tm
@@ -1221,7 +1240,7 @@ function bindReset(el, cls, id, url, again) {
 let MEDIALOOP_SEL = null, MEDIALOOP_ONLINE = null;
 function drawMediaLoop(el, r) {
   if (!r) { el.innerHTML = ''; return; }
-  const head = `<h3>DMD &amp; FullDMD: tables without a PuP pack (MediaLoop)</h3>`;
+  const head = `<h3>DMD &amp; FullDMD: tables without a PuP pack (MediaLoop)${r.ok ? '' : ' <span class="stchip st-todo" style="vertical-align:middle">Needs a table scan</span>'}</h3>`;
   const gap = `<p class="small" style="margin:0"><strong>The gap it fills:</strong> in 10.8, Popper showed each table's FullDMD video or image on the DMD screen and the DMD sat on top of it. VPX 10.9 draws the DMD screen itself, so that media is gone, unless the table has a PuP pack (the PuP plugin draws it, section above) or B2S backglass art.
       <strong>MediaLoop</strong>, a small VPX 10.9 plugin, brings it back for every other table: it loops the table's <code>medias\\(ScoreView)</code> file (Popper's FullDMD media) on the whole DMD screen, with the live DMD where your 10.8 <code>DmdDevice.ini</code> put it. It works whether the table is started from Popper or from VPX's own menu.</p>
     <p class="small muted" style="margin:4px 0 0">Not needed for: tables with a PuP pack on the DMD screen, tables whose DMD screen belongs to B2S art or their own <code>.nix</code> layout (MediaLoop steps aside), tables without a <code>(ScoreView)</code> file, and cabinets with a real DMD or no DMD screen.</p>`;
