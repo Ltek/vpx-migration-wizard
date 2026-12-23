@@ -2,6 +2,10 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.23.88
+
+- **The wizard finds VPX 10.9 itself when its install folder is set wrong.** When the install folder in the settings has no `VPinballX_BGFX64.exe` but the folder VPX 10.9 really runs from does (the install of its settings folder `<folder>\Settings\10.9`, `<install folder>\VPinballX`, or the 10.9 Tables folder's parent), the wizard switches to that folder everywhere (status bar, PinUP Popper emulator, launcher, checks), says so at the top and records it in the history. On a cabinet set to `C:\vPinball` with VPX in `C:\vPinball\VPinballX`, the PinUP Popper step then offers to fix the 10.9 emulator's Launch EXE Folder and Games Folder together.
+
 ## v2026.12.23.87
 
 - **Current status bar** (was "Choices so far"): the 10.9 layout and folders, **Migrated: N of N**, **Audited: N of N**, and the installed **VPX** build and **MediaLoop** version. When either has a newer build on GitHub (looked up at most every 6 hours), it turns yellow with **Update VPX** or **Install / Update MediaLoop**. The separate VPX update notice is folded into it.

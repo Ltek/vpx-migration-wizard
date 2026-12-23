@@ -516,6 +516,7 @@ async function render() {
   if (!CUR || !S.steps.some(s => s.id === CUR)) {
     CUR = S.steps.some(s => s.id === S.current) ? S.current : (S.steps.find(s => s.state !== 'done') || S.steps[0]).id;
   }
+  if (S.root_note) { const b = document.getElementById('banner'); b.className = 'warn'; b.textContent = S.root_note; }
   drawBar(); drawSummary(); drawNextUp(); await drawPanel();
   if (attnSteps.includes(CUR)) {  // what this step's page shows now decides its chip in the step bar
     const panel = document.getElementById('panel');

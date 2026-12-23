@@ -1362,9 +1362,41 @@ def auto_discover(core: Any, state: Any, data: dict[str, Any]) -> str:
     return note
 
 
+def fix_install_root(core: Any, state: Any, data: dict[str, Any]) -> str:
+    """When the install folder in the settings does not hold VPinballX_BGFX64.exe but the folder VPX 10.9 really
+    runs from does (its settings folder's install, <root>\\VPinballX, the 10.9 Tables folder's parent), use that
+    one everywhere (the status bar, the Popper emulator, the launcher, the checks).  Returns a note, or ''."""
+
+    root = (state.paths.get("vpx109_root") or "").strip()
+    pref = (state.paths.get("vpx109_pref_path") or "").strip()
+    if not root or Path(lay.join_path(root, lay.EXE_NAME)).is_file():
+        return ""
+    real = lay.find_install(root, pref, state.paths.get("dest_tables", ""))
+    if not real or lay.same_path(real, root):
+        return ""
+    with state.lock:
+        state.paths["vpx109_root"] = real
+        if not pref or lay.same_path(pref, lay.default_pref_path(root)):
+            state.paths["vpx109_pref_path"] = ""  # unified: <real>\Settings\10.9
+    saved = data.get("layout")
+    if isinstance(saved, dict) and saved.get("root") and lay.same_path(saved["root"], root):
+        saved["root"] = real
+        try:
+            save_status(core, state, data)
+        except OSError:
+            pass
+    note = f"The install folder was set to {root}, but VPX 10.9 is in {real} (VPinballX_BGFX64.exe): the wizard now uses {real}."
+    try:
+        history_of(state).observe("install-folder", "VPX 10.9 install folder", "install", {"corrected": note})
+    except Exception:  # noqa: BLE001
+        pass
+    return note
+
+
 def state_payload(core: Any, state: Any) -> dict[str, Any]:
     data = load_status(state)
     choose.restore(state, data)
+    root_note = fix_install_root(core, state, data)
     discover_note = auto_discover(core, state, data)
     before = json.dumps(data.get("done_once", {}), sort_keys=True)
     steps = compute_steps(core, state, data)
@@ -1399,6 +1431,7 @@ def state_payload(core: Any, state: Any) -> dict[str, Any]:
         "layout_kind": lay.layout_from_paths(state.paths).kind,
         "current": data.get("ui", {}).get("current", ""),
         "counts": _counts(state, data, steps),
+        "root_note": root_note,
     }
 
 
@@ -2498,6 +2531,24 @@ class _FakeState:
 
 
 def self_test(core: Any) -> None:
+    # the install folder set to a folder without VPX, while VPX 10.9 runs from <root>\VPinballX: corrected
+    import tempfile as _tf
+
+    with _tf.TemporaryDirectory() as _td:
+        _r = Path(_td) / "vPinball"
+        (_r / "VPinballX").mkdir(parents=True)
+        (_r / "VPinballX" / lay.EXE_NAME).write_bytes(b"x")
+
+        class _FS:
+            pass
+        fs = _FS()
+        fs.lock = threading.Lock()
+        fs.config_path = str(Path(_td) / "migrate_vpx109.ini")
+        fs.paths = {"vpx109_root": str(_r), "vpx109_pref_path": "", "dest_tables": str(_r / "VPinballX" / "Tables")}
+        d0 = {"layout": {"root": str(_r), "kind": "unified"}}
+        note = fix_install_root(core, fs, d0)
+        assert fs.paths["vpx109_root"] == str(_r / "VPinballX") and "VPinballX_BGFX64.exe" in note and d0["layout"]["root"] == str(_r / "VPinballX"), (fs.paths, note)
+        assert fix_install_root(core, fs, d0) == ""  # right now: nothing to do
     import tempfile
 
     with tempfile.TemporaryDirectory() as td:

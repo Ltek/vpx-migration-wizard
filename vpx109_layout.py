@@ -167,6 +167,30 @@ def layout_from_values(root: Any = "", pref_path: Any = "", tables: Any = "") ->
     return Vpx109Layout(root=r, pref_path=p, tables_dir=t if t and r and not same_path(t, join_path(r, "Tables")) else "")
 
 
+def find_install(root: str, pref_path: str = "", tables: str = "", is_file: Any = None) -> str:
+    """The folder that really holds ``VPinballX_BGFX64.exe``: ``root`` when it does, else the first of the
+    settings folder's install (``<x>\\Settings\\10.9`` -> ``<x>``), ``<root>\\VPinballX``, the 10.9 Tables
+    folder's parent.  ``""`` when none has it (not installed yet, or not on this PC)."""
+
+    has = is_file or (lambda p: Path(p).is_file())
+    cands: list[str] = []
+    if root:
+        cands.append(root)
+    pp = str(pref_path or "").strip()
+    if pp and pp.casefold() not in {"appdata", "%appdata%"}:
+        parts = Path(pp.replace("\\", "/")).parts
+        if len(parts) >= 3 and parts[-2].casefold() == "settings":
+            cands.append(str(pp).rsplit("\\", 2)[0] if "\\" in pp else str(Path(pp).parent.parent))
+    if root:
+        cands.append(join_path(root, "VPinballX"))
+    if tables:
+        cands.append(str(tables).rsplit("\\", 1)[0] if "\\" in str(tables) else str(Path(tables).parent))
+    for c in cands:
+        if c and has(join_path(c, EXE_NAME)):
+            return c
+    return ""
+
+
 def layout_from_args(args: Any) -> Vpx109Layout:
     return layout_from_values(
         getattr(args, "vpx109_root", None),
@@ -621,6 +645,13 @@ def suggest_tables_folder(root: str) -> str:
 
 
 def self_test() -> None:
+    have = {r"C:\vPinball\VPinballX\VPinballX_BGFX64.exe"}
+    fi = lambda p: p in have  # noqa: E731
+    assert find_install(r"C:\vPinball", r"C:\vPinball\VPinballX\Settings\10.9", "", fi) == r"C:\vPinball\VPinballX"
+    assert find_install(r"C:\vPinball", "", r"C:\vPinball\VPinballX\Tables", fi) == r"C:\vPinball\VPinballX"
+    assert find_install(r"C:\vPinball", "", "", fi) == r"C:\vPinball\VPinballX"
+    assert find_install(r"C:\vPinball\VPinballX", "", "", fi) == r"C:\vPinball\VPinballX"
+    assert find_install(r"D:\x", "", "", fi) == ""
     import tempfile
 
     # path joining keeps Windows style on any host
