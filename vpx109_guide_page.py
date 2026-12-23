@@ -129,7 +129,7 @@ PAGE = r"""<!doctype html>
   table.results td { font-size:13.5px; }
   table.results tr.dim td { opacity:.6; }
   td.nowrap { white-space:nowrap; } code.nw { word-break:keep-all; white-space:nowrap; }
-  .note { font-size:13px; padding:4px 7px; border-radius:5px; margin-bottom:4px; border:1px solid var(--border); }
+  .note { font-size:13px; padding:4px 7px; border-radius:5px; margin-bottom:4px; border:1px solid var(--border); white-space:normal; overflow-wrap:anywhere; }
   .note .ntag { font-size:10px; font-weight:700; letter-spacing:.04em; padding:1px 5px; border-radius:3px; margin-right:6px; }
   .n-user { border-color:rgba(248,81,73,.45); background:rgba(248,81,73,.10); } .n-user .ntag { background:rgba(248,81,73,.3); color:#ffa198; }
   .n-fixed { border-color:rgba(63,185,80,.40); background:rgba(63,185,80,.10); } .n-fixed .ntag { background:rgba(63,185,80,.28); color:#7ee787; }

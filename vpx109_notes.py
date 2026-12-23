@@ -63,7 +63,7 @@ def classify(message: str) -> dict[str, str]:
     for pat, kind, short in RULES:
         if re.search(pat, message, re.IGNORECASE):
             return {"kind": kind, "short": short, "full": message}
-    return {"kind": "info", "short": message if len(message) <= 120 else message[:117].rstrip() + "...", "full": message}
+    return {"kind": "info", "short": message, "full": message}  # shown in full: the table cell wraps it
 
 
 def notes_for(warnings: list[str], error: str = "") -> list[dict[str, str]]:
@@ -101,7 +101,7 @@ def self_test(core: Any = None) -> None:
     assert classify("detected 3-screen B2S DMD: set Priority.B2S=40 in X.ini [ScoreView]")["kind"] == "fixed"
     assert classify("script calls SaveValue/LoadValue; user/VPReg.stg is created empty")["kind"] == "info"
     other = classify("x" * 200)
-    assert other["kind"] == "info" and len(other["short"]) <= 120 and other["full"] == "x" * 200
+    assert other["kind"] == "info" and other["short"] == other["full"] == "x" * 200
     n = notes_for(["generated A.nix FullDMD layout (x)", "generated A.nix FullDMD layout (y)"], "boom")
     assert [x["kind"] for x in n] == ["user", "fixed"], n
     assert missing_view(["directb2s"], "afm") == []
