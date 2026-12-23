@@ -1263,7 +1263,9 @@ def input_drift_open(paths: dict[str, str], data: dict[str, Any]) -> bool:
     """The input settings differ and the user has not chosen to keep Popper's file as it is."""
 
     d = input_drift(paths)
-    return bool(d["found"]) and data.get("ui", {}).get("input_keep") != d.get("sig")
+    # only when the default-location file was saved last (the setup was most likely made there): an older file
+    # that differs is optional to look at, not a step left to do
+    return bool(d["found"]) and bool(d.get("newer")) and data.get("ui", {}).get("input_keep") != d.get("sig")
 
 
 def beta_brightness(ini: Path | None) -> list[str]:
@@ -1683,6 +1685,18 @@ def medialoop_online(fresh: bool = False) -> dict[str, Any]:
     return _cached("medialoop", mloop.newest_online, fresh=fresh)
 
 
+def _restore_old_medialoop(vpx_root: Path) -> str:
+    """After a VPX update whose MediaLoop install failed: put the MediaLoop the update moved to _previous back."""
+
+    prev = vpx_root / "_previous"
+    cands = sorted((p for p in prev.glob("*/plugins/medialoop") if p.is_dir()), key=lambda p: p.stat().st_mtime, reverse=True) if prev.is_dir() else []
+    dest = vpx_root / "plugins" / "medialoop"
+    if not cands or dest.exists():
+        return ""
+    shutil.copytree(cands[0], dest)
+    return mloop.plugin_info(vpx_root).get("version") or "(unknown version)"
+
+
 def medialoop_install_newest(vpx_root: Path) -> dict[str, Any]:
     info = medialoop_online(fresh=True)
     if not info.get("url"):
@@ -1708,15 +1722,23 @@ def updates_status(core: Any, state: Any, fresh: bool = False) -> dict[str, Any]
         out["medialoop"]["newest"] = str(on.get("version") or "")
         out["medialoop"]["error"] = str(on.get("error") or "")
         if on.get("version"):
-            out["medialoop"]["newer"] = (not pi.get("installed")) or _vkey(on["version"]) > _vkey(pi.get("version", ""))
+            out["medialoop"]["newer"] = (not pi.get("installed")) or bool(pi.get("mismatch")) or _vkey(on["version"]) > _vkey(pi.get("version", ""))
     except Exception as exc:  # noqa: BLE001 - offline: the bar says so
         out["medialoop"]["error"] = str(exc)
     try:
         out["vpx"] = _cached("vpx-release", lambda: handle_post(state, "/api/guide/release-info", {}), fresh=fresh)
     except Exception as exc:  # noqa: BLE001
         out["vpx"] = {"error": str(exc)}
+    out["medialoop"]["mismatch"] = bool(pi.get("mismatch"))
+    out["medialoop"]["cfg_version"] = pi.get("cfg_version", "")
+    if getattr(state, "_ml_warning", ""):
+        out["medialoop"]["warning"] = state._ml_warning
     auto = medialoop_auto(state, out["medialoop"], root)
+    if auto.startswith("WAIT: "):
+        out["medialoop"]["waiting"] = auto[6:]
+        auto = ""
     if auto:
+        state._ml_warning = "" if "could not" not in auto else auto
         out["medialoop_auto"] = auto
         pi = mloop.plugin_info(Path(root))
         out["medialoop"].update(installed=pi.get("installed"), version=pi.get("version", ""), folder=pi.get("folder", ""),
@@ -1737,8 +1759,11 @@ def medialoop_auto(state: Any, ml: dict[str, Any], root: str) -> str:
         return ""
     if not root or not Path(lay.join_path(root, lay.EXE_NAME)).is_file():
         return ""
-    if where_runs(load_status(state)) != "cabinet" or inst.running_blockers():
-        return ""  # the status bar keeps its button: VPX is running, or not the vPin
+    if where_runs(load_status(state)) != "cabinet":
+        return ""  # a remote or backup run: the status bar keeps its button
+    busy = inst.running_blockers()
+    if busy:  # tried again on the next look (the page asks every minute while this shows)
+        return f"WAIT: MediaLoop {ml.get('newest')} is ready to install: close {', '.join(busy)} and it installs by itself."
     state._ml_auto_done = True
     was = ml.get("version") or ""
     try:
@@ -2320,7 +2345,7 @@ def _handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         cfg = Path(state.config_path)
 
         def work(progress: Callable[[int, int, str], None], cancelled: Callable[[], bool]) -> Any:
-            log = inst.execute_install(core, plan, config_path=cfg, progress=progress)
+            log = inst.execute_install(core, plan, config_path=cfg, progress=progress, skip_plugins={"medialoop"})
             with state.lock:
                 lay_new = inst.layout_of(inputs, root)
             # MediaLoop with the install too (the wizard also keeps it current by itself: medialoop_auto)
@@ -2328,9 +2353,13 @@ def _handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
             try:
                 ml = medialoop_install_newest(Path(lay_new.root))
                 log = list(log) + [ml["message"]] if isinstance(log, list) else log
-            except Exception as exc:  # noqa: BLE001 - VPX is installed; MediaLoop can be installed later
-                note = f"MediaLoop was not installed ({exc}): install it from the Health Check (DMD & FullDMD, MediaLoop)."
+            except Exception as exc:  # noqa: BLE001 - VPX is installed; keep the old MediaLoop and say so
+                back = _restore_old_medialoop(Path(lay_new.root))
+                note = (f"The newest MediaLoop could not be installed ({exc})."
+                        + (f" The previous MediaLoop {back} was put back for now." if back else "")
+                        + " Use Update MediaLoop in the status bar.")
                 log = list(log) + [note] if isinstance(log, list) else log
+                state._ml_warning = note
             with state.lock:
                 state.paths["vpx109_root"] = lay_new.root
                 state.paths["vpx109_pref_path"] = lay_new.pref_value

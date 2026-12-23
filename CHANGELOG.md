@@ -2,6 +2,14 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.23.91
+
+- **MediaLoop's version is read from the DLL VPX loads**, not only from `plugin.cfg`. A copy whose DLL is not the version its `plugin.cfg` says is shown in red in the status bar (**Reinstall MediaLoop**), and counts as needing an update.
+- **Every MediaLoop install is checked** right after it is written: when the DLL in VPX's `plugins\medialoop` is not the version just downloaded, the install fails with a clear message instead of reporting success.
+- **While Popper or VPX is running, the status bar says MediaLoop is waiting** ("2026.12.23.7 waits: close PinUpMenu.exe") and the wizard looks again every minute, installing it by itself once they are closed. Before, it skipped without a word.
+- **Sync VPX settings** no longer turns yellow after every VPX update. A new build renames the buttons' and axes' labels in the settings file it starts with (`518;A;Axis #6` becomes `518;A;Axis #7`), which changes nothing in what they do: those are ignored (and counted). What is left is shown as a count with the list folded away, and it is only **To do** when the default-location file was saved last (the setup was most likely made there); otherwise it is **Optional**, since Popper and `VPinballX.cmd` use the custom location.
+- **VPX updates install the newest MediaLoop directly** instead of copying the old one back first. Only when that fails is the previous MediaLoop put back (from `_previous`), with a yellow note to use Update MediaLoop.
+
 ## v2026.12.23.90
 
 - **Updating VPX 10.9 keeps MediaLoop (and any other plugin the release does not ship).** The update moved VPX's whole `plugins` folder to `_previous`, MediaLoop with it, so after an update MediaLoop was gone and the checks turned yellow. Plugins the new release does not carry are now copied back into the new `plugins` folder (the install log names them).

@@ -45,7 +45,7 @@ _MEDIA_EXT = {".mp4", ".mkv", ".webm", ".avi", ".mov", ".mpg", ".mpeg", ".m4v", 
 def plugin_info(vpx_root: Path | None) -> dict[str, Any]:
     """``{installed, version, folder}`` of MediaLoop in VPX's plugins folder."""
 
-    out: dict[str, Any] = {"installed": False, "version": "", "folder": ""}
+    out: dict[str, Any] = {"installed": False, "version": "", "folder": "", "cfg_version": "", "dll_version": "", "mismatch": False}
     if vpx_root is None:
         return out
     plugins = pupdmd._find_ci(vpx_root, "plugins", want_dir=True)
@@ -56,8 +56,26 @@ def plugin_info(vpx_root: Path | None) -> dict[str, Any]:
     out["folder"] = str(folder)
     out["installed"] = pupdmd._find_ci(folder, "plugin-medialoop64.dll", want_dir=False) is not None
     m = re.search(r'^\s*version\s*=\s*"?([^"\r\n]+)"?', cfg.read_text(encoding="utf-8", errors="replace"), re.M)
-    out["version"] = m.group(1).strip() if m else ""
+    out["cfg_version"] = m.group(1).strip() if m else ""
+    dll = pupdmd._find_ci(folder, "plugin-medialoop64.dll", want_dir=False)
+    out["dll_version"] = dll_version(dll) if dll is not None else ""
+    # the DLL is what VPX loads: its version wins; plugin.cfg saying something else is a broken install
+    out["version"] = out["dll_version"] or out["cfg_version"]
+    out["mismatch"] = bool(out["dll_version"] and out["cfg_version"] and out["dll_version"] != out["cfg_version"])
     return out
+
+
+_DLL_VER = re.compile(rb"VPX MediaLoop (\d{4}\.\d{2}\.\d{2}\.\d+) loaded")
+
+
+def dll_version(path: Path) -> str:
+    """The version built into ``plugin-medialoop64.dll`` (its ``VPX MediaLoop <version> loaded`` log line)."""
+
+    try:
+        m = _DLL_VER.search(path.read_bytes())
+    except OSError:
+        return ""
+    return m.group(1).decode() if m else ""
 
 
 def scoreview_media(folder: Path) -> list[str]:
@@ -292,6 +310,10 @@ def install(vpx_root: Path, data: bytes) -> dict[str, Any]:
     dest.mkdir(parents=True)
     for name, blob in z["files"].items():
         (dest / name).write_bytes(blob)
+    check = plugin_info(vpx_root)  # read it back: the DLL VPX will load must be the version just downloaded
+    if check.get("version") != z["version"] or check.get("mismatch"):
+        raise ValueError(f"MediaLoop {z['version']} was written to {dest}, but the DLL there reports {check.get('dll_version') or 'no version'}"
+                         f" (plugin.cfg {check.get('cfg_version') or '-'}): close VPX and Popper and install again.")
     return {"version": z["version"], "folder": str(dest), "previous": moved,
             "message": f"MediaLoop {z['version']} installed in {dest}." + (f" The old copy is in {moved}." if moved else "")
                        + " It runs once [Plugin.MediaLoop] Enable = 1 (the settings button below)."}
@@ -381,16 +403,29 @@ def self_test(core: Any) -> None:
         vr = base / "VPinballX"
         (vr / "plugins" / "medialoop").mkdir(parents=True)
         (vr / "plugins" / "medialoop" / "plugin.cfg").write_text('[configuration]\nid = "MediaLoop"\nversion = "2026.12.22.4"\n', encoding="utf-8")
-        (vr / "plugins" / "medialoop" / "plugin-medialoop64.dll").write_bytes(b"MZ")
+        (vr / "plugins" / "medialoop" / "plugin-medialoop64.dll").write_bytes(b"MZ ======== VPX MediaLoop 2026.12.22.4 loaded")
         pi = plugin_info(vr)
         assert pi["installed"] and pi["version"] == "2026.12.22.4", pi
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
             zf.writestr("medialoop/plugin.cfg", '[configuration]\nid = "MediaLoop"\nversion = "2026.12.22.9"\n')
-            zf.writestr("medialoop/plugin-medialoop64.dll", b"MZ" + b"0" * 10)
+            zf.writestr("medialoop/plugin-medialoop64.dll", b"MZ" + b"0" * 10 + b" VPX MediaLoop 2026.12.22.9 loaded")
             zf.writestr("medialoop/README.md", "r")
         res = install(vr, buf.getvalue())
         assert res["version"] == "2026.12.22.9" and res["previous"] and plugin_info(vr)["version"] == "2026.12.22.9", res
+        # a DLL that is not the one in plugin.cfg (an old copy put back): seen, and an install that leaves one is refused
+        (vr / "plugins" / "medialoop" / "plugin-medialoop64.dll").write_bytes(b"MZ VPX MediaLoop 2026.12.22.5 loaded")
+        pm = plugin_info(vr)
+        assert pm["version"] == "2026.12.22.5" and pm["mismatch"] and pm["cfg_version"] == "2026.12.22.9", pm
+        bad = io.BytesIO()
+        with zipfile.ZipFile(bad, "w") as zf:
+            zf.writestr("medialoop/plugin.cfg", '[configuration]\nid = "MediaLoop"\nversion = "2026.12.23.7"\n')
+            zf.writestr("medialoop/plugin-medialoop64.dll", b"MZ VPX MediaLoop 2026.12.22.5 loaded")
+        try:
+            install(vr, bad.getvalue())
+            raise AssertionError("an install whose DLL is not its version was accepted")
+        except ValueError as exc:
+            assert "reports 2026.12.22.5" in str(exc)
         assert not any(p.name.startswith("medialoop-") for p in (vr / "plugins").iterdir())  # the old copy is not left in plugins
         try:
             read_zip(b"nope")

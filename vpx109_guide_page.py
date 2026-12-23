@@ -393,6 +393,8 @@ function drawSummary() {
   const vpxIn = !!(v.installed_build || v.installed);
   const mlBit = !UPDATES ? '<span class="muted">checking\u2026</span>'
     : !vpxIn && !ml.installed ? '<span class="muted">not installed (installed with VPX 10.9)</span>'
+    : ml.waiting ? `<span class="warn" title="${esc(ml.waiting)}">${ml.installed ? esc(ml.version) + ': ' : ''}${esc(ml.newest)} waits: close ${esc((ml.waiting.match(/close (.*) and it/) || [, 'VPX'])[1])}</span>`
+    : ml.mismatch ? `<span class="err" title="plugin.cfg says ${esc(ml.cfg_version)}, the DLL VPX loads is ${esc(ml.version)}">DLL is ${esc(ml.version)}, not ${esc(ml.cfg_version)}</span> <button type="button" id="sb-ml" class="small-btn run-needed">Reinstall MediaLoop</button>`
     : ml.newer ? `<span class="warn">${ml.installed ? esc(ml.version) + ': ' + esc(ml.newest) + ' is out' : 'not installed'}</span> <button type="button" id="sb-ml" class="small-btn run-needed">${ml.installed ? 'Update' : 'Install'} MediaLoop</button>`
     : ml.installed ? `<span class="ok">${esc(ml.version)}</span>` : `<span class="muted">not installed${ml.error ? ' (could not check GitHub)' : ''}</span>`;
   document.getElementById('summary-strip').innerHTML = '<span class="muted"><b>Current status</b></span>' +
@@ -578,10 +580,14 @@ function autoScanOnce() {
   });
 }  // after a reload: show a scan or migration that is still running
 // On start: is a newer VPX 10.9 build on GitHub than the installed one?
-let VPXUPD_CHECKED = false, UPDATES = null;
+let VPXUPD_CHECKED = false, UPDATES = null, ML_WAIT_T = 0;
 // The status bar's VPX and MediaLoop versions (GitHub looked up at most every 6 hours, or now with fresh)
 async function refreshUpdates(fresh) {
   UPDATES = await api('/api/guide/updates', {fresh: !!fresh}).catch(() => UPDATES || {});
+  const mlu = (UPDATES || {}).medialoop || {};
+  clearTimeout(ML_WAIT_T);
+  if (mlu.waiting) ML_WAIT_T = setTimeout(() => refreshUpdates('quiet'), 60000);  // installs by itself once VPX / Popper close
+  if (mlu.warning && !(UPDATES || {}).medialoop_auto) { const b = document.getElementById('banner'); if (!b.textContent) { b.className = 'warn'; b.textContent = mlu.warning; } }
   if ((UPDATES || {}).medialoop_auto) { const b = document.getElementById('banner'); b.className = /could not/.test(UPDATES.medialoop_auto) ? 'warn' : 'ok'; b.textContent = UPDATES.medialoop_auto; }
   const ml = (UPDATES || {}).medialoop || {};
   if (ml.newest) MEDIALOOP_ONLINE = {version: ml.newest};  // the MediaLoop section shows the same newest build
@@ -1653,11 +1659,15 @@ function drawB2sArt(el, r) {
 function drawInput(el, d) {
   if (!d || !d.found || d.kept) { el.innerHTML = ''; return; }
   const nice = v => v == null ? '<span class="muted">(not set)</span>' : v === '' ? '<span class="muted">(empty)</span>' : `<code>${esc(v)}</code>`;
-  el.innerHTML = `<div class="decision" style="border-color:var(--warn)"><h3>Sync VPX settings: default location &rarr; custom location <span class="stchip st-todo" style="vertical-align:middle">${d.newer ? 'To do' : 'Check'}</span></h3>
+  const need = !!d.newer;  // the setup was most likely made in the default-location file: yellow; otherwise optional
+  const n = d.diffs.length;
+  el.innerHTML = `<div class="decision"${need ? ' style="border-color:var(--warn)"' : ''}><h3>Sync VPX settings: default location &rarr; custom location ${need ? '<span class="stchip st-todo" style="vertical-align:middle">To do</span>' : OPT_CHIP}</h3>
     <p class="small" style="margin:0">VPX 10.9 has two settings files here. Its <strong>default location</strong> <code>${esc(d.app)}</code> is used when VPX is started without <code>-PrefPath</code> (for example <code>VPinballX_BGFX64.exe</code> on its own). The <strong>custom location</strong> <code>${esc(d.pref)}</code> (the Unified layout) is used by <code>VPinballX.cmd</code>, the Desktop shortcut and Popper. Their plunger, nudge or button settings differ.
       ${d.newer ? '<strong>The default-location file was saved last, so the current setup is most likely there</strong>: that is why it can work when the exe is started directly, and not from Popper or <code>VPinballX.cmd</code>.' : 'The custom-location file was saved last. If the plunger, nudge and buttons work from Popper, keep it as it is.'}</p>
+    <p class="small" style="margin:6px 0 0"><strong>${n} input setting${n === 1 ? '' : 's'} differ${n === 1 ? 's' : ''}</strong>${d.labels_only ? ` <span class="muted">(${d.labels_only} more only differ in their button or axis names, which a new VPX build renames: ignored)</span>` : ''}. ${need ? 'Copy them so Popper and <code>VPinballX.cmd</code> use the same setup.' : 'Popper and <code>VPinballX.cmd</code> use the custom location, so nothing is broken; copy them only if the setup made with the exe should win.'}</p>
+    <details style="margin-top:4px"><summary class="small">Show the ${n} setting${n === 1 ? '' : 's'}</summary>
     <table class="fixes" style="margin-top:6px"><thead><tr><th>Setting</th><th>Custom location (now)</th><th>Default location</th></tr></thead><tbody>
-      ${d.diffs.map(x => `<tr><td class="kv small">[${esc(x.section)}] ${esc(x.key)}</td><td class="small">${nice(x.unified)}</td><td class="small">${nice(x.appdata)}</td></tr>`).join('')}</tbody></table>
+      ${d.diffs.map(x => `<tr><td class="kv small">[${esc(x.section)}] ${esc(x.key)}</td><td class="small">${nice(x.unified)}</td><td class="small">${nice(x.appdata)}</td></tr>`).join('')}</tbody></table></details>
     <div class="row"><button type="button" id="in-copy" class="${d.newer ? 'primary' : 'btn-outline'}">Backup &amp; Copy into the custom location</button><button type="button" id="in-keep" class="btn-outline">Keep the custom location as it is</button>
       <span class="small muted">Copies only these input settings (<code>[Input]</code>, and the lockbar, nudge, tilt and plunger settings); the windows, DMD and other settings stay. Close VPX first. From now on start VPX with <code>VPinballX.cmd</code> (or its Desktop shortcut).</span></div></div>`;
   el.querySelector('#in-copy').addEventListener('click', () => guard(async () => { const r = await api('/api/guide/input-copy', {}); banner(r.message, 'ok'); await render(); }));

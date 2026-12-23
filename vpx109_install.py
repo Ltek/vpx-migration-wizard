@@ -672,8 +672,11 @@ def execute_install(
     config_path: Path | None = None,
     progress: Callable[[int, int, str], None] | None = None,
     process_lister: Callable[[], set[str]] | None = None,
+    skip_plugins: set[str] | None = None,
 ) -> list[str]:
-    """Do the install.  Raises ``OSError`` with a clear message on any failure; staging is kept then."""
+    """Do the install.  Raises ``OSError`` with a clear message on any failure; staging is kept then.
+    ``skip_plugins``: plugin folders (lower case) not to copy back from the old install (the caller installs
+    them fresh, for example the newest MediaLoop)."""
 
     if not plan.ok:
         raise OSError("; ".join(plan.errors))
@@ -729,7 +732,7 @@ def execute_install(
                 shipped = {x.name.casefold() for x in new_plug.iterdir()}
                 kept = []
                 for d in sorted(old_plug.iterdir()):
-                    if d.is_dir() and d.name.casefold() not in shipped:
+                    if d.is_dir() and d.name.casefold() not in shipped and d.name.casefold() not in (skip_plugins or set()):
                         shutil.copytree(d, new_plug / d.name)
                         kept.append(d.name)
                 if kept:

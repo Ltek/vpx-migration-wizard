@@ -350,13 +350,26 @@ def input_drift(app_ini: Path | None, pref_ini: Path | None) -> dict[str, Any]:
         u = {(s, k.casefold()): v for (s, k), v in _input_items({}, _raw(_read(pref_ini))).items()}
     except OSError:
         return out
-    diffs = [{"section": s, "key": k, "unified": u.get((s, k.casefold())), "appdata": v}
+    every = [{"section": s, "key": k, "unified": u.get((s, k.casefold())), "appdata": v}
              for (s, k), v in sorted(a.items()) if u.get((s, k.casefold())) != v and not (v == "" and u.get((s, k.casefold())) is None)]
+    # a mapping is "code;type;label": a new VPX build renames the labels (Axis #6 -> Axis #7) and writes them into
+    # the file it starts with, which changes nothing in what the buttons do; only the code and type count
+    diffs = [x for x in every if _mapping_part(x["unified"]) != _mapping_part(x["appdata"])]
+    out["labels_only"] = len(every) - len(diffs)
     import hashlib
 
     sig = hashlib.sha1(repr([(x["section"], x["key"], x["appdata"]) for x in diffs]).encode("utf-8")).hexdigest()[:12] if diffs else ""
     out.update(found=bool(diffs), diffs=diffs, sig=sig)
     return out
+
+
+def _mapping_part(v: Any) -> Any:
+    """``518;A;Axis #6`` -> ``518;A`` (a device mapping without its label); other values unchanged."""
+
+    if not isinstance(v, str):
+        return v
+    parts = v.split(";")
+    return ";".join(parts[:2]).strip() if len(parts) >= 3 and parts[0].strip().lstrip("-").isdigit() else v.strip()
 
 
 def copy_input(app_ini: Path, pref_ini: Path, merge_ini_section: Any) -> dict[str, Any]:
@@ -427,6 +440,13 @@ def self_test() -> None:
         appd.write_text("[Input]\nMapping.Plunger0.Position = J;999;P\n", encoding="utf-8"); os.utime(appd, (time.time() - 600, time.time() - 600))
         d3 = input_drift(appd, pref)
         assert d3["found"] and not d3["newer"] and d3["sig"], d3  # an older AppData file that differs: shown, but only to check
+        # a new VPX build renamed the device labels only (Axis #6 -> Axis #7): nothing to sync
+        pref.write_text("[Input]\r\nDevice.SDLJoy_1.Element6 = 518;A;Axis #6\r\nDevice.SDLJoy_1.Element7 = 0;B;Button #0\r\n", encoding="utf-8")
+        appd.write_text("[Input]\nDevice.SDLJoy_1.Element6 = 518;A;Axis #7\nDevice.SDLJoy_1.Element7 = 0;B;Button #1\n", encoding="utf-8")
+        d4 = input_drift(appd, pref)
+        assert not d4["found"] and d4["labels_only"] == 2, d4
+        appd.write_text("[Input]\nDevice.SDLJoy_1.Element6 = 519;A;Axis #7\n", encoding="utf-8")
+        assert [x["key"] for x in input_drift(appd, pref)["diffs"]] == ["Device.SDLJoy_1.Element6"]  # a real change still counts
     print("vpx109_tableini self-test passed")
 
 
