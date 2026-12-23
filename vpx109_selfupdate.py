@@ -304,11 +304,18 @@ def _bat_arg(a: str) -> str:
     return f'"{a}"' if (not a or re.search(r"[\s&|<>^()]", a)) else a
 
 
-def helper_script(app_dir: Path, prep: dict[str, Any], pid: int, args: list[str]) -> str:
-    """The ``.bat`` that waits for this wizard to close, swaps the files and starts it again."""
+def helper_script(app_dir: Path, prep: dict[str, Any], pid: int, args: list[str], console_pid: int = 0) -> str:
+    """The ``.bat`` that waits for this wizard to close, swaps the files and starts it again.
+
+    ``console_pid``: the ``cmd.exe`` running ``run_migrator_ui.bat`` for this wizard (Python's parent).  The helper
+    waits for that window to close too (and closes it after 15 s if it is still there), so the ``.bat`` is never
+    replaced while ``cmd`` is still reading it.  The new wizard starts with ``cmd /c`` in a minimised window
+    (``start`` on a ``.bat`` itself would leave a ``cmd /k`` window with an empty prompt).
+    """
 
     app, new, bak = str(app_dir), prep["new_dir"], prep["backup_dir"]
     pid = int(pid)
+    cpid = int(console_pid or 0)
     ver = re.sub(r"[^0-9A-Za-z.\-]", "", str(prep.get("version") or ""))
     lines = [
         "@echo off",
@@ -332,6 +339,18 @@ def helper_script(app_dir: Path, prep: dict[str, Any], pid: int, args: list[str]
         'echo [%date% %time%] The wizard did not close within 2 minutes: nothing was installed. >> "%LOG%"',
         "goto start",
         ":closed",
+    ] + ([
+        "set /a WAITED=0",
+        ":waitcon",
+        f'tasklist /FI "PID eq {cpid}" /FI "IMAGENAME eq cmd.exe" 2>nul | find " {cpid} " >nul',
+        "if errorlevel 1 goto concl",
+        "set /a WAITED+=1",
+        f"if %WAITED% GEQ 15 taskkill /PID {cpid} >nul 2>&1",
+        "if %WAITED% GEQ 20 goto concl",
+        "ping -n 2 127.0.0.1 >nul",
+        "goto waitcon",
+        ":concl",
+    ] if cpid else []) + [
         "ping -n 3 127.0.0.1 >nul",
         'robocopy "%NEW%" "%APP%" /E /R:10 /W:3 /NFL /NDL /NJH /NJS /NP >> "%LOG%" 2>&1',
         "if errorlevel 8 goto failed",
@@ -342,9 +361,10 @@ def helper_script(app_dir: Path, prep: dict[str, Any], pid: int, args: list[str]
         'echo [%date% %time%] Copying the new files failed (a file may be in use, or blocked by antivirus). Putting the old version back. >> "%LOG%"',
         'robocopy "%BAK%" "%APP%" /E /R:10 /W:3 /NFL /NDL /NJH /NJS /NP >> "%LOG%" 2>&1',
         ":start",
-        'start "VPX Migration Wizard" /D "%APP%" "%APP%\\run_migrator_ui.bat" ' + " ".join(_bat_arg(a) for a in args),
+        'set "VPXWIZ_MIN=1"',
+        'start "VPX Migration Wizard" /min /D "%APP%" cmd /c ""%APP%\\run_migrator_ui.bat" ' + " ".join(_bat_arg(a) for a in args) + '"',
         "endlocal",
-        '(goto) 2>nul & del "%~f0"',
+        'del "%~f0" >nul 2>&1 & exit',  # one line: cmd has read it before the file goes
     ]
     return "\r\n".join(lines) + "\r\n"
 
@@ -501,7 +521,10 @@ def self_test(core: Any) -> None:
         pr = prepare(zp, app, "2026.12.23.75", "9.9")
         bat = helper_script(app, pr, 4321, ra)
         assert 'find " 4321 "' in bat and 'robocopy "%NEW%" "%APP%"' in bat and "if errorlevel 8 goto failed" in bat and bat.count("\r\n") > 20
-        assert '"C:/my dir/x.ini" --port 8123 --no-browser' in bat and "run_migrator_ui.bat" in bat, bat
+        assert '"C:/my dir/x.ini" --port 8123 --no-browser"' in bat and 'start "VPX Migration Wizard" /min /D "%APP%" cmd /c ""%APP%' in bat, bat
+        assert ":waitcon" not in bat and bat.rstrip().endswith("& exit")
+        bat2 = helper_script(app, pr, 4321, ra, console_pid=999)
+        assert 'find " 999 "' in bat2 and "taskkill /PID 999" in bat2 and "IMAGENAME eq cmd.exe" in bat2, bat2
         calls: list[Any] = []
         hf = launch_helper(bat, temp_dir=base, popen=lambda *a, **k: calls.append((a, k)))
         assert hf.is_file() and calls and calls[0][0][0][:3] == ["cmd", "/c", "start"] and str(hf) in calls[0][0][0], calls

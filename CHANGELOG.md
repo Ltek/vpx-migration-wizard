@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.23.81
+
+- **Install & restart leaves one window.** The update helper waits for the old wizard's console window to close as well (and closes it after 15 seconds), so `run_migrator_ui.bat` is never replaced while that window still reads it. The new wizard starts minimised with `cmd /c`; before, `start` on the `.bat` left a window with an empty prompt in front of the browser. The helper's own window closes and deletes its file when done. This applies to updates started from this version on: after the update to this version, close any window left over by hand.
+
 ## v2026.12.23.80
 
 - **The table scan runs by itself when the wizard starts** (reads only; its progress is in the status bar at the top), once the vPin and the layout are set. **Scan when the wizard starts** in the status area switches it off.

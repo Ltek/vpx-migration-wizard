@@ -1894,7 +1894,11 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if not port:
             raise ValueError("The wizard's port is not known: unzip the download over this folder by hand.")
         args = selfup.restart_args(list(getattr(state, "web_argv", None) or []), port)
-        selfup.launch_helper(selfup.helper_script(app_dir, prep, os.getpid(), args))
+        try:
+            console = os.getppid()  # the cmd.exe running run_migrator_ui.bat
+        except (AttributeError, OSError):
+            console = 0
+        selfup.launch_helper(selfup.helper_script(app_dir, prep, os.getpid(), args, console_pid=console))
         state._self_update = None
         return {"ok": True, "_shutdown": True, "version": prep.get("version"), "port": port,
                 "message": f"Installing {prep.get('version')}: the wizard closes, updates itself and starts again. This page reloads by itself."}
