@@ -1534,7 +1534,7 @@ def pupdmd_review(core: Any, state: Any) -> dict[str, Any]:
     plans = getattr(state, "last_plans", None) or []
     tables = Path(state.paths.get("dest_tables") or "")
     if not plans or not tables.is_dir():
-        out["reason"] = "Needs a table scan: click Run Checks at the top (it scans first)."
+        out["reason"] = "This needs this session's table scan (Run Checks scans first)."
         return out
     vm = (state.paths.get("source_vpinmame") or "").strip()
     g_ov, per_rom = core.load_dmddevice_overrides(Path(vm)) if vm and Path(vm).is_dir() else (None, {})
@@ -1570,7 +1570,7 @@ def medialoop_review(core: Any, state: Any) -> dict[str, Any]:
     plans = getattr(state, "last_plans", None) or []
     tables = Path(state.paths.get("dest_tables") or "")
     if not plans or not tables.is_dir():
-        out["reason"] = "Needs a table scan: click Run Checks at the top (it scans first)."
+        out["reason"] = "This needs this session's table scan (Run Checks scans first)."
         return out
     vm = (state.paths.get("source_vpinmame") or "").strip()
     g_ov, per_rom = core.load_dmddevice_overrides(Path(vm)) if vm and Path(vm).is_dir() else (None, {})

@@ -170,6 +170,10 @@ PAGE = r"""<!doctype html>
   button { background:var(--btn); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:7px 13px; cursor:pointer; font:inherit; }
   button:hover { border-color:var(--accent); }
   button.primary { background:#1f6feb; border-color:#1f6feb; }
+  button.run-needed { background:#238636; border-color:#2ea043; color:#fff; font-weight:600; }
+  button.run-needed:hover:not(:disabled) { background:#2ea043; }
+  button.run-optional { background:transparent; border-color:var(--ok); color:var(--ok); }
+  button.run-optional:hover:not(:disabled) { background:rgba(86,211,100,.12); }
   button.dl-new, button.btn-green { background:transparent; border-color:var(--ok); color:var(--ok); font-weight:600; }
   button.btn-green:hover { background:#1a7f37; color:#fff; }
   button.btn-outline { background:transparent; border-color:var(--accent); color:var(--accent); }
@@ -223,6 +227,7 @@ PAGE = r"""<!doctype html>
   #banner.err { display:block; background:#3b1519; border:1px solid var(--err); }
   #banner.warn { display:block; background:#2d2610; border:1px solid var(--warn); }
   #banner.ok { display:block; background:#12301b; border:1px solid var(--ok); }
+  h3 .scan-do { color:var(--warn); text-transform:none; letter-spacing:0; font-size:15px; margin-left:6px; vertical-align:middle; }
   .jobinline { display:none; align-items:center; gap:10px; flex-wrap:wrap; margin:8px 0 0; padding:8px 12px; border:1px solid var(--border); border-radius:8px; background:var(--card); }
   .jobinline progress { width:220px; }
   .spin { width:14px; height:14px; border:2px solid var(--border); border-top-color:var(--accent, #4aa3ff); border-radius:50%; animation:spin .8s linear infinite; }
@@ -281,6 +286,8 @@ const fmt = n => { let v = Number(n)||0; for (const u of ['B','KB','MB','GB','TB
 
 /* ---------- wizard frame: step bar, panel, summary strip ---------- */
 const STATE_LABEL = {done:'Done', todo:'To do', attention:'Check', changed:'Needs review'};
+// the chip of a part that needs this session's table scan, and what to do, in bold beside it
+const SCAN_CHIP = '<span class="stchip st-todo" style="vertical-align:middle">Needs a table scan</span> <strong class="scan-do">Click Run Checks at the top</strong>';
 const stepNo = id => S.steps.findIndex(x => x.id === id) + 1;
 const curStep = () => S.steps.find(x => x.id === CUR);
 const chipHtml = s => s.state === 'done' && s.more ? `<span class="stchip st-todo" title="Done, and ${s.more} more table(s) can still be moved">MORE</span>` : `<span class="stchip ${s.state === 'done' ? 'st-done' : s.state === 'changed' ? 'st-review' : 'st-todo'}" title="${esc(s.state === 'done' ? (s.manual ? 'Done (marked by you)' : 'Done') : s.state === 'changed' ? 'Was done, but something changed since' : s.state === 'attention' ? 'Needs attention' : 'To do')}">${STATE_LABEL[s.state] || s.state}</span>`;
@@ -995,7 +1002,7 @@ BODY.settings = async (s, el, x) => {
   // Run Checks first, then every part in the order to work through it: the settings file itself (folders,
   // which file, clean-up), your screens, VPinballX.ini's fixes for them, the windows, then the tables
   const scanned = !!(S.steps.find(z => z.id === 'migrate') || {}).scanned;
-  el.innerHTML = `<div class="row" id="st-run" style="margin-top:0"><button id="st-check" class="primary">Run Checks</button>${scanned ? '<button type="button" id="st-rescan" class="btn-outline" title="Scan the tables again (as in step 5), then run the checks: for tables added or changed outside the wizard">Scan the tables again</button>' : ''}<span class="small muted">${CHECKS_AT
+  el.innerHTML = `<div class="row" id="st-run" style="margin-top:0"><button id="st-check" class="${CHECKS_AT && scanned ? 'run-optional' : 'run-needed'}" title="${CHECKS_AT && scanned ? 'Checked at ' + esc(CHECKS_AT) + ': run them again if you changed something' : 'Not run yet this session: run them to see what to fix'}">Run Checks</button>${scanned ? '<button type="button" id="st-rescan" class="btn-outline" title="Scan the tables again (as in step 5), then run the checks: for tables added or changed outside the wizard">Scan the tables again</button>' : ''}<span class="small muted">${CHECKS_AT
       ? `Checked at ${esc(CHECKS_AT)}. Each part below shows what it found; work down the page, in this order.`
       : 'Runs every check on this page, in the order to work through them: VPinballX.ini, your screens and windows, the table settings, the ScoreView layouts and the backglasses. Reads only; nothing changes until you click a fix.'}${scanned ? '' : ' <strong>No table scan yet since the wizard started:</strong> it scans your tables first (as in step 5, with your step 5 options), which takes a moment.'}</span></div>`
     + '<div id="st-job" class="jobinline" role="status" aria-live="polite"></div><div id="st-folders"></div><div id="st-input"></div><div id="st-clean"></div>' + scrHtml
@@ -1203,9 +1210,9 @@ function dmdHtml(d) {
   const V = {migrate: ['stchip st-todo', 'Migrate again'], leave: ['stchip st-idle', 'Leave it'], check: ['stchip st-todo', 'Check on screen']};
   const c = d.counts || {}, f = d.in_file || {}, tm = c.to_migrate || 0;
   const todo = !d.scanned || tm > 0;
-  const chip = !d.scanned ? '<span class="stchip st-todo" style="vertical-align:middle">Needs a table scan</span>'
+  const chip = !d.scanned ? SCAN_CHIP
     : todo ? '<span class="stchip st-todo" style="vertical-align:middle">To do</span>' : '<span class="stchip st-done" style="vertical-align:middle">Done</span>';
-  const head = !d.scanned ? 'No scan results yet: click Run Checks at the top (it scans your tables first) to see what happened to each table\'s DMD position.'
+  const head = !d.scanned ? 'Run Checks scans your tables first, then shows what happened to each table\'s DMD position.'
     : `${f.per_rom !== undefined ? `dmddevice.ini has ${f.per_rom} per-table position(s)${f.global ? ' and a global one' : ''}. ` : ''}${c.migrated || 0} migrated, ${c.check || 0} to check on screen, ${c.global || 0} covered by the global position, ${((c.kept || 0) + (c.b2s || 0))} 3-screen B2S, ${c.not || 0} not migrated.`;
   const rec = !d.scanned ? '' : tm
     ? `<div class="notice" style="margin:8px 0"><strong>Recommended: migrate ${tm} table${tm === 1 ? '' : 's'} again</strong> to carry ${tm === 1 ? 'its' : 'their'} 10.8 DMD position over${c.leave ? `; ${c.leave} other${c.leave === 1 ? ' is' : 's are'} fine as ${c.leave === 1 ? 'it is' : 'they are'}` : ''}.
@@ -1240,7 +1247,7 @@ function bindReset(el, cls, id, url, again) {
 let MEDIALOOP_SEL = null, MEDIALOOP_ONLINE = null;
 function drawMediaLoop(el, r) {
   if (!r) { el.innerHTML = ''; return; }
-  const head = `<h3>DMD &amp; FullDMD: tables without a PuP pack (MediaLoop)${r.ok ? '' : ' <span class="stchip st-todo" style="vertical-align:middle">Needs a table scan</span>'}</h3>`;
+  const head = `<h3>DMD &amp; FullDMD: tables without a PuP pack (MediaLoop)${r.ok ? '' : ' ' + SCAN_CHIP}</h3>`;
   const gap = `<p class="small" style="margin:0"><strong>The gap it fills:</strong> in 10.8, Popper showed each table's FullDMD video or image on the DMD screen and the DMD sat on top of it. VPX 10.9 draws the DMD screen itself, so that media is gone, unless the table has a PuP pack (the PuP plugin draws it, section above) or B2S backglass art.
       <strong>MediaLoop</strong>, a small VPX 10.9 plugin, brings it back for every other table: it loops the table's <code>medias\\(ScoreView)</code> file (Popper's FullDMD media) on the whole DMD screen, with the live DMD where your 10.8 <code>DmdDevice.ini</code> put it. It works whether the table is started from Popper or from VPX's own menu.</p>
     <p class="small muted" style="margin:4px 0 0">Not needed for: tables with a PuP pack on the DMD screen, tables whose DMD screen belongs to B2S art or their own <code>.nix</code> layout (MediaLoop steps aside), tables without a <code>(ScoreView)</code> file, and cabinets with a real DMD or no DMD screen.</p>`;
@@ -1325,7 +1332,7 @@ let PUPDMD_SEL = null;
 function drawPupDmd(el, r) {
   if (!r) { el.innerHTML = ''; return; }
   if (!r.ok) {
-    el.innerHTML = `<div class="decision"><h3>DMD &amp; FullDMD: tables with a PuP pack <span class="stchip st-todo" style="vertical-align:middle">Needs a table scan</span></h3>
+    el.innerHTML = `<div class="decision"><h3>DMD &amp; FullDMD: tables with a PuP pack ${SCAN_CHIP}</h3>
       <p class="small muted" style="margin:0">${esc(r.reason || '')}</p></div>`;
     return;
   }
@@ -1391,8 +1398,8 @@ let B2SART_SEL = null;
 function drawB2sArt(el, r) {
   const sk = (r && r.skipped) || [];
   if (r && !r.ok && r.reason) {  // no scan this session: say so, instead of hiding the part
-    el.innerHTML = `<div class="decision"><h3>DMD screen: backglass art <span class="stchip st-todo" style="vertical-align:middle">Needs a table scan</span></h3>
-      <p class="small muted" style="margin:0">Some backglasses bring their own picture for the DMD screen. To find the tables that can show it, the wizard needs this session's table scan: click <strong>Run Checks</strong> at the top (it scans first).</p></div>`;
+    el.innerHTML = `<div class="decision"><h3>DMD screen: backglass art ${SCAN_CHIP}</h3>
+      <p class="small muted" style="margin:0">Some backglasses bring their own picture for the DMD screen. To find the tables that can show it, the wizard needs this session's table scan (Run Checks scans first).</p></div>`;
     return;
   }
   if (!r || !r.ok || (!r.offer.length && !r.empty.length && !r.applied.length && !sk.length)) { el.innerHTML = ''; return; }

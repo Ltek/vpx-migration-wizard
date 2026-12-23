@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.23.75
+
+- Every Health Check part that needs a table scan shows **Click Run Checks at the top** in bold next to its **Needs a table scan** chip, so it is easy to see what to do.
+- **Run Checks** is solid green while the checks have not run this session (or there is no table scan yet), and green outline on a clear background once they have: you can still run them again.
+
 ## v2026.12.23.74
 
 - Health Check: the table scan that **Run Checks** starts shows its progress right under the Run Checks button (with Cancel), not in the bar at the bottom of the window. **Run Checks** and **Scan the tables again** are greyed out until the checks are done.
