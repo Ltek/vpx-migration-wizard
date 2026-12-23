@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.23.73
+
+- **Migrate tables (step 5)** says when migrated tables have FullDMD media to set up: how many have a PuP pack on the DMD screen, and how many have Popper FullDMD media and no PuP pack (MediaLoop), with a link to the Health Check's DMD & FullDMD sections.
+
 ## v2026.12.23.72
 
 - **MediaLoop is released**: the Health Check section **DMD & FullDMD: tables without a PuP pack (MediaLoop)** is always shown (no more Ctrl+Alt+L). It says what gap it fills (in 10.8 Popper showed each table's FullDMD media under the DMD; VPX 10.9 draws that screen itself, so only tables with a PuP pack or B2S art get it) and which tables do not need it. Until MediaLoop is installed, the section offers **Install MediaLoop** (it looks up the newest build by itself) and lists the tables only after that.

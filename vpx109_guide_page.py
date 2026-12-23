@@ -1655,16 +1655,30 @@ BODY.migrate = async (s, el, x) => {
   const remote = S.where !== 'cabinet';
   if (s.scanned) DMD_LAST = await api('/api/guide/dmd-report', {}).catch(() => DMD_LAST);  // fresh: a migration may have fixed some
   else DMD_LAST = null;
+  // FullDMD media to set up in the Health Check: PuP packs on the DMD screen, and MediaLoop for the other tables
+  let fdm = null;
+  if (s.scanned) {
+    const [pd, ml] = await Promise.all([api('/api/guide/pupdmd-review', {}).catch(() => null), api('/api/guide/medialoop-review', {}).catch(() => null)]);
+    const nPup = pd && pd.ok ? (pd.fix || []).length : 0;
+    const mlOn = !!(ml && ml.plugin && ml.plugin.installed);
+    const nMl = ml && ml.ok ? (ml.fix || []).filter(x => x.media).length + (mlOn ? 0 : (ml.good || []).filter(x => x.media).length) : 0;
+    if (nPup + nMl) fdm = {pup: nPup, ml: nMl, mlOn};
+  }
   el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose your layout in step 3)')}</code>.</div>
     ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the vPin.</div>' : ''}
     ${remainingBox(s)}
     ${DMD_LAST && (DMD_LAST.to_migrate || []).length ? `<div class="notice"><strong>${DMD_LAST.to_migrate.length} table(s) should be migrated again for their 10.8 DMD position</strong> (step 6, DMD positions from dmddevice.ini). Use <strong>Prepare</strong> there, or switch on Update existing 10.9 .ini / .nix files below, Scan again and tick: ${esc(DMD_LAST.to_migrate.slice(0, 6).join(', '))}${DMD_LAST.to_migrate.length > 6 ? ' and ' + (DMD_LAST.to_migrate.length - 6) + ' more' : ''}.</div>` : ''}
+    ${fdm ? `<div class="notice"><strong>${fdm.pup + fdm.ml} migrated table${fdm.pup + fdm.ml === 1 ? ' has' : 's have'} FullDMD media to set up</strong>, so the FullDMD video or image shows under the DMD as in 10.8:
+      ${[fdm.pup ? `${fdm.pup} with a PuP pack` : '', fdm.ml ? `${fdm.ml} with Popper FullDMD media and no PuP pack (through MediaLoop${fdm.mlOn ? '' : ', which the Health Check installs'})` : ''].filter(Boolean).join('; ')}.
+      <a href="#" id="mig-fdm">Set them up in the Health Check</a> (step ${stepNo('settings')}, DMD &amp; FullDMD).</div>` : ''}
     ${(s.notes || []).length ? `<div class="decision"><h3>Found in your 10.8 Tables folder</h3>
       <table class="issues"><thead><tr><th>What was found</th><th>What it could cause</th><th>What to do</th></tr></thead><tbody>
       ${s.notes.map(n => `<tr><td><strong>${esc(n.issue)}</strong>${n.items && n.items.length ? `<details><summary class="small">Show ${n.items.length}${n.more ? '+' : ''}</summary><ul class="files">${n.items.map(i => `<li><code>${esc(i)}</code></li>`).join('')}${n.more ? `<li class="muted">and ${n.more} more</li>` : ''}</ul></details>` : ''}</td>
         <td>${esc(n.risk)}</td><td>${esc(n.fix)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
   x.below.innerHTML = '';
   bindRemaining(el);
+  const fl = el.querySelector('#mig-fdm');
+  if (fl) fl.addEventListener('click', e => { e.preventDefault(); guard(async () => { await gotoStep('settings'); const t = document.getElementById('st-pupdmd'); if (t) t.scrollIntoView({behavior: 'smooth'}); }); });
   x.title = 'Details';
   x.adv.innerHTML = `<p>After a scan, each table row shows:</p><ul>
       <li><span class="stchip st-changed">USER ACTION NEEDED</span> something you have to do or check yourself (download a file, check a setting in VPX 10.9, replace a table).</li>
