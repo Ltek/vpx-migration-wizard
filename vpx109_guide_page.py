@@ -582,6 +582,7 @@ let VPXUPD_CHECKED = false, UPDATES = null;
 // The status bar's VPX and MediaLoop versions (GitHub looked up at most every 6 hours, or now with fresh)
 async function refreshUpdates(fresh) {
   UPDATES = await api('/api/guide/updates', {fresh: !!fresh}).catch(() => UPDATES || {});
+  if ((UPDATES || {}).medialoop_auto) { const b = document.getElementById('banner'); b.className = /could not/.test(UPDATES.medialoop_auto) ? 'warn' : 'ok'; b.textContent = UPDATES.medialoop_auto; }
   const ml = (UPDATES || {}).medialoop || {};
   if (ml.newest) MEDIALOOP_ONLINE = {version: ml.newest};  // the MediaLoop section shows the same newest build
   if (S) drawSummary();
@@ -1062,7 +1063,7 @@ BODY.install = async (s, el, x) => {
       <div class="row"><button id="in-use-moved" class="primary">Use ${esc(s.moved_to)}</button><span class="small">Updates the wizard's folders; nothing is moved or installed. The Health Check (step 6) then checks the folders in VPinballX.ini.</span></div></div>`);
     el.querySelector('#in-use-moved').addEventListener('click', () => guard(async () => { await api('/api/guide/use-install', {root: s.moved_to}); banner('Now using ' + s.moved_to + '.', 'ok'); await render(); }));
   }
-  x.adv.innerHTML = `<p>VPX 10.9 for Windows is a ZIP, not an installer. The wizard unpacks it into the chosen layout. On an update it keeps the settings and tables and moves the replaced program files to <code>_previous</code>. Every install and update also installs the newest <strong>MediaLoop</strong> plugin (it brings Popper's FullDMD media back on the DMD screen for tables without a PuP pack).</p>
+  x.adv.innerHTML = `<p>VPX 10.9 for Windows is a ZIP, not an installer. The wizard unpacks it into the chosen layout. On an update it keeps the settings and tables and moves the replaced program files to <code>_previous</code>. The wizard keeps the <strong>MediaLoop</strong> plugin installed and current in VPX 10.9 by itself, also when VPX 10.9 was installed before the wizard (it brings Popper's FullDMD media back on the DMD screen for tables without a PuP pack).</p>
     <p>Only <code>VPinballX-10.9.\u2026-windows-x64-Release.zip</code> (the BGFX 64-bit build) is accepted; the "Legacy" zips are the old editor builds. If the zip's SHA-256 does not match the one GitHub lists, the install stops.</p>`;
   el.querySelector('#in-change').addEventListener('click', e => { e.preventDefault(); gotoStep('layout'); });
   const go = el.querySelector('#in-go'), conf = el.querySelector('#in-confirm');

@@ -1715,7 +1715,39 @@ def updates_status(core: Any, state: Any, fresh: bool = False) -> dict[str, Any]
         out["vpx"] = _cached("vpx-release", lambda: handle_post(state, "/api/guide/release-info", {}), fresh=fresh)
     except Exception as exc:  # noqa: BLE001
         out["vpx"] = {"error": str(exc)}
+    auto = medialoop_auto(state, out["medialoop"], root)
+    if auto:
+        out["medialoop_auto"] = auto
+        pi = mloop.plugin_info(Path(root))
+        out["medialoop"].update(installed=pi.get("installed"), version=pi.get("version", ""), folder=pi.get("folder", ""),
+                                newer=bool(out["medialoop"].get("newest")) and _vkey(out["medialoop"]["newest"]) > _vkey(pi.get("version", "")))
     return out
+
+
+def medialoop_auto(state: Any, ml: dict[str, Any], root: str) -> str:
+    """The wizard keeps MediaLoop installed and current by itself (VPX 10.9 may have been installed without it):
+    once per session, on the vPin, when VPX 10.9 is there and not running, and GitHub has a newer build.
+    Returns what it did, or ''."""
+
+    if not ml.get("newer") or not ml.get("newest") or getattr(state, "_ml_auto_done", False):
+        return ""
+    if not root or not Path(lay.join_path(root, lay.EXE_NAME)).is_file():
+        return ""
+    if where_runs(load_status(state)) != "cabinet" or inst.running_blockers():
+        return ""  # the status bar keeps its button: VPX is running, or not the vPin
+    state._ml_auto_done = True
+    was = ml.get("version") or ""
+    try:
+        res = medialoop_install_newest(Path(root))
+    except Exception as exc:  # noqa: BLE001 - the button stays for a try by hand
+        msg = f"MediaLoop {ml.get('newest')} could not be installed by itself ({exc}): use Install MediaLoop in the status bar."
+    else:
+        msg = (f"MediaLoop updated by itself: {was} -> {res.get('version')}" if was else f"MediaLoop {res.get('version')} installed by itself") + f" in {root}\\plugins\\medialoop."
+    try:
+        history_of(state).observe("medialoop-install", "MediaLoop plugin", "settings", {"auto": msg})
+    except Exception:  # noqa: BLE001
+        pass
+    return msg
 
 
 def handle_get(state: Any, path: str, query: dict[str, list[str]]) -> tuple[int, Any, str]:
@@ -2277,7 +2309,7 @@ def _handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
             log = inst.execute_install(core, plan, config_path=cfg, progress=progress)
             with state.lock:
                 lay_new = inst.layout_of(inputs, root)
-            # MediaLoop goes with every install and update of VPX 10.9 (the newest build from its release-files)
+            # MediaLoop with the install too (the wizard also keeps it current by itself: medialoop_auto)
             progress(0, 0, "Installing the MediaLoop plugin")
             try:
                 ml = medialoop_install_newest(Path(lay_new.root))
@@ -2549,6 +2581,11 @@ def self_test(core: Any) -> None:
         note = fix_install_root(core, fs, d0)
         assert fs.paths["vpx109_root"] == str(_r / "VPinballX") and "VPinballX_BGFX64.exe" in note and d0["layout"]["root"] == str(_r / "VPinballX"), (fs.paths, note)
         assert fix_install_root(core, fs, d0) == ""  # right now: nothing to do
+        # MediaLoop by itself: nothing without a newer build, without VPX, or twice in a session
+        assert medialoop_auto(fs, {"newer": False, "newest": "1"}, str(_r / "VPinballX")) == ""
+        assert medialoop_auto(fs, {"newer": True, "newest": "1"}, str(_r)) == ""  # no VPinballX_BGFX64.exe there
+        fs._ml_auto_done = True
+        assert medialoop_auto(fs, {"newer": True, "newest": "1"}, str(_r / "VPinballX")) == ""
     import tempfile
 
     with tempfile.TemporaryDirectory() as td:
