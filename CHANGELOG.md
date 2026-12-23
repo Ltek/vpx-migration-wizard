@@ -1,5 +1,12 @@
 # Changelog
 
+## v2026.12.23.85
+
+- **No console window:** `run_migrator_ui.bat` starts the wizard with `pythonw` (in the portable ZIP, and with an installed Python that has it), so there is no window to close by accident. What the window used to show goes to `vpxwiz.log` in the wizard's folder (started over past 1 MB), and a start that fails (a port in use, an error) shows a message box. **Stop server** in the browser stops it, and it stops by itself when the page is closed. **run_migrator_console.bat** runs it in a window as before, to troubleshoot.
+- **The page notices when the wizard has stopped** (its program closed, the PC slept, an error): a red notice at the top says to start `run_migrator_ui.bat` again, the buttons are greyed out, and the page reloads by itself once the wizard answers again. Before, a closed window left a page whose buttons, Cancel included, did nothing.
+- **Smaller top area:** the Next up box is gone. The next step's box has a blue **NEXT UP** chip on a third row (its tooltip says what to do; clicking it opens the step at that item), and the legend is one line directly under the step boxes.
+- **Scan progress is easier to see:** the status bar at the top has an amber pulsing border while a scan or migration runs (off when Windows is set to reduce animations), and "re-checking..." on the step boxes is amber.
+
 ## v2026.12.23.84
 
 - **Migrate tables, when more tables can be migrated:** once some tables are migrated the step is **Done** (green border) with a yellow **MORE** chip, like the PinUP Popper step; its status reads "21 table(s) can be migrated, not migrated yet: ...". Before, it turned back to To do whenever a table was added to 10.8.

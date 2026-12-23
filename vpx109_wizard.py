@@ -1898,8 +1898,10 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if not port:
             raise ValueError("The wizard's port is not known: unzip the download over this folder by hand.")
         args = selfup.restart_args(list(getattr(state, "web_argv", None) or []), port)
-        try:
-            console = os.getppid()  # the cmd.exe running run_migrator_ui.bat
+        import vpx109_winlog as _wl
+
+        try:  # the cmd.exe running run_migrator_ui.bat; none when the wizard runs without a window (pythonw)
+            console = 0 if _wl.windowless() else os.getppid()
         except (AttributeError, OSError):
             console = 0
         selfup.launch_helper(selfup.helper_script(app_dir, prep, os.getpid(), args, console_pid=console))

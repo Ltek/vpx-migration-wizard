@@ -11239,6 +11239,9 @@ def run_self_test() -> int:
     vpx109_choose.self_test(sys.modules[__name__])
     vpx109_displays.self_test(sys.modules[__name__])
     vpx109_selfupdate.self_test(sys.modules[__name__])
+    import vpx109_winlog
+
+    vpx109_winlog.self_test(sys.modules[__name__])
     vpx109_autostop.self_test(sys.modules[__name__])
     vpx109_iniclean.self_test(sys.modules[__name__])
     vpx109_notes.self_test(sys.modules[__name__])
@@ -11259,6 +11262,12 @@ def run_self_test() -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    try:  # Ltek hook: started with pythonw (no console window), log to vpxwiz.log and report errors in a message box
+        import vpx109_winlog
+
+        vpx109_winlog.setup()
+    except Exception:  # noqa: BLE001
+        pass
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     parser = build_parser()
     args = parser.parse_args(raw_argv)

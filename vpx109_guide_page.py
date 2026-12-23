@@ -48,6 +48,11 @@ PAGE = r"""<!doctype html>
   .stepbtn[aria-current=step] { background:#1d2a3f; box-shadow:0 0 0 2px var(--accent); }
   .stepbtn .r1 { display:flex; justify-content:space-between; align-items:center; gap:6px; }
   .stepbtn .t { font-weight:600; font-size:14px; line-height:1.25; }
+  .stepbtn { display:flex; flex-direction:column; }
+  .stepbtn .r3 { display:flex; align-self:stretch; width:100%; justify-content:center; align-items:center; min-height:20px; margin-top:auto; padding-top:4px; }
+  .stchip.st-next { color:#fff; background:#1f6feb; border-color:#1f6feb; cursor:pointer; letter-spacing:.04em; }
+  .rechk { color:var(--warn); font-weight:600; }
+  .legend-line { margin:2px 0 6px; }
   .stepbtn .n { color:var(--muted); font-size:12px; }
   .stchip { font-size:11px; font-weight:700; padding:1px 8px; border-radius:20px; white-space:nowrap; border:1px solid; }
   .stchip.st-done { color:#0d1117; background:var(--ok); border-color:var(--ok); }
@@ -237,7 +242,9 @@ PAGE = r"""<!doctype html>
   h3 .scan-do { color:var(--warn); text-transform:none; letter-spacing:0; font-size:15px; margin-left:6px; vertical-align:middle; }
   .spin { width:14px; height:14px; border:2px solid var(--border); border-top-color:var(--accent, #4aa3ff); border-radius:50%; animation:spin .8s linear infinite; }
   @keyframes spin { to { transform:rotate(360deg); } }
-  #jobbar { display:none; align-items:center; gap:10px; flex-wrap:wrap; margin:6px 0 2px; padding:8px 12px; background:var(--card); border:1px solid var(--accent); border-radius:8px; }
+  #jobbar { display:none; align-items:center; gap:10px; flex-wrap:wrap; margin:6px 0 2px; padding:8px 12px; background:var(--card); border:2px solid var(--warn); border-radius:8px; animation:jobpulse 2s ease-in-out infinite; }
+  @keyframes jobpulse { 0%, 100% { border-color:rgba(240,193,75,.35); box-shadow:0 0 0 0 rgba(240,193,75,0); } 50% { border-color:var(--warn); box-shadow:0 0 10px 2px rgba(240,193,75,.45); } }
+  @media (prefers-reduced-motion: reduce) { #jobbar { animation:none; } }
   #jobbar #jobmsg { flex:1 1 300px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   progress { width:240px; }
   .nm { max-width:340px; }
@@ -251,8 +258,8 @@ PAGE = r"""<!doctype html>
     <div class="row tight"><button id="btn-self-update" class="small-btn" title="Compare this wizard with the newest one on GitHub">Check for wizard update</button><button id="btn-recheck-all" class="small-btn">Re-check everything</button><button id="btn-quit" class="small-btn" title="Stop the wizard's web server">Stop server</button></div>
   </div>
   <nav id="bar" aria-label="Wizard steps"></nav>
-  <div id="summary-strip"></div>
   <div id="nextup"></div>
+  <div id="summary-strip"></div>
   <div id="vpxupd"></div><div id="migwarn"></div><div id="popwarn"></div>
   <div id="scanline"></div>
   <div id="jobbar" role="status" aria-live="polite"><span class="spin" aria-hidden="true"></span><span id="jobmsg"></span> <progress id="jobprog" max="100" value="0"></progress> <button id="jobcancel" class="small-btn">Cancel</button></div>
@@ -323,14 +330,22 @@ function barChip(s) {
   return chipHtml(s);
 }
 function barNote(s) {
-  if (JOB_RUNNING && JOB_KIND === 'scan' && scanSteps.includes(s.id)) return '<span class="small muted">re-checking\u2026</span>';
+  const n = nextUp();
+  if (n && n.step.id === s.id) {
+    const what = n.item ? n.item.text : n.step.summary;
+    return `<span class="stchip st-next" data-next="${s.id}" title="${esc(what + (n.item && n.item.hint ? ': ' + n.item.hint : ''))}">NEXT UP</span>`;
+  }
+  if (JOB_RUNNING && JOB_KIND === 'scan' && scanSteps.includes(s.id)) return '<span class="small rechk">re-checking\u2026</span>';
   if (s.state === 'done' && !ATTN[s.id] && OPTL[s.id]) return '<span class="small muted">optional left</span>';
   return '';
 }
 function drawBar() {
   const bar = document.getElementById('bar');
   bar.innerHTML = S.steps.map((s, i) => `<button type="button" class="stepbtn ${s.state === 'done' && !ATTN[s.id] ? 'isdone' : s.state === 'changed' || ATTN[s.id] ? 'ischanged' : ''}" data-id="${s.id}" ${s.id === CUR ? 'aria-current="step"' : ''} title="${esc(s.summary)}">
-      <span class="r1"><span class="n">Step ${i + 1}</span>${barChip(s)}</span><span class="t">${esc(s.label)}</span>${barNote(s)}</button>`).join('');
+      <span class="r1"><span class="n">Step ${i + 1}</span>${barChip(s)}</span><span class="t">${esc(s.label)}</span><span class="r3">${barNote(s)}</span></button>`).join('');
+  bar.querySelectorAll('[data-next]').forEach(c => c.addEventListener('click', e => {  // NEXT UP: open the step at its next item
+    e.stopPropagation(); const n = nextUp(); if (n) guard(() => goItem(n.step.id, Math.max(0, n.idx)));
+  }));
   bar.querySelectorAll('.stepbtn').forEach(b => {
     b.addEventListener('click', () => gotoStep(b.dataset.id));
     b.addEventListener('keydown', e => {
@@ -397,17 +412,10 @@ async function goItem(sid, idx) {
   window.scrollTo({top: el.getBoundingClientRect().top + window.scrollY - (top ? top.offsetHeight : 0) - 12, behavior: 'smooth'});
   el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 1600);
 }
-function drawNextUp() {
+function drawNextUp() {  // the legend under the step boxes (the next step has a NEXT UP chip on its box)
   const box = document.getElementById('nextup'); if (!box) return;
   const n = nextUp();
-  if (!n) { box.innerHTML = '<div class="nu alldone"><span class="lab">All steps done</span><span class="what">The vPin runs on VPX 10.9.</span></div>'; return; }
-  const remote = n.step.cabinet_only;
-  const what = n.item ? n.item.text : n.step.summary;
-  box.innerHTML = `<div class="nu"><span class="lab">Next up</span><span class="what">Step ${stepNo(n.step.id)} &middot; ${esc(n.step.label)}: ${esc(what)}</span>
-    <button type="button" id="nu-go" class="primary">${CUR === n.step.id ? 'Show me' : 'Go there'}</button>
-    <span class="legend">A step's border turns <span class="ok">green</span> when it is done. <span class="stchip st-review">Needs review</span> means it was done, but something changed since.</span>
-    ${n.item && n.item.hint ? `<span class="hint">${esc(n.item.hint)}${remote ? ' (on the vPin)' : ''}</span>` : ''}</div>`;
-  box.querySelector('#nu-go').addEventListener('click', () => guard(() => goItem(n.step.id, Math.max(0, n.idx))));
+  box.innerHTML = `<div class="legend-line small muted">${n ? '' : '<strong class="ok">All steps done: the vPin runs on VPX 10.9.</strong> '}A step's border turns <span class="ok">green</span> when it is done. <span class="stchip st-review">Needs review</span> means it was done, but something changed since.</div>`;
 }
 async function gotoStep(id) {
   const leaving = CUR && CUR !== id && LOCK_ON_LEAVE[CUR] ? LOCK_ON_LEAVE[CUR](curStep() || {}) : [];
@@ -2074,6 +2082,7 @@ document.getElementById('btn-self-update').addEventListener('click', () => guard
 }));
 // After Install & restart: wait for this wizard to stop, then for the new one to answer on the same port, then reload
 function selfRestartWait(version, appDir) {
+  WATCH_OFF = true;
   const bb = document.getElementById('banner');
   bb.className = 'ok';
   bb.innerHTML = `<span class="spin" style="display:inline-block;vertical-align:middle;margin-right:8px"></span><strong>Installing VPX Migration Wizard ${esc(version || '')}.</strong> The wizard closes, updates itself and starts again; this page reloads by itself. Leave it open.`;
@@ -2097,8 +2106,25 @@ function selfRestartWait(version, appDir) {
 }
 document.getElementById('btn-quit').addEventListener('click', async () => {
   if (!confirm("Stop the wizard web server? Progress is saved.")) return;
+  WATCH_OFF = true;
   try { await api('/api/shutdown', {}); document.body.innerHTML = '<p style="padding:24px">The wizard has stopped. This tab can be closed.</p>'; } catch (e) { banner(e.message, 'err'); }
 });
+// The wizard stopped (its window was closed, the PC slept, it crashed): say so, and reload once it answers again
+let WATCH_OFF = false, DOWN_N = 0;
+setInterval(async () => {
+  if (WATCH_OFF) return;
+  let up = false;
+  try { up = (await fetch('/api/job', {cache: 'no-store'})).ok; } catch (e) { up = false; }
+  if (up) { if (DOWN_N >= 2) location.reload(); DOWN_N = 0; return; }
+  DOWN_N++;
+  if (DOWN_N !== 2) return;
+  clearInterval(jobTimer);
+  const jb = document.getElementById('jobbar'); if (jb) jb.style.display = 'none';
+  const b = document.getElementById('banner');
+  if (b) { b.className = 'err'; b.innerHTML = '<strong>The wizard has stopped.</strong> Its program was closed, the PC slept, or it stopped on an error. Start it again with <code>run_migrator_ui.bat</code>: this page reconnects and reloads by itself. Nothing in progress was lost; a scan starts again.'; }
+  document.querySelectorAll('#panel button, #wiz-top button').forEach(x => { x.disabled = true; });
+  window.scrollTo({top: 0, behavior: 'smooth'});
+}, 5000);
 guard(render);
 </script>
 </body>

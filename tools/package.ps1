@@ -11,8 +11,8 @@ $ffmpegUrl = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffm
 $version = (Select-String -Path vpx109_version.py -Pattern '^VERSION = "([^"]+)"').Matches[0].Groups[1].Value
 $files = @(
   "migrate_vpx109.py", "migrate_vpx109_ui.py", "vpx109_layout.py", "vpx109_install.py", "vpx109_popper.py",
-  "vpx109_finish.py", "vpx109_wizard.py", "vpx109_guide_page.py", "vpx109_audit.py", "vpx109_choose.py", "vpx109_displays.py", "vpx109_selfupdate.py", "vpx109_autostop.py", "vpx109_iniclean.py", "vpx109_version.py", "vpx109_notes.py", "vpx109_report.py", "vpx109_audit_report.py", "vpx109_popper_move.py", "vpx109_nix.py", "vpx109_tableini.py", "vpx109_b2sart.py", "vpx109_pupdmd.py", "vpx109_medialoop.py",
-  "run_migrator_ui.bat", "run_migrator.bat", "README.md", "CHANGELOG.md", "LICENSE"
+  "vpx109_finish.py", "vpx109_wizard.py", "vpx109_guide_page.py", "vpx109_audit.py", "vpx109_choose.py", "vpx109_displays.py", "vpx109_selfupdate.py", "vpx109_autostop.py", "vpx109_iniclean.py", "vpx109_version.py", "vpx109_notes.py", "vpx109_report.py", "vpx109_audit_report.py", "vpx109_popper_move.py", "vpx109_nix.py", "vpx109_tableini.py", "vpx109_b2sart.py", "vpx109_pupdmd.py", "vpx109_medialoop.py", "vpx109_winlog.py",
+  "run_migrator_ui.bat", "run_migrator_console.bat", "run_migrator.bat", "README.md", "CHANGELOG.md", "LICENSE"
 )
 foreach ($f in $files) { if (-not (Test-Path $f)) { throw "missing $f" } }
 python migrate_vpx109.py --self-test | Out-Null

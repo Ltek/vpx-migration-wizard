@@ -101,7 +101,9 @@ The screenshots below show a made-up 12-table vPin.
 2. Download the [Windows portable ZIP](https://github.com/Ltek/vpx-migration-wizard/raw/release-files/vpx-migration-wizard-latest.zip) (always the newest build; every file is on the
    [release-files branch](https://github.com/Ltek/vpx-migration-wizard/tree/release-files)). It carries the official
    signed Python.org runtime, so nothing else has to be installed.
-3. Extract it anywhere on the vPin (for example `C:\vPinball\vpxwiz`) and double-click **`run_migrator_ui.bat`**.
+3. Extract it anywhere on the vPin (for example `C:\vPinball\vpxwiz`) and double-click **`run_migrator_ui.bat`**. It runs
+   without a window (messages go to `vpxwiz.log`); **Stop server** in the browser stops it. `run_migrator_console.bat`
+   runs it in a window, to troubleshoot.
 4. The wizard opens in your browser and finds your 10.8, VPinMAME and Popper folders by itself. Work through the
    steps from left to right.
 

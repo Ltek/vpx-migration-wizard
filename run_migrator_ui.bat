@@ -1,16 +1,15 @@
 @echo off
 setlocal
 
-rem Run minimised: the console only shows the server's messages (VPXWIZ_NOMIN=1 keeps it open)
-if not defined VPXWIZ_MIN if not "%VPXWIZ_NOMIN%"=="1" (
-    set "VPXWIZ_MIN=1"
-    start "VPX Migration Wizard" /min cmd /c ""%~f0" %*"
-    exit /b 0
-)
+rem The wizard runs without a window (pythonw), writing what it prints to vpxwiz.log next to this file; Stop server
+rem in the browser stops it, and it stops by itself when the browser page is closed. A start that fails shows a
+rem message box. run_migrator_console.bat (or VPXWIZ_CONSOLE=1) runs it in this window instead, to troubleshoot.
 
 set "SCRIPT=%~dp0migrate_vpx109.py"
 set "BUNDLED_PY=%~dp0python\python.exe"
+set "BUNDLED_PYW=%~dp0python\pythonw.exe"
 set "PY_CMD="
+set "PYW_CMD="
 set "PYTHONUTF8=1"
 
 if exist "%BUNDLED_PY%" goto :run_bundled
@@ -20,6 +19,7 @@ if not errorlevel 1 (
     py -3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)" >nul 2>nul
     if not errorlevel 1 (
         set "PY_CMD=py -3"
+        where pyw >nul 2>nul && set "PYW_CMD=pyw -3"
         goto :run
     )
 )
@@ -29,6 +29,7 @@ if not errorlevel 1 (
     python -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)" >nul 2>nul
     if not errorlevel 1 (
         set "PY_CMD=python"
+        where pythonw >nul 2>nul && set "PYW_CMD=pythonw"
         goto :run
     )
 )
@@ -38,6 +39,7 @@ if not errorlevel 1 (
     python3 -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 9) else 1)" >nul 2>nul
     if not errorlevel 1 (
         set "PY_CMD=python3"
+        where pythonw >nul 2>nul && set "PYW_CMD=pythonw"
         goto :run
     )
 )
@@ -52,6 +54,10 @@ pause
 exit /b 1
 
 :run_bundled
+if not "%VPXWIZ_CONSOLE%"=="1" if exist "%BUNDLED_PYW%" (
+    start "" /D "%~dp0." "%BUNDLED_PYW%" "%SCRIPT%" --web %*
+    exit /b 0
+)
 pushd "%~dp0"
 "%BUNDLED_PY%" "%SCRIPT%" --web %*
 set "EXIT_CODE=%errorlevel%"
@@ -63,6 +69,10 @@ if not "%EXIT_CODE%"=="0" (
 exit /b %EXIT_CODE%
 
 :run
+if not "%VPXWIZ_CONSOLE%"=="1" if defined PYW_CMD (
+    start "" /D "%~dp0." %PYW_CMD% "%SCRIPT%" --web %*
+    exit /b 0
+)
 pushd "%~dp0"
 %PY_CMD% "%SCRIPT%" --web %*
 set "EXIT_CODE=%errorlevel%"
