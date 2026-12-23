@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.22.70
+
+- Migrate tables (step 5): the reminder "N table(s) should be migrated again for their 10.8 DMD position" is read fresh each time the step opens. Before, it showed the list from the last time step 6 ran its checks, so a table you had just migrated stayed listed until you went to step 6.
+- A table whose DMD is placed by MediaLoop (`[Plugin.MediaLoop] ScoreView.DMD` in its `.ini`, set in step 6) counts as done in the DMD positions report, not "migrate again". Migrating it again no longer writes its DMD-sized ScoreView window back, which would have squeezed MediaLoop's full-screen video.
+
 ## v2026.12.22.69
 
 - **On start, the wizard checks GitHub for a newer VPX 10.9 build** than the installed one. If there is one, a notice at the top names it (for example RC2, build 7468) with **Download & Install**, **Show me** (step 4) and **What's new**.

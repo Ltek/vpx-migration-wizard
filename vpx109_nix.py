@@ -401,7 +401,8 @@ def repair(tables: Path, ids: list[str], app_ini: Path | None, merge_ini_section
 
 
 def dmd_report(plans: list[Any], option_on: bool, in_file: dict[str, Any] | None = None, *,
-               keys: set[str] | None = None, section_matches: Callable[..., bool] | None = None) -> dict[str, Any]:
+               keys: set[str] | None = None, section_matches: Callable[..., bool] | None = None,
+               placed_by_medialoop: Callable[[Path], str] | None = None) -> dict[str, Any]:
     """What happened to each table's 10.8 DMD position (``VPinMAME/DmdDevice.ini``), from the last scan.
 
     Every scanned table counts, migrated ones too (the scan deselects tables already in the 10.9 folder).
@@ -424,6 +425,8 @@ def dmd_report(plans: list[Any], option_on: bool, in_file: dict[str, Any] | None
             low = w.lower()
             if w.startswith("migrated DmdDevice.ini"):
                 found.append(("migrated", w[len("migrated "):]))
+            elif w.startswith("DMD placed by MediaLoop"):
+                found.append(("migrated", w.split(";")[0] + "."))
             elif "override needs display check: wrote" in w:
                 found.append(("check", w))
             elif "matches global [virtualdmd]" in w:
@@ -456,7 +459,11 @@ def dmd_report(plans: list[Any], option_on: bool, in_file: dict[str, Any] | None
                     if sec.casefold() != "scoreview" or not vals:
                         continue
                     dest = Path(tr.dest)
-                    if dest.is_file() and not section_matches(dest, "ScoreView", vals) and getattr(tr, "status", "") != "updated":
+                    ml = placed_by_medialoop(dest) if placed_by_medialoop is not None else ""
+                    if ml:  # the DMD window was replaced by MediaLoop's DMD position (step 6): done, not "migrate again"
+                        found = [("migrated", f"DMD placed by MediaLoop at {ml} ({dest.name} [Plugin.MediaLoop] ScoreView.DMD).")
+                                 if st in ("migrated", "check") else (st, t) for st, t in found]
+                    elif dest.is_file() and not section_matches(dest, "ScoreView", vals) and getattr(tr, "status", "") != "updated":
                         found = [("not", f"Not written: {dest.name} already existed in the 10.9 folder, so the migration left it as it was. To write it, {upd}.")
                                  if st in ("migrated", "check", "kept", "b2s") else (st, t) for st, t in found]
                     elif not dest.is_file() and getattr(tr, "status", "") == "":

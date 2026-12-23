@@ -3403,6 +3403,18 @@ def merge_ini_section(
     return eol.join(out) + eol
 
 
+def medialoop_places_dmd(path: Path) -> str:
+    """The ``[Plugin.MediaLoop]`` DMD position of a table's 10.9 ``.ini`` (``ScoreView.DMD`` or ``DMD``), or ''."""
+
+    if not path.is_file():
+        return ""
+    try:
+        sec = read_ini_values(path).get("plugin.medialoop", {})
+    except OSError:
+        return ""
+    return sec.get("scoreview.dmd") or sec.get("dmd") or ""
+
+
 def ini_section_matches(path: Path, section: str, expected: dict[str, str]) -> bool:
     """Return True if ``path`` exists and ``[section]`` already matches all ``expected`` entries."""
 
@@ -5991,6 +6003,14 @@ def _table_file_transfers(
                     f"(skipped DmdDevice.ini [{matched_dmd_ov.section}] off-DMD-screen position so "
                     "3rd-screen B2S scores stay visible; to also overlay a DMD on the backglass, "
                     "use F12 -> B2S -> Edit Backglass)"
+                )
+            elif sv.status in {"migrated", "migrated_diff_display"} and sv.settings and medialoop_places_dmd(dest / f"{plan.stem}.ini"):
+                # The table's DMD is placed by the MediaLoop plugin ([Plugin.MediaLoop] ScoreView.DMD, set in step 6):
+                # a DMD-sized ScoreView window would squeeze its full-screen video, so it is not written again
+                dmd_ini_handled = True
+                plan.warnings.append(
+                    f"DMD placed by MediaLoop in {plan.stem}.ini [Plugin.MediaLoop] ScoreView.DMD; "
+                    f"DmdDevice.ini [{matched_dmd_ov.section}] window not written"
                 )
             elif sv.status in {"migrated", "migrated_diff_display"} and sv.settings:
                 dmd_ini_handled = True

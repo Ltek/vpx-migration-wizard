@@ -1457,6 +1457,13 @@ def nix_review(core: Any, state: Any, tables: Path) -> dict[str, Any]:
     """The ScoreView layouts review plus the DMD positions report (step 4)."""
 
     rev = nixr.review(tables, settings_ini(state))
+    rev["dmd"] = dmd_report(core, state)
+    return rev
+
+
+def dmd_report(core: Any, state: Any) -> dict[str, Any]:
+    """The DMD positions report (step 6, and the reminder in step 5), from this session's scan and the files now."""
+
     info: dict[str, Any] = {}
     dkeys: set[str] = set()
     try:
@@ -1467,10 +1474,9 @@ def nix_review(core: Any, state: Any, tables: Path) -> dict[str, Any]:
             dkeys = set(per_rom)
     except Exception:  # noqa: BLE001 - a report line only
         info = {}
-    rev["dmd"] = nixr.dmd_report(getattr(state, "last_plans", None) or [],
-                                 bool((getattr(state, "options", None) or {}).get("migrate_dmd_positions")), info,
-                                 keys=dkeys, section_matches=core.ini_section_matches)
-    return rev
+    return nixr.dmd_report(getattr(state, "last_plans", None) or [],
+                           bool((getattr(state, "options", None) or {}).get("migrate_dmd_positions")), info,
+                           keys=dkeys, section_matches=core.ini_section_matches, placed_by_medialoop=core.medialoop_places_dmd)
 
 
 def b2s_art_review(core: Any, state: Any) -> dict[str, Any]:
@@ -1879,6 +1885,8 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
             raise ValueError("Tick at least one table." if path.endswith("apply") else "Nothing to put back.")
         fn_ = b2art.apply if path.endswith("apply") else b2art.undo
         return fn_(rows, core.merge_ini_section, core.INI_DELETE_KEY)
+    if path == "/api/guide/dmd-report":
+        return dmd_report(core, state)
     if path == "/api/guide/pupdmd-review":
         return pupdmd_review(core, state)
     if path in {"/api/guide/pupdmd-apply", "/api/guide/pupdmd-undo", "/api/guide/pupdmd-global"}:

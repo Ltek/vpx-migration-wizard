@@ -330,6 +330,8 @@ def self_test(core: Any) -> None:
         t = (tables / "Cactus" / "Cactus.ini").read_text(encoding="utf-8")
         assert "ScoreViewWndX" not in t and "ScoreView.DMD = 19,314,985,265" in t and "[Plugin.MediaLoop]" in t, t
         assert "ScoreView = none" in (tables / "Nixed" / "Nixed.ini").read_text(encoding="utf-8")
+        assert core.medialoop_places_dmd(tables / "Cactus" / "Cactus.ini") == "19,314,985,265"  # migration and the DMD report treat it as placed
+        assert core.medialoop_places_dmd(tables / "Nixed" / "Nixed.ini") == ""
         rv2 = review(tables, [cc, bat, art, nom, nx], per_rom, g, scr, vals, uses)
         assert not rv2["fix"] and len(rv2["applied"]) == 3, rv2
         undo(rv2["applied"])
