@@ -2,6 +2,12 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.23.92
+
+- **Positions set by hand are explained, and can be put back.** The **Positions set by hand** part (PuP and MediaLoop sections) now says plainly that these are kept and that there is nothing to do, and to leave them unless one is wrong on screen. Its button is now **Replace ticked with the 10.8 position**, and it asks again, naming the tables.
+- **New: Put back the position set by hand.** When a position set by hand was replaced with the 10.8 one (by that button, or by an earlier build), the wizard finds it in the table's `vpxwiz-backup` and offers it back, ticked, in yellow; the section counts it as to do and the history log records it.
+- Backups made in the same second no longer replace each other (`-2`, `-3` ... are added).
+
 ## v2026.12.23.91
 
 - **MediaLoop's version is read from the DLL VPX loads**, not only from `plugin.cfg`. A copy whose DLL is not the version its `plugin.cfg` says is shown in red in the status bar (**Reinstall MediaLoop**), and counts as needing an update.

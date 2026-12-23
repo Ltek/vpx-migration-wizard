@@ -173,6 +173,8 @@ CABINET_ONLY_ACTIONS = {
     "/api/guide/pupdmd-undo": "Changing table settings and PuP packs",
     "/api/guide/pupdmd-global": "Changing VPinballX.ini",
     "/api/guide/pupdmd-reset": "Changing PuP packs",
+    "/api/guide/pupdmd-restore": "Changing PuP packs",
+    "/api/guide/medialoop-restore": "Changing table settings",
     "/api/guide/medialoop-reset": "Changing table settings",
     "/api/guide/medialoop-apply": "Changing table settings",
     "/api/guide/medialoop-undo": "Changing table settings",
@@ -1631,7 +1633,7 @@ def pupdmd_review(core: Any, state: Any) -> dict[str, Any]:
 
     rv = pupdmd.review(tables, plans, per_rom, g_ov, screen, lambda p: core.read_ini_values(p) if p.is_file() else {}, active,
                        Path(sysv) if sysv and Path(sysv).is_dir() else None, sv)
-    out.update({"fix": rv["fix"], "good": rv["ok"], "other": rv["other"], "applied": rv["applied"], "custom": rv["custom"]})
+    out.update({"fix": rv["fix"], "good": rv["ok"], "other": rv["other"], "applied": rv["applied"], "custom": rv["custom"], "restore": rv["restore"]})
     out["screen"] = {"origin": list(screen[0]), "size": list(screen[1])} if screen else None
     if app is not None and app.is_file() and (rv["fix"] or rv["ok"]):
         g = pupdmd.global_priority(sv)
@@ -2179,7 +2181,7 @@ def _handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         return dmd_report(core, state)
     if path == "/api/guide/pupdmd-review":
         return pupdmd_review(core, state)
-    if path in {"/api/guide/pupdmd-apply", "/api/guide/pupdmd-undo", "/api/guide/pupdmd-global", "/api/guide/pupdmd-reset"}:
+    if path in {"/api/guide/pupdmd-apply", "/api/guide/pupdmd-undo", "/api/guide/pupdmd-global", "/api/guide/pupdmd-reset", "/api/guide/pupdmd-restore"}:
         require_cabinet(state, path)
         if inst.running_blockers():
             raise ValueError("Close VPX first.")
@@ -2190,6 +2192,11 @@ def _handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("Nothing to change.")
             return {"message": pupdmd.apply_global(Path(g["ini"]), g["set_to"], core.merge_ini_section)}
         want = {str(x) for x in (body.get("tables") or [])}
+        if path.endswith("restore"):
+            rows = [r for r in rv.get("restore") or [] if r["table"] in want]
+            if not rows:
+                raise ValueError("Tick at least one table.")
+            return pupdmd.restore_own(rows)
         rows = [r for r in (rv["fix"] if path.endswith("apply") else rv["custom"] if path.endswith("reset") else rv["applied"]) if r["table"] in want]
         if not rows:
             raise ValueError("Nothing to put back." if path.endswith("undo") else "Tick at least one table.")
@@ -2218,6 +2225,11 @@ def _handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("Nothing to change.")
             return {"message": mloop.apply_global(Path(g["ini"]), g["updates"], core.merge_ini_section)}
         want = {str(x) for x in (body.get("tables") or [])}
+        if path.endswith("restore"):
+            rows = [r for r in rv.get("restore") or [] if r["table"] in want]
+            if not rows:
+                raise ValueError("Tick at least one table.")
+            return mloop.restore_own(rows, core.merge_ini_section)
         rows = [r for r in (rv["fix"] if path.endswith("apply") else rv["custom"] if path.endswith("reset") else rv["applied"]) if r["table"] in want]
         if not rows:
             raise ValueError("Nothing to put back." if path.endswith("undo") else "Tick at least one table.")

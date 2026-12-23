@@ -284,7 +284,7 @@ let jobTimer = null;
 let removalResult = null;
 let installPlan = null;
 let popperPlan = null;
-const CABINET_WRITES = new Set(['rel-dlin', 'vpxupd-go', 'ml-go', 'ml-undo', 'ml-global', 'ml-install', 'pd-go', 'pd-undo', 'pd-global', 'pd-reset', 'ml-reset', 'ba-go', 'ba-undo', 'in-copy', 'br-clear', 'tini-fix', 'st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
+const CABINET_WRITES = new Set(['rel-dlin', 'vpxupd-go', 'ml-go', 'ml-undo', 'ml-global', 'ml-install', 'pd-go', 'pd-undo', 'pd-global', 'pd-reset', 'ml-reset', 'pd-restore', 'ml-restore', 'ba-go', 'ba-undo', 'in-copy', 'br-clear', 'tini-fix', 'st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
 const WHERE = {cabinet:'On the vPin', remote:'On a remote PC (mapped drive)', backup:'Backup copy'};
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1409,7 +1409,7 @@ function dmdHtml(d) {
 // Buttons that act on ticked items are off while nothing is ticked (in their own section).  A button another rule
 // switched off (for example a vPin-only action on a remote run) is left alone.
 const TICK_GATES = {'ml-go': '.mlchk', 'ml-undo': '.mlundo', 'ml-reset': '.mlreset', 'pd-go': '.pdchk', 'pd-undo': '.pdundo',
-  'pd-reset': '.pdreset', 'ba-go': '.bachk', 'ba-undo': '.baundo', 'nix-fix': '.nixchk', 'clean-go': '.cleanchk', 'st-apply': '.fixchk'};
+  'pd-reset': '.pdreset', 'pd-restore': '.pdrest', 'ml-restore': '.mlrest', 'ba-go': '.bachk', 'ba-undo': '.baundo', 'nix-fix': '.nixchk', 'clean-go': '.cleanchk', 'st-apply': '.fixchk'};
 function updateTickGates() {
   for (const [id, sel] of Object.entries(TICK_GATES)) {
     const b = document.getElementById(id);
@@ -1430,17 +1430,35 @@ new MutationObserver(scheduleTickGates).observe(document.body, {childList: true,
 // DMD positions the user set (not the 10.8 one, not written by the wizard): kept; ticked ones go back to 10.8
 function customHtml(rows, cls, id, fmt) {
   if (!rows.length) return '';
-  return `<details class="tini"><summary class="small"><strong>${rows.length} position${rows.length === 1 ? '' : 's'} set by hand</strong> <span class="muted">(kept: different from 10.8 and not written by the wizard)</span></summary>
-    <table class="fixes"><thead><tr><th></th><th>Table</th><th>Set by hand</th><th>10.8 position</th></tr></thead><tbody>
+  return `<details class="tini"><summary class="small"><strong>${rows.length} DMD position${rows.length === 1 ? '' : 's'} set by hand: kept</strong> <span class="muted">(nothing to do)</span></summary>
+    <p class="small" style="margin:6px 0">These tables use a DMD position that was set by hand (in F12, in the file, or a file copied in), not the one from the 10.8 <code>DmdDevice.ini</code>. The wizard never changes them. <strong>Leave them as they are</strong> unless one of them is wrong on screen and the 10.8 position is known to be right for that table.</p>
+    <table class="fixes"><thead><tr><th></th><th>Table</th><th>Now (set by hand)</th><th>10.8 position</th></tr></thead><tbody>
     ${rows.map(x => `<tr><td class="ck"><input type="checkbox" class="${cls}" data-t="${esc(x.table)}"></td><td><strong>${esc(x.table)}</strong></td><td class="small">${fmt(x.have)}</td><td class="small">${fmt(x.plan.displays || x.plan.dmd)}<div class="muted">${esc(x.from || '')}</div></td></tr>`).join('')}</tbody></table>
-    <div class="row tight"><button type="button" id="${id}" class="btn-outline">Use the 10.8 position for ticked</button><span class="small muted">A backup is made first. Close VPX first.</span></div></details>`;
+    <div class="row tight"><button type="button" id="${id}" class="btn-outline">Replace ticked with the 10.8 position</button><span class="small muted">Only for a position set by hand that is wrong. A backup is made first, and <em>Put back the position set by hand</em> undoes it. Close VPX first.</span></div></details>`;
+}
+// positions set by hand that a repair replaced with the 10.8 one: offered back (from the table's backup)
+function restoreHtml(rows, cls, id, fmt) {
+  if (!rows.length) return '';
+  return `<div class="tini" style="border-left:3px solid var(--warn);padding-left:8px"><strong>${rows.length} DMD position${rows.length === 1 ? '' : 's'} set by hand ${rows.length === 1 ? 'was' : 'were'} replaced with the 10.8 position</strong>
+    <p class="small" style="margin:4px 0">The backup in the table's <code>vpxwiz-backup</code> still holds the position set by hand. If the DMD looks wrong now, put it back.</p>
+    <table class="fixes"><thead><tr><th></th><th>Table</th><th>Now (10.8)</th><th>Set by hand (backup)</th></tr></thead><tbody>
+    ${rows.map(x => `<tr><td class="ck"><input type="checkbox" class="${cls}" data-t="${esc(x.table)}" checked></td><td><strong>${esc(x.table)}</strong></td><td class="small">${fmt(x.now)}</td><td class="small">${fmt(x.mine)}${x.at ? `<div class="muted">saved ${esc(x.at)}</div>` : ''}</td></tr>`).join('')}</tbody></table>
+    <div class="row tight"><button type="button" id="${id}" class="primary">Put back the position set by hand</button><span class="small muted">A backup of the current file is made first. Close VPX first.</span></div></div>`;
+}
+function bindRestore(el, cls, id, url, again) {
+  const b = el.querySelector('#' + id);
+  if (b) b.addEventListener('click', () => guard(async () => {
+    const t = [...el.querySelectorAll('.' + cls + ':checked')].map(c => c.dataset.t);
+    if (!t.length) { banner('Tick at least one table.', 'err'); return; }
+    const res = await api(url, {tables: t}); banner(res.message, 'ok'); await again();
+  }));
 }
 function bindReset(el, cls, id, url, again) {
   const b = el.querySelector('#' + id);
   if (b) b.addEventListener('click', () => guard(async () => {
     const t = [...el.querySelectorAll('.' + cls + ':checked')].map(c => c.dataset.t);
     if (!t.length) { banner('Tick at least one table.', 'err'); return; }
-    if (!confirm(`Put the DMD of ${t.length} table(s) back where dmddevice.ini (10.8) put it? The position set by hand is replaced.`)) return;
+    if (!confirm(`Replace the DMD position set by hand with the 10.8 position for:\n\n${t.join('\n')}\n\nOnly do this if the position set by hand is wrong on screen. The current file is backed up, and "Put back the position set by hand" undoes it.`)) return;
     const res = await api(url, {tables: t}); banner(res.message, 'ok'); await again();
   }));
 }
@@ -1466,7 +1484,7 @@ function drawMediaLoop(el, r) {
   }
   const fix = r.fix || [], good = r.good || [], other = r.other || [], applied = r.applied || [], g = r.global;
   if (MEDIALOOP_SEL === null) MEDIALOOP_SEL = new Set(fix.map(x => x.table));
-  const todo = fix.length + (g && g.needs ? 1 : 0);
+  const todo = fix.length + (g && g.needs ? 1 : 0) + ((r.restore || []).length ? 1 : 0);
   const plan = x => [x.plan.window ? 'make the DMD screen whole (a window over the whole screen, in the table\'s .ini)' : '', x.plan.dmd ? `ScoreView.DMD = ${x.plan.dmd}` : '', x.plan.none ? 'ScoreView = none (MediaLoop steps aside)' : ''].filter(Boolean).join('; ');
   const custom = r.custom || [];
   el.innerHTML = `<div class="decision"${todo ? ' style="border-color:var(--warn)"' : ''}>${head}
@@ -1490,6 +1508,7 @@ function drawMediaLoop(el, r) {
       <div class="row"><button type="button" id="ml-go" class="primary">Backup &amp; Change ticked</button><span class="small muted">Close VPX first.</span></div></div>` : ''}
     ${good.length ? `<details class="tini"><summary class="small"><strong>${good.length} table${good.length === 1 ? ' is' : 's are'} set up</strong></summary>
       <ul class="small files">${good.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${x.why ? esc(x.why) + ': MediaLoop steps aside' : 'DMD at ' + esc(x.have || 'auto') + (x.custom ? ' (set by hand)' : '')}${x.note ? ' &middot; ' + esc(x.note) : ''}</span></li>`).join('')}</ul></details>` : ''}
+    ${restoreHtml(r.restore || [], 'mlrest', 'ml-restore', v => esc(v))}
     ${customHtml(custom, 'mlreset', 'ml-reset', v => esc(v))}
     ${other.length ? `<details class="tini"><summary class="small"><strong>${other.length} table${other.length === 1 ? '' : 's'} not changed</strong></summary>
       <ul class="small files">${other.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${esc(x.why)}</span></li>`).join('')}</ul></details>` : ''}
@@ -1518,6 +1537,7 @@ function bindML(el, r) {
     const res = await api('/api/guide/medialoop-apply', {tables: t}); banner(res.message, 'ok'); await again();
   }));
   bindReset(el, 'mlreset', 'ml-reset', '/api/guide/medialoop-reset', again);
+  bindRestore(el, 'mlrest', 'ml-restore', '/api/guide/medialoop-restore', again);
   const un = el.querySelector('#ml-undo');
   if (un) un.addEventListener('click', () => guard(async () => {
     const t = [...el.querySelectorAll('.mlundo:checked')].map(c => c.dataset.t);
@@ -1534,9 +1554,9 @@ function drawPupDmd(el, r) {
     return;
   }
   const fix = r.fix || [], good = r.good || [], other = r.other || [], applied = r.applied || [], g = r.global;
-  if (!fix.length && !good.length && !other.length && !applied.length && !(r.custom || []).length) { el.innerHTML = ''; return; }
+  if (!fix.length && !good.length && !other.length && !applied.length && !(r.custom || []).length && !(r.restore || []).length) { el.innerHTML = ''; return; }
   if (PUPDMD_SEL === null) PUPDMD_SEL = new Set(fix.map(x => x.table));
-  const todo = fix.length + (g && g.needs ? 1 : 0);
+  const todo = fix.length + (g && g.needs ? 1 : 0) + ((r.restore || []).length ? 1 : 0);
   const rect = a => a ? `${a[0]}, ${a[1]}, ${a[2]} &times; ${a[3]}` : '-';
   const plan = x => [x.plan.window ? 'make the DMD screen whole (a window over the whole screen, in the table\'s .ini)' : '', x.plan.prio ? 'Priority.PUP = 40' : '',
     x.plan.displays ? `DMD at ${rect(x.plan.displays)}` : '', x.plan.copy ? 'copy the FullDMD video from PinUPSystem' : ''].filter(Boolean).join('; ');
@@ -1562,6 +1582,7 @@ function drawPupDmd(el, r) {
       <div class="row"><button type="button" id="pd-go" class="primary">Backup &amp; Fix ticked</button><span class="small muted">Close VPX first. Then start a table to check the video and the DMD's place.</span></div></div>` : ''}
     ${good.length ? `<details class="tini"><summary class="small"><strong>${good.length} table${good.length === 1 ? ' is' : 's are'} right</strong></summary>
       <ul class="small files">${good.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">DMD at ${rect(x.have || x.want)}${x.custom ? ' (set by hand)' : ''}${x.note ? ' &middot; ' + esc(x.note) : ''}</span></li>`).join('')}</ul></details>` : ''}
+    ${restoreHtml(r.restore || [], 'pdrest', 'pd-restore', rect)}
     ${customHtml(r.custom || [], 'pdreset', 'pd-reset', rect)}
     ${other.length ? `<details class="tini"><summary class="small"><strong>${other.length} table${other.length === 1 ? '' : 's'} not changed</strong> <span class="muted">(their PuP pack does not use the DMD screen, or the PuP folder is empty)</span></summary>
       <p class="small" style="margin:4px 0">Started from Popper, these show Popper's FullDMD video around their DMD window, as in 10.8.</p>
@@ -1584,6 +1605,7 @@ function drawPupDmd(el, r) {
     const res = await api('/api/guide/pupdmd-apply', {tables: t}); banner(res.message, 'ok'); await again();
   }));
   bindReset(el, 'pdreset', 'pd-reset', '/api/guide/pupdmd-reset', again);
+  bindRestore(el, 'pdrest', 'pd-restore', '/api/guide/pupdmd-restore', again);
   const un = el.querySelector('#pd-undo');
   if (un) un.addEventListener('click', () => guard(async () => {
     const t = [...el.querySelectorAll('.pdundo:checked')].map(c => c.dataset.t);

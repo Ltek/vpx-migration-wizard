@@ -192,6 +192,52 @@ def background_check(pack: Path, rows: dict[int, list[str]], screen: int, system
     return out
 
 
+def own_backup(folder: Path, now: Any) -> dict[str, Any] | None:
+    """The newest ``displays.pup`` backup in ``vpxwiz-backup`` with another DMD position than ``now``: a position set
+    by hand that a repair replaced.  ``{file, rect, at}`` or ``None``."""
+
+    bak = folder / BACKUP_DIR
+    if not bak.is_dir():
+        return None
+    for f in sorted(bak.glob(f"displays.pup.{BACKUP_TAG}-*"), reverse=True):
+        if f.name.endswith((".none", ".added")):
+            continue
+        try:
+            data = json.loads(f.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, ValueError):
+            continue
+        entries = data.get("Displays") if isinstance(data, dict) else data
+        sv = [e for e in entries or [] if isinstance(e, dict) and str(e.get("Target", "")).casefold() == "scoreview"]
+        if sv:
+            rect = [_num(sv[0].get(k)) or 0 for k in ("X", "Y", "W", "H")]
+            if rect != now:
+                m = re.search(r"(\d{8})-(\d{6})(?:-\d+)?$", f.name)
+                at = f"{m.group(1)[:4]}-{m.group(1)[4:6]}-{m.group(1)[6:]} {m.group(2)[:2]}:{m.group(2)[2:4]}" if m else ""
+                return {"file": str(f), "rect": rect, "at": at}
+    return None
+
+
+def restore_own(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Put back each table's own ``displays.pup`` from its backup (the current one is backed up first)."""
+
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    done = []
+    for r in rows:
+        pack, src = Path(r["pack"]), Path(r["backup"])
+        dp = _find_ci(pack, "displays.pup", want_dir=False) or pack / "displays.pup"
+        folder = Path(r["ini"]).parent
+        mine = src.read_bytes()  # before the backup below: it may have the same name within one second
+        _backup(dp, folder / BACKUP_DIR, stamp)
+        tmp = dp.with_name(dp.name + ".tmp")
+        tmp.write_bytes(mine)
+        tmp.replace(dp)
+        rec = read_record(folder)
+        rec.pop("displays.pup", None)  # not the wizard's any more: kept as set by hand
+        (folder / BACKUP_DIR / RECORD).write_text(json.dumps(rec, indent=1), encoding="utf-8")
+        done.append(r["table"])
+    return {"done": done, "message": f"Put back the DMD position set by hand for {len(done)} table(s)." if done else "Nothing to put back."}
+
+
 def read_displays(pack: Path) -> dict[str, Any]:
     """``{exists, ours, rect}``: ``ours`` when the file is the plain one the wizard writes (one ScoreView entry
     with only Target, X, Y, W, H), as opposed to one the pack's author made."""
@@ -274,7 +320,7 @@ def review(tables: Path, plans: list[Any], per_rom: dict[str, Any], global_ov: A
     ``custom``: tables whose DMD position the user set (not the 10.8 one, not written by the wizard): kept, and
     put back to the 10.8 position only when ticked (``plan`` ``{"displays": want}``)."""
 
-    out: dict[str, list[dict[str, Any]]] = {"fix": [], "ok": [], "other": [], "applied": [], "custom": []}
+    out: dict[str, list[dict[str, Any]]] = {"fix": [], "ok": [], "other": [], "applied": [], "custom": [], "restore": []}
     app_sv = app_sv or {}
     seen: set[str] = set()
     for plan in plans:
@@ -321,6 +367,10 @@ def review(tables: Path, plans: list[Any], per_rom: dict[str, Any], global_ov: A
                 break
         want, src = expected_rect(ov, global_ov, screen[0], screen[1]) if screen else (None, "the DMD screen's position is unknown (VPinballX.ini [ScoreView] ScoreViewDisplay)")
         row["want"], row["from"], row["have"] = want, src, disp["rect"]
+        mine = own_backup(folder, disp["rect"]) if disp["rect"] and read_record(folder).get("displays.pup") == disp["rect"] else None
+        if mine is not None:  # the wizard replaced a position set by hand: offer it back
+            out["restore"].append({"table": folder.name, "pack": str(pack), "ini": str(ini), "now": disp["rect"], "mine": mine["rect"],
+                                   "backup": mine["file"], "at": mine["at"]})
         if want is None:
             row["note"] = f"DMD position not checked: {src}"
         elif disp["rect"] != want:
@@ -368,10 +418,19 @@ def _fmt(r: Any) -> str:
 # --------------------------------------------------------------------------- writing
 
 
+def unique(p: Path) -> Path:
+    """``p``, or ``p-2``, ``p-3`` ... when it exists: a backup never replaces an older one made in the same second."""
+
+    n, q = 2, p
+    while q.exists():
+        q, n = p.with_name(f"{p.name}-{n}"), n + 1
+    return q
+
+
 def _backup(path: Path, bak: Path, stamp: str) -> None:
     if path.is_file():
         bak.mkdir(exist_ok=True)
-        shutil.copy2(path, bak / f"{path.name}.{BACKUP_TAG}-{stamp}")
+        shutil.copy2(path, unique(bak / f"{path.name}.{BACKUP_TAG}-{stamp}"))
 
 
 def apply(rows: list[dict[str, Any]], merge_ini_section: Callable[..., str], delete_key: str, render_displays: Callable[[tuple[int, int, int, int]], str]) -> dict[str, Any]:
@@ -442,7 +501,7 @@ def undo(rows: list[dict[str, Any]]) -> dict[str, Any]:
             continue
         first = stamps[0]
         for f in sorted(bak.iterdir()):
-            m = re.search(rf"^(.*)\.{BACKUP_TAG}-(\d{{8}}-\d{{6}})(\.none|\.added)?$", f.name)
+            m = re.search(rf"^(.*)\.{BACKUP_TAG}-(\d{{8}}-\d{{6}})(?:-\d+)?(\.none|\.added)?$", f.name)
             if not m:
                 continue
             name, st, kind = m.group(1), m.group(2), m.group(3)
@@ -528,6 +587,13 @@ def self_test(core: Any) -> None:
         (tables / "Batman" / "pupvideos" / "bdk_294" / "displays.pup").write_text('{"Displays":[{"Target":"ScoreView","X":48,"Y":441,"W":1184,"H":237}]}', encoding="utf-8")
         rv4 = review(tables, [bat], per_rom, g, scr, vals, act, sysvid)
         assert not rv4["fix"] and rv4["ok"][0].get("custom") and rv4["custom"][0]["have"] == [48, 441, 1184, 237] and rv4["custom"][0]["plan"] == {"displays": [62, 388, 1151, 279]}, rv4
+        # "Use the 10.8 position" on it: the next review offers the hand-set position back, and restoring keeps it
+        apply(rv4["custom"], core.merge_ini_section, core.INI_DELETE_KEY, core.render_pup_displays_json)
+        rv5 = review(tables, [bat], per_rom, g, scr, vals, act, sysvid)
+        assert rv5["restore"] and rv5["restore"][0]["mine"] == [48, 441, 1184, 237] and rv5["restore"][0]["now"] == [62, 388, 1151, 279], rv5
+        restore_own(rv5["restore"])
+        rv6 = review(tables, [bat], per_rom, g, scr, vals, act, sysvid)
+        assert not rv6["restore"] and [x["have"] for x in rv6["custom"]] == [[48, 441, 1184, 237]], (rv6["fix"], rv6["custom"], rv6["ok"])
         # a whole-screen VPinballX.ini window is enough when the table's .ini has none; a DMD-sized one is not
         nop = tables / "NoLines"
         bare = table("NoLines", "nl_1", "5,FullDMD,FullDMD,v.mp4,0,ForceBack,0,\n", "[ScoreView]\r\nPriority.PUP = 40\r\n")

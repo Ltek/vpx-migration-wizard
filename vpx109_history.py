@@ -190,6 +190,8 @@ def items_for(path: str, res: Any) -> tuple[str, dict[str, str]] | None:
         if not res.get("ok"):
             return sec, {}
         out = {f"{r.get('table')}": "; ".join(r.get("issues") or []) for r in res.get("fix") or []}
+        for r in res.get("restore") or []:
+            out[f"{r.get('table')}: position set by hand replaced"] = f"now {r.get('now')}, set by hand {r.get('mine')} (backup {r.get('at', '')})"
         g = res.get("global") or {}
         if g.get("needs"):
             out["VPinballX.ini"] = (f"[ScoreView] Priority.PUP = {g.get('pup')}, needs {g.get('set_to')}" if sec == "pupdmd"

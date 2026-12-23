@@ -98,7 +98,7 @@ def review(tables: Path, plans: list[Any], per_rom: dict[str, Any], global_ov: A
     """``{fix, good, other, applied, custom}``: ``fix`` rows have ``issues`` and ``plan``; ``other`` rows a ``why``;
     ``custom`` rows a DMD position the user set (``have``), put back to the 10.8 one (``plan``) only when ticked."""
 
-    out: dict[str, list[dict[str, Any]]] = {"fix": [], "good": [], "other": [], "applied": [], "custom": []}
+    out: dict[str, list[dict[str, Any]]] = {"fix": [], "good": [], "other": [], "applied": [], "custom": [], "restore": []}
     app_sv = app_sv or {}
     seen: set[str] = set()
     for plan in plans:
@@ -145,6 +145,10 @@ def review(tables: Path, plans: list[Any], per_rom: dict[str, Any], global_ov: A
             row["want"], row["from"] = want, src
             have = (ml.get("scoreview.dmd") or ml.get("dmd") or "").replace(" ", "")
             row["have"] = have or "auto"
+            if have and pupdmd.read_record(folder).get("ScoreView.DMD") == have:
+                mine = own_backup(ini, have)
+                if mine:  # the wizard replaced a position set by hand: offer it back
+                    out["restore"].append({"table": folder.name, "ini": str(ini), "now": have, "mine": mine["dmd"], "at": mine["at"]})
             if want is not None and have != _rect_str(want):
                 if pupdmd.set_by_user(folder, "ScoreView.DMD", have) and have.casefold() not in {"auto", "none", "off", "0"}:
                     row["custom"] = True
@@ -163,6 +167,45 @@ def review(tables: Path, plans: list[Any], per_rom: dict[str, Any], global_ov: A
             out["applied"].append(row)
         (out["fix"] if row["plan"] else out["good"]).append(row)
     return out
+
+
+def own_backup(ini: Path, now: str) -> dict[str, str] | None:
+    """The newest backup of the table's ``.ini`` with another ``ScoreView.DMD`` than ``now`` (not auto / none)."""
+
+    bak = ini.parent / BACKUP_DIR
+    if not bak.is_dir():
+        return None
+    for f in sorted(bak.glob(f"{ini.name}.{BACKUP_TAG}-*"), reverse=True):
+        if f.name.endswith(".none"):
+            continue
+        try:
+            txt = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        sec = re.search(r"(?ims)^\[Plugin\.MediaLoop\][^\n]*\n(.*?)(?=^\[|\Z)", txt)
+        m = re.search(r"(?im)^\s*(?:ScoreView\.DMD|DMD)\s*=\s*(.+?)\s*$", sec.group(1)) if sec else None
+        v = m.group(1).replace(" ", "") if m else ""
+        if v and v != now and v.casefold() not in {"auto", "none", "off", "0"}:
+            t = re.search(r"(\d{8})-(\d{6})", f.name)
+            return {"dmd": v, "at": f"{t.group(1)[:4]}-{t.group(1)[4:6]}-{t.group(1)[6:]} {t.group(2)[:2]}:{t.group(2)[2:4]}" if t else ""}
+    return None
+
+
+def restore_own(rows: list[dict[str, Any]], merge_ini_section: Callable[..., str]) -> dict[str, Any]:
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    done = []
+    for r in rows:
+        ini = Path(r["ini"])
+        bak = ini.parent / BACKUP_DIR
+        bak.mkdir(exist_ok=True)
+        shutil.copy2(ini, pupdmd.unique(bak / f"{ini.name}.{BACKUP_TAG}-{stamp}"))
+        text = ini.read_bytes().decode("utf-8", errors="surrogateescape")
+        ini.write_bytes(merge_ini_section(text, SECTION, {"ScoreView.DMD": r["mine"]}).encode("utf-8", errors="surrogateescape"))
+        rec = pupdmd.read_record(ini.parent)
+        rec.pop("ScoreView.DMD", None)
+        (bak / pupdmd.RECORD).write_text(json.dumps(rec, indent=1), encoding="utf-8")
+        done.append(r["table"])
+    return {"done": done, "message": f"Put back the DMD position set by hand for {len(done)} table(s)." if done else "Nothing to put back."}
 
 
 def global_plan(app_vals: dict[str, dict[str, str]]) -> dict[str, Any]:
@@ -195,7 +238,7 @@ def apply(rows: list[dict[str, Any]], merge_ini_section: Callable[..., str], del
         bak = ini.parent / BACKUP_DIR
         bak.mkdir(exist_ok=True)
         if ini.is_file():
-            shutil.copy2(ini, bak / f"{ini.name}.{BACKUP_TAG}-{stamp}")
+            shutil.copy2(ini, pupdmd.unique(bak / f"{ini.name}.{BACKUP_TAG}-{stamp}"))
         else:
             (bak / f"{ini.name}.{BACKUP_TAG}-{stamp}.none").write_text(str(ini), encoding="utf-8")
         text = ini.read_bytes().decode("utf-8", errors="surrogateescape") if ini.is_file() else ""
@@ -223,7 +266,7 @@ def undo(rows: list[dict[str, Any]]) -> dict[str, Any]:
         bak = ini.parent / BACKUP_DIR
         if not bak.is_dir():
             continue
-        olds = sorted(f for f in bak.iterdir() if re.match(rf"^{re.escape(ini.name)}\.{BACKUP_TAG}-\d{{8}}-\d{{6}}(\.none)?$", f.name, re.I))
+        olds = sorted(f for f in bak.iterdir() if re.match(rf"^{re.escape(ini.name)}\.{BACKUP_TAG}-\d{{8}}-\d{{6}}(-\d+)?(\.none)?$", f.name, re.I))
         if not olds:
             continue
         first = olds[0]
@@ -383,6 +426,12 @@ def self_test(core: Any) -> None:
         rv3 = review(tables, [cc], per_rom, g, scr, vals, uses)
         assert not rv3["fix"] and rv3["custom"][0]["have"] == "44,388,1188,297" and rv3["custom"][0]["plan"] == {"dmd": "19,314,985,265"}, rv3
         assert "DMDBackground = 0" in rv3["good"][0]["note"], rv3
+        apply(rv3["custom"], core.merge_ini_section, core.INI_DELETE_KEY)  # "Use the 10.8 position" on it
+        rv3b = review(tables, [cc], per_rom, g, scr, vals, uses)
+        assert rv3b["restore"] and rv3b["restore"][0]["mine"] == "44,388,1188,297", rv3b
+        restore_own(rv3b["restore"], core.merge_ini_section)
+        rv3c = review(tables, [cc], per_rom, g, scr, vals, uses)
+        assert not rv3c["restore"] and rv3c["custom"][0]["have"] == "44,388,1188,297", rv3c
         # the DMD screen must be whole: a DMD-sized VPinballX.ini window is fixed in the table's .ini
         small = {"scoreviewwndx": "145", "scoreviewwndy": "333", "scoreviewwidth": "1008", "scoreviewheight": "331", "scoreviewfullscreen": "0"}
         assert not review(tables, [cc], per_rom, g, scr, vals, uses, small)["fix"]  # its own .ini is whole
