@@ -255,7 +255,7 @@ let jobTimer = null;
 let removalResult = null;
 let installPlan = null;
 let popperPlan = null;
-const CABINET_WRITES = new Set(['rel-dlin', 'vpxupd-go', 'ml-go', 'ml-undo', 'ml-global', 'ml-install', 'pd-go', 'pd-undo', 'pd-global', 'ba-go', 'ba-undo', 'in-copy', 'br-clear', 'tini-fix', 'st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
+const CABINET_WRITES = new Set(['rel-dlin', 'vpxupd-go', 'ml-go', 'ml-undo', 'ml-global', 'ml-install', 'pd-go', 'pd-undo', 'pd-global', 'pd-reset', 'ml-reset', 'ba-go', 'ba-undo', 'in-copy', 'br-clear', 'tini-fix', 'st-fix-folders', 'nix-fix', 'pc-fix', 'pl-go', 'mv-apply', 'pp-back-all', 'clean-go', 'in-go','st-apply','st-save','pp-apply','pp-hide','pp-restore-go','aud-all']);
 const WHERE = {cabinet:'On the vPin', remote:'On a remote PC (mapped drive)', backup:'Backup copy'};
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1169,6 +1169,7 @@ function drawPlace(el, p) {
       ${p.fulldmd ? `<div class="small" style="margin:6px 0">Your DMD screen is a FullDMD (${esc(p.fulldmd.monitor)}): the DMD goes in a window where it sat in 10.8 (from ${esc(p.fulldmd.source)}), so Popper's FullDMD media stays visible around it, as in 10.8. For that:
         <ul style="margin:4px 0 0;padding-left:18px"><li>Popper keeps showing that media while a table runs: <strong>Keep Displays On</strong> of the 10.9 emulator must be the same as on 10.8 (for example 5). The PinUP Popper step's emulator check shows it.</li>
         <li>Tables with their own DMD position in dmddevice.ini get it in their own settings: step 5 with <strong>Migrate DMD positions</strong> (switched on for you when you place the windows) and, for tables already migrated, the option that updates DMD settings in existing files, then Scan again and Migrate.</li></ul></div>` : ''}
+      ${p.medialoop ? `<div class="small" style="margin:6px 0">MediaLoop is on, so the DMD screen gets a window over the whole screen: MediaLoop (or a PuP pack) draws the FullDMD video and puts the live DMD on it, at each table's own position (Health Check).</div>` : ''}
       <details><summary class="small">The lines for VPinballX.ini</summary><pre>${esc(p.lines)}</pre></details>
       ${todo ? `<div class="row"><button type="button" id="pl-go" class="primary">Backup &amp; Place the windows</button><span class="small muted">Sets each output to Floating on its monitor${p.fulldmd ? ' (the DMD in its window, the others borderless fullscreen)' : ', borderless fullscreen'}, in <code>${esc(p.ini)}</code>. A dated backup is made first. Close VPX first.</span></div>` : ''}`}</div>`;
   const go = el.querySelector('#pl-go');
@@ -1212,6 +1213,23 @@ document.addEventListener('keydown', e => {
     if (CUR === 'settings') await render();
   });
 });
+// DMD positions the user set (not the 10.8 one, not written by the wizard): kept; ticked ones go back to 10.8
+function customHtml(rows, cls, id, fmt) {
+  if (!rows.length) return '';
+  return `<details class="tini"><summary class="small"><strong>${rows.length} position${rows.length === 1 ? '' : 's'} you set</strong> <span class="muted">(kept: different from 10.8 and not written by the wizard)</span></summary>
+    <table class="fixes"><thead><tr><th></th><th>Table</th><th>Your position</th><th>10.8 position</th></tr></thead><tbody>
+    ${rows.map(x => `<tr><td class="ck"><input type="checkbox" class="${cls}" data-t="${esc(x.table)}"></td><td><strong>${esc(x.table)}</strong></td><td class="small">${fmt(x.have)}</td><td class="small">${fmt(x.plan.displays || x.plan.dmd)}<div class="muted">${esc(x.from || '')}</div></td></tr>`).join('')}</tbody></table>
+    <div class="row tight"><button type="button" id="${id}" class="btn-outline">Use the 10.8 position for ticked</button><span class="small muted">A backup is made first. Close VPX first.</span></div></details>`;
+}
+function bindReset(el, cls, id, url, again) {
+  const b = el.querySelector('#' + id);
+  if (b) b.addEventListener('click', () => guard(async () => {
+    const t = [...el.querySelectorAll('.' + cls + ':checked')].map(c => c.dataset.t);
+    if (!t.length) { banner('Tick at least one table.', 'err'); return; }
+    if (!confirm(`Put the DMD of ${t.length} table(s) back where dmddevice.ini (10.8) put it? Your own position is replaced.`)) return;
+    const res = await api(url, {tables: t}); banner(res.message, 'ok'); await again();
+  }));
+}
 let MEDIALOOP_SEL = null, MEDIALOOP_ONLINE = null;
 function drawMediaLoop(el, r) {
   if (!r) { el.innerHTML = ''; return; }
@@ -1226,12 +1244,14 @@ function drawMediaLoop(el, r) {
   const fix = r.fix || [], good = r.good || [], other = r.other || [], applied = r.applied || [], g = r.global;
   if (MEDIALOOP_SEL === null) MEDIALOOP_SEL = new Set(fix.map(x => x.table));
   const todo = fix.length + (g && g.needs ? 1 : 0);
-  const plan = x => [x.plan.remove ? 'make the DMD screen whole (remove the window lines)' : '', x.plan.dmd ? `ScoreView.DMD = ${x.plan.dmd}` : '', x.plan.none ? 'ScoreView = none (MediaLoop steps aside)' : ''].filter(Boolean).join('; ');
+  const plan = x => [x.plan.window ? 'make the DMD screen whole (a window over the whole screen, in the table\'s .ini)' : '', x.plan.dmd ? `ScoreView.DMD = ${x.plan.dmd}` : '', x.plan.none ? 'ScoreView = none (MediaLoop steps aside)' : ''].filter(Boolean).join('; ');
+  const custom = r.custom || [];
   el.innerHTML = `<div class="decision"${todo ? ' style="border-color:var(--warn)"' : ''}>${head}
     <p class="small" style="margin:0">For tables without a PuP pack on the DMD screen: MediaLoop loops the table's <code>medias\\(ScoreView)</code> video (Popper's FullDMD video) on the whole DMD screen, with the live DMD where your 10.8 <code>DmdDevice.ini</code> put it.</p>
     <details class="adv" style="margin-top:10px"><summary>More info</summary><div class="small"><ul style="margin:4px 0 0;padding-left:18px">
       <li>MediaLoop reads <code>[Plugin.MediaLoop]</code> in the table's own <code>.ini</code> itself, so it works the same from Popper and from VPX's table menu.</li>
-      <li><strong>Whole screen:</strong> the DMD-window lines in the table's <code>.ini</code> are removed; <strong>the DMD's place:</strong> <code>ScoreView.DMD</code> from the table's <code>DmdDevice.ini</code> section, else <code>[virtualdmd]</code>.</li>
+      <li><strong>Whole screen:</strong> the table's <code>.ini</code> gets a ScoreView window over the whole DMD screen, so a DMD-sized window (in <code>VPinballX.ini</code> or the table's <code>.ini</code>) does not squeeze the video; <strong>the DMD's place:</strong> <code>ScoreView.DMD</code> from the table's <code>DmdDevice.ini</code> section, else <code>[virtualdmd]</code>.</li>
+      <li><strong>A position you set</strong> (a <code>ScoreView.DMD</code> the wizard did not write) is kept and listed under <em>Positions you set</em>; tick one there only to put it back to the 10.8 position.</li>
       <li>Tables whose DMD screen belongs to B2S (backglass art, a self-contained B2S DMD) or to their own <code>.nix</code> layout get <code>ScoreView = none</code>.</li>
       <li>Tables without a <code>(ScoreView)</code> video keep their DMD window. Segment (alphanumeric) tables are left to Nixie by MediaLoop itself.</li>
       <li>Globally: <code>[Plugin.MediaLoop] Enable = 1</code> and <code>[ScoreView] Priority.MediaLoop = 35</code> (above Nixie 30, below PuP).</li>
@@ -1246,7 +1266,8 @@ function drawMediaLoop(el, r) {
         <td class="small">${x.issues.map(i => `<div>${esc(i)}</div>`).join('')}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}</td><td class="small">${plan(x)}${x.from ? `<div class="muted">${esc(x.from)}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>
       <div class="row"><button type="button" id="ml-go" class="primary">Backup &amp; Change ticked</button><span class="small muted">Close VPX first.</span></div></div>` : ''}
     ${good.length ? `<details class="tini"><summary class="small"><strong>${good.length} table${good.length === 1 ? ' is' : 's are'} set up</strong></summary>
-      <ul class="small files">${good.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${x.why ? esc(x.why) + ': MediaLoop steps aside' : 'DMD at ' + esc(x.have || 'auto')}${x.note ? ' &middot; ' + esc(x.note) : ''}</span></li>`).join('')}</ul></details>` : ''}
+      <ul class="small files">${good.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${x.why ? esc(x.why) + ': MediaLoop steps aside' : 'DMD at ' + esc(x.have || 'auto') + (x.custom ? ' (set by you)' : '')}${x.note ? ' &middot; ' + esc(x.note) : ''}</span></li>`).join('')}</ul></details>` : ''}
+    ${customHtml(custom, 'mlreset', 'ml-reset', v => esc(v))}
     ${other.length ? `<details class="tini"><summary class="small"><strong>${other.length} table${other.length === 1 ? '' : 's'} not changed</strong></summary>
       <ul class="small files">${other.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${esc(x.why)}</span></li>`).join('')}</ul></details>` : ''}
     ${applied.length ? `<div class="tini"><strong>${applied.length} table${applied.length === 1 ? '' : 's'} changed for MediaLoop</strong>
@@ -1273,6 +1294,7 @@ function bindML(el, r) {
     if (!t.length) { banner('Tick at least one table.', 'err'); return; }
     const res = await api('/api/guide/medialoop-apply', {tables: t}); banner(res.message, 'ok'); await again();
   }));
+  bindReset(el, 'mlreset', 'ml-reset', '/api/guide/medialoop-reset', again);
   const un = el.querySelector('#ml-undo');
   if (un) un.addEventListener('click', () => guard(async () => {
     const t = [...el.querySelectorAll('.mlundo:checked')].map(c => c.dataset.t);
@@ -1289,11 +1311,11 @@ function drawPupDmd(el, r) {
     return;
   }
   const fix = r.fix || [], good = r.good || [], other = r.other || [], applied = r.applied || [], g = r.global;
-  if (!fix.length && !good.length && !other.length && !applied.length) { el.innerHTML = ''; return; }
+  if (!fix.length && !good.length && !other.length && !applied.length && !(r.custom || []).length) { el.innerHTML = ''; return; }
   if (PUPDMD_SEL === null) PUPDMD_SEL = new Set(fix.map(x => x.table));
   const todo = fix.length + (g && g.needs ? 1 : 0);
   const rect = a => a ? `${a[0]}, ${a[1]}, ${a[2]} &times; ${a[3]}` : '-';
-  const plan = x => [x.plan.remove ? 'make the DMD screen whole (remove the window lines)' : '', x.plan.prio ? 'Priority.PUP = 40' : '',
+  const plan = x => [x.plan.window ? 'make the DMD screen whole (a window over the whole screen, in the table\'s .ini)' : '', x.plan.prio ? 'Priority.PUP = 40' : '',
     x.plan.displays ? `DMD at ${rect(x.plan.displays)}` : '', x.plan.copy ? 'copy the FullDMD video from PinUPSystem' : ''].filter(Boolean).join('; ');
   const top = g ? Object.entries(g.others).sort((a, b) => b[1] - a[1])[0] : null;
   el.innerHTML = `<div class="decision"${todo ? ' style="border-color:var(--warn)"' : ''}><h3>DMD &amp; FullDMD: tables with a PuP pack ${todo ? `<span class="stchip st-todo" style="vertical-align:middle">${todo} to fix</span>` : '<span class="stchip st-done" style="vertical-align:middle">Done</span>'}</h3>
@@ -1301,9 +1323,9 @@ function drawPupDmd(el, r) {
     <details class="adv" style="margin-top:10px"><summary>More info</summary><div class="small">
       <ul style="margin:4px 0 0;padding-left:18px">
         <li>VPX 10.9's PuP plugin draws the pack's FullDMD screen (5), or its DMD screen (1), on the ScoreView, and puts the live DMD where the pack's <code>displays.pup</code> says.</li>
-        <li><strong>Whole screen:</strong> earlier builds gave these tables a DMD-sized window in their <code>.ini</code> (for Popper-style play), which squeezes the PuP video into it. The repair removes those lines for these tables only.</li>
+        <li><strong>Whole screen:</strong> a DMD-sized ScoreView window (for Popper-style play, in <code>VPinballX.ini</code> or, from earlier builds, in the table's <code>.ini</code>) squeezes the PuP video into it. The repair gives these tables only a window over the whole DMD screen in their own <code>.ini</code>.</li>
         <li><strong>PuP wins the screen:</strong> <code>Priority.PUP = 40</code> in the table's <code>.ini</code>. VPX ignores a table's own priorities when the table is started from VPX's table menu (a VPX bug), so the global <code>[ScoreView] Priority.PUP</code> must be above the other renderers too.</li>
-        <li><strong>The DMD's place:</strong> the table's own <code>DmdDevice.ini</code> section, else <code>[virtualdmd]</code>. A <code>displays.pup</code> the pack's author made is left alone (adjust it in F12 &gt; PUP &gt; Displays).</li>
+        <li><strong>The DMD's place:</strong> the table's own <code>DmdDevice.ini</code> section, else <code>[virtualdmd]</code>. A <code>displays.pup</code> the pack's author made is left alone (adjust it in F12 &gt; PUP &gt; Displays). A position you set (in F12 &gt; PUP &gt; Displays or by hand) is kept and listed under <em>Positions you set</em>; tick one there only to put it back to the 10.8 position.</li>
         <li><strong>The video:</strong> the background video the pack's <code>screens.pup</code> names must be in the table's copy of the pack; a missing one is copied from <code>PinUPSystem</code>. <code>PinUPSystem</code> itself is never changed.</li>
         <li>Only a <code>pupvideos</code> folder with a <code>screens.pup</code> counts as a PuP pack: PinUP makes an empty folder for every ROM table.</li>
         <li>Each changed file is copied to <code>vpxwiz-backup</code> in the table folder first; <strong>Put ticked back as before</strong> undoes it.</li></ul></div></details>
@@ -1316,7 +1338,8 @@ function drawPupDmd(el, r) {
         <td class="small">${x.issues.map(i => `<div>${esc(i)}</div>`).join('')}${x.note ? `<div class="muted">${esc(x.note)}</div>` : ''}</td><td class="small">${plan(x)}<div class="muted">${esc(x.from || '')}</div></td></tr>`).join('')}</tbody></table></div>
       <div class="row"><button type="button" id="pd-go" class="primary">Backup &amp; Fix ticked</button><span class="small muted">Close VPX first. Then start a table to check the video and the DMD's place.</span></div></div>` : ''}
     ${good.length ? `<details class="tini"><summary class="small"><strong>${good.length} table${good.length === 1 ? ' is' : 's are'} right</strong></summary>
-      <ul class="small files">${good.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">DMD at ${rect(x.have || x.want)}${x.note ? ' &middot; ' + esc(x.note) : ''}</span></li>`).join('')}</ul></details>` : ''}
+      <ul class="small files">${good.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">DMD at ${rect(x.have || x.want)}${x.custom ? ' (set by you)' : ''}${x.note ? ' &middot; ' + esc(x.note) : ''}</span></li>`).join('')}</ul></details>` : ''}
+    ${customHtml(r.custom || [], 'pdreset', 'pd-reset', rect)}
     ${other.length ? `<details class="tini"><summary class="small"><strong>${other.length} table${other.length === 1 ? '' : 's'} not changed</strong> <span class="muted">(their PuP pack does not use the DMD screen, or the PuP folder is empty)</span></summary>
       <p class="small" style="margin:4px 0">Started from Popper, these show Popper's FullDMD video around their DMD window, as in 10.8.</p>
       <ul class="small files">${other.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${esc(x.why)}</span></li>`).join('')}</ul></details>` : ''}
@@ -1337,6 +1360,7 @@ function drawPupDmd(el, r) {
     if (!t.length) { banner('Tick at least one table.', 'err'); return; }
     const res = await api('/api/guide/pupdmd-apply', {tables: t}); banner(res.message, 'ok'); await again();
   }));
+  bindReset(el, 'pdreset', 'pd-reset', '/api/guide/pupdmd-reset', again);
   const un = el.querySelector('#pd-undo');
   if (un) un.addEventListener('click', () => guard(async () => {
     const t = [...el.querySelectorAll('.pdundo:checked')].map(c => c.dataset.t);

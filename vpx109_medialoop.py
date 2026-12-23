@@ -8,8 +8,10 @@ table's renderer priorities when it is started from VPX's table menu does not af
 
 For each migrated table that has no PuP pack drawing the DMD screen:
 
-- with a ``(ScoreView)`` video: remove the DMD-window lines from the table's ``.ini`` (the screen must be whole)
-  and write ``ScoreView.DMD`` from its ``DmdDevice.ini`` section (else ``[virtualdmd]``);
+- with a ``(ScoreView)`` video: the table's ``.ini`` makes the DMD screen whole (a window over the whole screen,
+  so a DMD-sized window in ``VPinballX.ini`` or the table's ``.ini`` does not squeeze the video) and gets
+  ``ScoreView.DMD`` from its ``DmdDevice.ini`` section (else ``[virtualdmd]``).  A ``ScoreView.DMD`` the user set
+  (not the 10.8 one and not the one the wizard wrote) is kept and listed;
 - whose DMD screen belongs to another renderer (backglass art or a self-contained B2S DMD: ``Priority.B2S``
   40 or more in its ``.ini``; or its own ``.nix`` layout): ``ScoreView = none``, so MediaLoop steps aside;
 - without a ``(ScoreView)`` video: listed, not changed (they keep their DMD window for Popper-style play).
@@ -72,10 +74,13 @@ def _rect_str(r: list[int]) -> str:
 
 
 def review(tables: Path, plans: list[Any], per_rom: dict[str, Any], global_ov: Any, screen: tuple[tuple[int, int], tuple[int, int]] | None,
-           ini_values: Callable[[Path], dict[str, dict[str, str]]], pup_uses_dmd: Callable[[Path], bool]) -> dict[str, Any]:
-    """``{fix, good, other, applied}``: ``fix`` rows have ``issues`` and ``plan``; ``other`` rows a ``why``."""
+           ini_values: Callable[[Path], dict[str, dict[str, str]]], pup_uses_dmd: Callable[[Path], bool],
+           app_sv: dict[str, str] | None = None) -> dict[str, Any]:
+    """``{fix, good, other, applied, custom}``: ``fix`` rows have ``issues`` and ``plan``; ``other`` rows a ``why``;
+    ``custom`` rows a DMD position the user set (``have``), put back to the 10.8 one (``plan``) only when ticked."""
 
-    out: dict[str, list[dict[str, Any]]] = {"fix": [], "good": [], "other": [], "applied": []}
+    out: dict[str, list[dict[str, Any]]] = {"fix": [], "good": [], "other": [], "applied": [], "custom": []}
+    app_sv = app_sv or {}
     seen: set[str] = set()
     for plan in plans:
         dest = getattr(plan, "dest_dir", None)
@@ -108,10 +113,10 @@ def review(tables: Path, plans: list[Any], per_rom: dict[str, Any], global_ov: A
             continue
         else:
             row["media"] = media[0] + (f" +{len(media) - 1}" if len(media) > 1 else "")
-            win = [k for k in pupdmd.WINDOW_KEYS if k.casefold() in sv and not (k == "ScoreViewFullScreen" and sv[k.casefold()] == "1")]
-            if win:
-                row["issues"].append("its .ini makes the DMD screen a small window (" + ", ".join(win) + ")")
-                row["plan"]["remove"] = win
+            why, upd = pupdmd.whole_screen(sv, app_sv, screen)
+            if upd:
+                row["issues"].append(why)
+                row["plan"]["window"] = upd
             ov = None
             for c in (getattr(plan, "rom", None), getattr(plan, "base_rom", None), plan.stem):
                 if c and str(c).casefold() in per_rom:
@@ -119,13 +124,21 @@ def review(tables: Path, plans: list[Any], per_rom: dict[str, Any], global_ov: A
                     break
             want, src = pupdmd.expected_rect(ov, global_ov, screen[0], screen[1]) if screen else (None, "the DMD screen's position is unknown")
             row["want"], row["from"] = want, src
-            have = ml.get("scoreview.dmd") or ml.get("dmd")
+            have = (ml.get("scoreview.dmd") or ml.get("dmd") or "").replace(" ", "")
             row["have"] = have or "auto"
-            if want is not None and (have or "").replace(" ", "") != _rect_str(want):
-                row["issues"].append(f"live DMD at {have or 'auto (centered)'}; {src} says {_rect_str(want)}")
-                row["plan"]["dmd"] = _rect_str(want)
+            if want is not None and have != _rect_str(want):
+                if pupdmd.set_by_user(folder, "ScoreView.DMD", have) and have.casefold() not in {"auto", "none", "off", "0"}:
+                    row["custom"] = True
+                    out["custom"].append({"table": folder.name, "stem": plan.stem, "ini": str(ini), "have": have, "want": want, "from": src,
+                                          "issues": [], "plan": {"dmd": _rect_str(want)}})
+                else:
+                    row["issues"].append(f"live DMD at {have or 'auto (centered)'}; {src} says {_rect_str(want)}")
+                    row["plan"]["dmd"] = _rect_str(want)
             elif want is None:
                 row["note"] = f"DMD position not set: {src}; MediaLoop centers it"
+            if ml.get("dmdbackground", "") == "0":
+                row["note"] = (row.get("note", "") + "; " if row.get("note") else "") + (
+                    "no black box behind the DMD (DMDBackground = 0). MediaLoop 2026.12.23.6 draws the box in the right place, so the line can go")
         bak = folder / BACKUP_DIR
         if bak.is_dir() and any(bak.glob(f"*.{BACKUP_TAG}-*")):
             out["applied"].append(row)
@@ -167,8 +180,9 @@ def apply(rows: list[dict[str, Any]], merge_ini_section: Callable[..., str], del
         else:
             (bak / f"{ini.name}.{BACKUP_TAG}-{stamp}.none").write_text(str(ini), encoding="utf-8")
         text = ini.read_bytes().decode("utf-8", errors="surrogateescape") if ini.is_file() else ""
-        if p.get("remove"):
-            text = merge_ini_section(text, "ScoreView", {k: delete_key for k in p["remove"]})
+        if p.get("window"):
+            text = merge_ini_section(text, "ScoreView", pupdmd.window_updates(p["window"], delete_key),
+                                     header_comment="The FullDMD video on the whole DMD screen (VPX Migration Wizard)")
         ml: dict[str, str] = {}
         if p.get("none"):
             ml["ScoreView"] = "none"
@@ -177,6 +191,8 @@ def apply(rows: list[dict[str, Any]], merge_ini_section: Callable[..., str], del
         if ml:
             text = merge_ini_section(text, SECTION, ml, header_comment="MediaLoop: the DMD screen's video and the live DMD's place (VPX Migration Wizard)")
         ini.write_bytes(text.encode("utf-8", errors="surrogateescape"))
+        if p.get("dmd"):
+            pupdmd.write_record(ini.parent, "ScoreView.DMD", p["dmd"])
         done.append(r["table"])
     return {"done": done, "message": f"Changed {len(done)} table(s). Start one to check the FullDMD video and the DMD's place." if done else "Nothing was changed."}
 
@@ -199,6 +215,9 @@ def undo(rows: list[dict[str, Any]]) -> dict[str, Any]:
             shutil.copy2(first, ini)
         for f in olds:
             f.unlink()
+        rec = pupdmd.read_record(ini.parent)
+        if rec.pop("ScoreView.DMD", None) is not None:
+            (bak / pupdmd.RECORD).write_text(json.dumps(rec, indent=1), encoding="utf-8")
         done.append(r["table"])
     return {"done": done, "message": f"Put back as before for {len(done)} table(s)." if done else "Nothing to put back."}
 
@@ -322,20 +341,34 @@ def self_test(core: Any) -> None:
         rv = review(tables, [cc, bat, art, nom, nx], per_rom, g, scr, vals, uses)
         fix = {r["table"]: r for r in rv["fix"]}
         assert set(fix) == {"Cactus", "Art", "Nixed"}, rv
-        assert fix["Cactus"]["plan"]["dmd"] == "19,314,985,265" and len(fix["Cactus"]["plan"]["remove"]) == 5, fix["Cactus"]
+        assert fix["Cactus"]["plan"]["dmd"] == "19,314,985,265" and fix["Cactus"]["plan"]["window"]["ScoreViewWidth"] == "1280", fix["Cactus"]
         assert fix["Art"]["plan"] == {"none": True} and fix["Nixed"]["plan"] == {"none": True}, fix
         assert [r["table"] for r in rv["other"]] == ["NoMedia"], rv["other"]
         out = apply(list(fix.values()), core.merge_ini_section, core.INI_DELETE_KEY)
         assert len(out["done"]) == 3
         t = (tables / "Cactus" / "Cactus.ini").read_text(encoding="utf-8")
-        assert "ScoreViewWndX" not in t and "ScoreView.DMD = 19,314,985,265" in t and "[Plugin.MediaLoop]" in t, t
+        assert "ScoreViewWndX = 0" in t and "ScoreViewHeight = 720" in t and "ScoreView.DMD = 19,314,985,265" in t and "[Plugin.MediaLoop]" in t, t
+        assert pupdmd.read_record(tables / "Cactus") == {"ScoreView.DMD": "19,314,985,265"}
         assert "ScoreView = none" in (tables / "Nixed" / "Nixed.ini").read_text(encoding="utf-8")
         assert core.medialoop_places_dmd(tables / "Cactus" / "Cactus.ini") == "19,314,985,265"  # migration and the DMD report treat it as placed
         assert core.medialoop_places_dmd(tables / "Nixed" / "Nixed.ini") == ""
         rv2 = review(tables, [cc, bat, art, nom, nx], per_rom, g, scr, vals, uses)
         assert not rv2["fix"] and len(rv2["applied"]) == 3, rv2
+        # a ScoreView.DMD the user set is kept and listed; DMDBackground = 0 is noted
+        ci = tables / "Cactus" / "Cactus.ini"
+        ci.write_text(ci.read_text(encoding="utf-8").replace("ScoreView.DMD = 19,314,985,265", "ScoreView.DMD = 44, 388, 1188, 297\r\nDMDBackground = 0"), encoding="utf-8")
+        rv3 = review(tables, [cc], per_rom, g, scr, vals, uses)
+        assert not rv3["fix"] and rv3["custom"][0]["have"] == "44,388,1188,297" and rv3["custom"][0]["plan"] == {"dmd": "19,314,985,265"}, rv3
+        assert "DMDBackground = 0" in rv3["good"][0]["note"], rv3
+        # the DMD screen must be whole: a DMD-sized VPinballX.ini window is fixed in the table's .ini
+        small = {"scoreviewwndx": "145", "scoreviewwndy": "333", "scoreviewwidth": "1008", "scoreviewheight": "331", "scoreviewfullscreen": "0"}
+        assert not review(tables, [cc], per_rom, g, scr, vals, uses, small)["fix"]  # its own .ini is whole
         undo(rv2["applied"])
         assert "ScoreViewWndX = 19" in (tables / "Cactus" / "Cactus.ini").read_text(encoding="utf-8")
+        assert "ScoreView.DMD" not in pupdmd.read_record(tables / "Cactus")
+        bat2 = table("NoLines", "nl_1", "")
+        rs = review(tables, [bat2], per_rom, g, scr, vals, uses, small)["fix"]
+        assert rs and "VPinballX.ini makes the DMD screen a window" in rs[0]["issues"][0] and rs[0]["plan"]["dmd"] == "145,333,1008,331", rs
         assert not (tables / "Nixed" / "Nixed.ini").exists()  # there was none before
         gp = global_plan({"scoreview": {"priority.pup": "45", "priority.nixie": "30"}})
         assert gp["needs"] and gp["updates"] == {"Plugin.MediaLoop": {"Enable": "1"}, "ScoreView": {"Priority.MediaLoop": "35"}} and not gp["pup_below"], gp

@@ -5,14 +5,16 @@ VPX 10.9's PuP plugin draws a pack's FullDMD screen (5), or its DMD screen (1), 
 the live DMD over it where the pack's ``displays.pup`` says (window pixels from the top left).  For that to
 look as it did in 10.8 (Popper's DMD window in the black area of the FullDMD video):
 
-- the table's ScoreView must be the whole DMD screen: no DMD-window lines in the table's ``.ini``
-  (``ScoreViewWndX/Y``, ``ScoreViewWidth/Height``, ``ScoreViewFullScreen = 0``, written by earlier builds for
-  Popper-style play);
+- the table's ScoreView must be the whole DMD screen.  Its own ``.ini`` says so (``ScoreViewWndX/Y = 0``,
+  ``ScoreViewWidth/Height`` = the screen), so a DMD-sized window in ``VPinballX.ini`` (Popper-style play) or in
+  the table's ``.ini`` (earlier builds) does not squeeze the video into it;
 - PuP must win the ScoreView: ``Priority.PUP = 40`` in the table's ``.ini``, and, because VPX ignores a
   table's renderer priorities when the table is started from its own table menu, a global
   ``[ScoreView] Priority.PUP`` above the other renderers;
 - ``displays.pup`` must hold the table's 10.8 position from ``DmdDevice.ini`` (its own section, else
-  ``[virtualdmd]``), measured from the DMD screen's top left;
+  ``[virtualdmd]``), measured from the DMD screen's top left.  A position the user set by hand (one the wizard
+  did not write, see ``dmd-positions.json`` in ``vpxwiz-backup``) is kept and listed, never overwritten unless
+  the user ticks it;
 - the background video ``screens.pup`` names must exist in the table's copy of the pack.
 
 Only a ``pupvideos\\<name>`` folder with a ``screens.pup`` counts as a pack (PinUP makes an empty folder for
@@ -33,6 +35,7 @@ from typing import Any, Callable
 
 BACKUP_DIR = "vpxwiz-backup"
 BACKUP_TAG = "pupdmd"
+RECORD = "dmd-positions.json"  # in BACKUP_DIR: the DMD positions the wizard wrote, so a hand-set one is told apart
 TABLE_PRIO = "40"
 WINDOW_KEYS = ("ScoreViewWndX", "ScoreViewWndY", "ScoreViewWidth", "ScoreViewHeight", "ScoreViewFullScreen", "ScoreViewFSWidth", "ScoreViewFSHeight")
 _RENDERERS = ("nixie", "b2s", "medialoop", "vpx.frontend")
@@ -53,6 +56,69 @@ def _num(v: Any) -> int | None:
         return int(float(str(v).strip()))
     except (TypeError, ValueError):
         return None
+
+
+# --------------------------------------------------------------------------- shared by this repair and MediaLoop's
+
+
+def read_record(folder: Path) -> dict[str, Any]:
+    """The DMD positions the wizard wrote for the table in ``folder`` (``{"displays.pup": [x, y, w, h],
+    "ScoreView.DMD": "x,y,w,h"}``)."""
+
+    f = folder / BACKUP_DIR / RECORD
+    try:
+        data = json.loads(f.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_record(folder: Path, key: str, value: Any) -> None:
+    data = read_record(folder)
+    data[key] = value
+    bak = folder / BACKUP_DIR
+    bak.mkdir(exist_ok=True)
+    (bak / RECORD).write_text(json.dumps(data, indent=1), encoding="utf-8")
+
+
+def set_by_user(folder: Path, key: str, have: Any) -> bool:
+    """True when the table's DMD position ``have`` is not the one the wizard last wrote: the user set it (by hand,
+    or in F12 > PUP > Displays), so a review keeps it."""
+
+    if have in (None, "", "auto"):
+        return False
+    return read_record(folder).get(key) != have
+
+
+def whole_screen(table_sv: dict[str, str], app_sv: dict[str, str], screen: tuple[tuple[int, int], tuple[int, int]] | None) -> tuple[str, dict[str, str]]:
+    """``(why, updates)`` when the table's ScoreView is not the whole DMD screen (its own ``.ini`` over
+    ``VPinballX.ini``), else ``("", {})``.  ``updates`` are the lines for the table's ``[ScoreView]``: the window
+    over the whole screen (``ScoreViewFullScreen = 0`` keeps Popper's overlays working)."""
+
+    def eff(k: str) -> str:
+        k = k.casefold()
+        return (table_sv.get(k) if k in table_sv else app_sv.get(k, "")) or ""
+
+    if eff("ScoreViewFullScreen") == "1":
+        return "", {}
+    if screen is None:  # the screen's size is unknown: only take out the table's own window lines
+        win = [k for k in WINDOW_KEYS if k.casefold() in table_sv and not (k == "ScoreViewFullScreen" and table_sv[k.casefold()] == "1")]
+        return (("its .ini makes the DMD screen a small window (" + ", ".join(win) + ")"), {k: "\0" for k in win}) if win else ("", {})
+    sw, sh = screen[1]
+    x, y, w, h = (_num(eff(k)) for k in ("ScoreViewWndX", "ScoreViewWndY", "ScoreViewWidth", "ScoreViewHeight"))
+    if x is not None and y is not None and x <= 0 and y <= 0 and (w or 0) >= sw and (h or 0) >= sh:
+        return "", {}
+    own = any(k.casefold() in table_sv for k in WINDOW_KEYS[:5])
+    where = "its .ini" if own else "VPinballX.ini"
+    size = f"{w} x {h} at {x}, {y}" if w and h else "not set"
+    return (f"{where} makes the DMD screen a window smaller than the screen ({size}; the screen is {sw} x {sh})",
+            {"ScoreViewFullScreen": "0", "ScoreViewWndX": "0", "ScoreViewWndY": "0", "ScoreViewWidth": str(sw), "ScoreViewHeight": str(sh)})
+
+
+def window_updates(updates: dict[str, str], delete_key: str) -> dict[str, str]:
+    """``whole_screen`` updates for ``merge_ini_section`` (``"\\0"`` marks a line to delete)."""
+
+    return {k: (delete_key if v == "\0" else v) for k, v in updates.items()}
 
 
 # --------------------------------------------------------------------------- the pack
@@ -199,14 +265,17 @@ def global_priority(app_sv: dict[str, str]) -> dict[str, Any]:
 
 def review(tables: Path, plans: list[Any], per_rom: dict[str, Any], global_ov: Any, screen: tuple[tuple[int, int], tuple[int, int]] | None,
            ini_values: Callable[[Path], dict[str, dict[str, str]]], scoreview_active: Callable[[Path], tuple[bool, int | None]],
-           system_pupvideos: Path | None) -> dict[str, Any]:
-    """``{fix: [...], ok: [...], other: [...], applied: [...]}`` for the migrated tables.
+           system_pupvideos: Path | None, app_sv: dict[str, str] | None = None) -> dict[str, Any]:
+    """``{fix: [...], ok: [...], other: [...], applied: [...], custom: [...]}`` for the migrated tables.
 
     ``fix``: tables whose pack uses the DMD screen and that need a change, each with ``issues`` and ``plan``;
     ``ok``: those already right; ``other``: tables with a pack that does not use the DMD screen, or only an
-    empty PuP folder (nothing is changed for them); ``applied``: tables this repair changed (a backup exists)."""
+    empty PuP folder (nothing is changed for them); ``applied``: tables this repair changed (a backup exists);
+    ``custom``: tables whose DMD position the user set (not the 10.8 one, not written by the wizard): kept, and
+    put back to the 10.8 position only when ticked (``plan`` ``{"displays": want}``)."""
 
-    out: dict[str, list[dict[str, Any]]] = {"fix": [], "ok": [], "other": [], "applied": []}
+    out: dict[str, list[dict[str, Any]]] = {"fix": [], "ok": [], "other": [], "applied": [], "custom": []}
+    app_sv = app_sv or {}
     seen: set[str] = set()
     for plan in plans:
         dest = getattr(plan, "dest_dir", None)
@@ -235,10 +304,10 @@ def review(tables: Path, plans: list[Any], per_rom: dict[str, Any], global_ov: A
         sv = ini_values(ini).get("scoreview", {}) if ini.is_file() else {}
         row: dict[str, Any] = {"table": folder.name, "stem": plan.stem, "pack": str(pack), "ini": str(ini), "screen": num, "issues": [], "plan": {}}
         # 1. full screen
-        win = [k for k in WINDOW_KEYS if k.casefold() in sv and not (k == "ScoreViewFullScreen" and sv[k.casefold()] == "1")]
-        if win:
-            row["issues"].append("its .ini makes the DMD screen a small window (" + ", ".join(win) + ")")
-            row["plan"]["remove"] = win
+        why, upd = whole_screen(sv, app_sv, screen)
+        if upd:
+            row["issues"].append(why)
+            row["plan"]["window"] = upd
         # 2. PuP wins
         if (_num(sv.get("priority.pup")) or 0) < int(TABLE_PRIO):
             row["issues"].append(f"its .ini does not give PuP the DMD screen (Priority.PUP {sv.get('priority.pup') or 'not set'}, needs {TABLE_PRIO})")
@@ -257,6 +326,10 @@ def review(tables: Path, plans: list[Any], per_rom: dict[str, Any], global_ov: A
         elif disp["rect"] != want:
             if disp["exists"] and not disp["ours"]:
                 row["note"] = f"the pack's own displays.pup places the DMD at {_fmt(disp['rect'])}; {src} says {_fmt(want)}. Left as the pack's author made it (change it in F12 > PUP > Displays)"
+            elif disp["rect"] and set_by_user(folder, "displays.pup", disp["rect"]):
+                row["custom"] = True
+                out["custom"].append({**{k: row[k] for k in ("table", "stem", "pack", "ini", "screen")}, "have": disp["rect"], "want": want, "from": src,
+                                      "issues": [], "plan": {"displays": want}})
             else:
                 row["issues"].append(f"DMD at {_fmt(disp['rect']) if disp['rect'] else 'no position (no displays.pup)'}; {src} says {_fmt(want)}")
                 row["plan"]["displays"] = want
@@ -308,10 +381,14 @@ def apply(rows: list[dict[str, Any]], merge_ini_section: Callable[..., str], del
         p = r["plan"]
         ini, pack = Path(r["ini"]), Path(r["pack"])
         bak = ini.parent / BACKUP_DIR
-        if p.get("remove") or p.get("prio"):
-            _backup(ini, bak, stamp)
+        if p.get("window") or p.get("prio"):
+            if ini.is_file():
+                _backup(ini, bak, stamp)
+            else:
+                bak.mkdir(exist_ok=True)
+                (bak / f"{ini.name}.{BACKUP_TAG}-{stamp}.none").write_text(str(ini), encoding="utf-8")  # put back = delete
             text = ini.read_bytes().decode("utf-8", errors="surrogateescape") if ini.is_file() else ""
-            upd = {k: delete_key for k in p.get("remove", [])}
+            upd = window_updates(p.get("window", {}), delete_key)
             if p.get("prio"):
                 upd["Priority.PUP"] = TABLE_PRIO
             text = merge_ini_section(text, "ScoreView", upd, header_comment="PuP pack FullDMD on the whole DMD screen (VPX Migration Wizard)")
@@ -326,6 +403,7 @@ def apply(rows: list[dict[str, Any]], merge_ini_section: Callable[..., str], del
             tmp = dp.with_name(dp.name + ".tmp")
             tmp.write_text(render_displays(tuple(p["displays"])), encoding="utf-8")  # type: ignore[arg-type]
             tmp.replace(dp)  # a new file: a hardlinked copy keeps the original
+            write_record(ini.parent, "displays.pup", list(p["displays"]))
         if p.get("copy"):
             src, dst = Path(p["copy"][0]), Path(p["copy"][1])
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -376,6 +454,9 @@ def undo(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 target = ini if name.casefold() == ini.name.casefold() else (_find_ci(pack, name, want_dir=False) or pack / name)
                 shutil.copy2(f, target)
             f.unlink()
+        rec = read_record(ini.parent)
+        if rec.pop("displays.pup", None) is not None:
+            (bak / RECORD).write_text(json.dumps(rec, indent=1), encoding="utf-8")
         done.append(r["table"])
     return {"done": done, "message": f"Put back as before for {len(done)} table(s)." if done else "Nothing to put back."}
 
@@ -426,14 +507,15 @@ def self_test(core: Any) -> None:
         rv = review(tables, [bat, cc, bbh], per_rom, g, scr, vals, act, sysvid)
         assert [r["table"] for r in rv["fix"]] == ["Batman"], rv
         b = rv["fix"][0]
-        assert b["plan"]["displays"] == [62, 388, 1151, 279] and set(b["plan"]["remove"]) == {"ScoreViewWndX", "ScoreViewWndY", "ScoreViewWidth", "ScoreViewHeight", "ScoreViewFullScreen"}, b
+        assert b["plan"]["displays"] == [62, 388, 1151, 279] and b["plan"]["window"] == {"ScoreViewFullScreen": "0", "ScoreViewWndX": "0", "ScoreViewWndY": "0", "ScoreViewWidth": "1280", "ScoreViewHeight": "720"}, b
         assert "prio" not in b["plan"] and b["plan"]["copy"][0].endswith("FullDMD_LTek.mp4"), b
         why = {r["table"]: r["why"] for r in rv["other"]}
         assert "does not use the DMD screen (only Backglass)" in why["Cactus"] and "empty" in why["BBH"], why
         out = apply(rv["fix"], core.merge_ini_section, core.INI_DELETE_KEY, core.render_pup_displays_json)
         assert out["done"] == ["Batman"]
         ini = (tables / "Batman" / "Batman.ini").read_text(encoding="utf-8")
-        assert "ScoreViewWndX" not in ini and "ScoreViewFullScreen" not in ini and "Priority.PUP = 40" in ini, ini
+        assert "ScoreViewWndX = 0" in ini and "ScoreViewWidth = 1280" in ini and "ScoreViewHeight = 720" in ini and "Priority.PUP = 40" in ini, ini
+        assert read_record(tables / "Batman") == {"displays.pup": [62, 388, 1151, 279]}
         assert json.loads((tables / "Batman" / "pupvideos" / "bdk_294" / "displays.pup").read_text())["Displays"][0]["X"] == 62
         assert (tables / "Batman" / "pupvideos" / "bdk_294" / "FullDMD" / "FullDMD_LTek.mp4").read_bytes() == b"video"
         rv2 = review(tables, [bat, cc, bbh], per_rom, g, scr, vals, act, sysvid)
@@ -442,11 +524,28 @@ def self_test(core: Any) -> None:
         (tables / "Batman" / "pupvideos" / "bdk_294" / "displays.pup").write_text('{"Displays":[{"Target":"ScoreView","X":1,"Y":2,"W":30,"H":8,"Style":"Plasma"}]}', encoding="utf-8")
         rv3 = review(tables, [bat], per_rom, g, scr, vals, act, sysvid)
         assert not rv3["fix"] and "pack's own displays.pup" in rv3["ok"][0]["note"], rv3
+        # a plain displays.pup the wizard did not write (the user set it): kept, listed, put back only when ticked
+        (tables / "Batman" / "pupvideos" / "bdk_294" / "displays.pup").write_text('{"Displays":[{"Target":"ScoreView","X":48,"Y":441,"W":1184,"H":237}]}', encoding="utf-8")
+        rv4 = review(tables, [bat], per_rom, g, scr, vals, act, sysvid)
+        assert not rv4["fix"] and rv4["ok"][0].get("custom") and rv4["custom"][0]["have"] == [48, 441, 1184, 237] and rv4["custom"][0]["plan"] == {"displays": [62, 388, 1151, 279]}, rv4
+        # a whole-screen VPinballX.ini window is enough when the table's .ini has none; a DMD-sized one is not
+        nop = tables / "NoLines"
+        bare = table("NoLines", "nl_1", "5,FullDMD,FullDMD,v.mp4,0,ForceBack,0,\n", "[ScoreView]\r\nPriority.PUP = 40\r\n")
+        (nop / "pupvideos" / "nl_1" / "FullDMD").mkdir()
+        (nop / "pupvideos" / "nl_1" / "FullDMD" / "v.mp4").write_bytes(b"v")
+        whole = {"scoreviewwndx": "0", "scoreviewwndy": "0", "scoreviewwidth": "1280", "scoreviewheight": "720", "scoreviewfullscreen": "0"}
+        small = {"scoreviewwndx": "145", "scoreviewwndy": "333", "scoreviewwidth": "1008", "scoreviewheight": "331", "scoreviewfullscreen": "0"}
+        assert not review(tables, [bare], {}, None, scr, vals, act, sysvid, whole)["fix"]
+        rs = review(tables, [bare], {}, None, scr, vals, act, sysvid, small)["fix"]
+        assert rs and "VPinballX.ini makes the DMD screen a window" in rs[0]["issues"][0] and rs[0]["plan"]["window"]["ScoreViewWidth"] == "1280", rs
+        import shutil as _sh
+        _sh.rmtree(nop)
         (tables / "Batman" / "pupvideos" / "bdk_294" / "displays.pup").write_text('{"Displays":[{"Target":"ScoreView","X":62,"Y":388,"W":1151,"H":279}]}', encoding="utf-8")
         u = undo(rv2["applied"])
         assert u["done"] == ["Batman"]
         ini = (tables / "Batman" / "Batman.ini").read_text(encoding="utf-8")
         assert "ScoreViewWndX = 62" in ini and not (tables / "Batman" / "pupvideos" / "bdk_294" / "FullDMD" / "FullDMD_LTek.mp4").exists(), ini
+        assert "displays.pup" not in read_record(tables / "Batman")
         assert not (tables / "Batman" / "pupvideos" / "bdk_294" / "displays.pup").exists()  # there was none before
         gp = global_priority({"priority.pup": "10", "priority.nixie": "30", "priority.medialoop": "35"})
         assert gp["needs"] and gp["set_to"] == "45", gp

@@ -1,5 +1,12 @@
 # Changelog
 
+## v2026.12.23.71
+
+- **DMD & FullDMD (PuP and MediaLoop): the DMD screen is made whole in each table's own `.ini`.** The repairs used to remove the table's window lines, so the table fell back to `VPinballX.ini` `[ScoreView]`. When that was the DMD-sized window of Popper-style play (written by Place the windows), every FullDMD video and DMD was squeezed into it. Now the table's `.ini` gets a ScoreView window over the whole DMD screen (`ScoreViewWndX/Y = 0`, the screen's width and height, `ScoreViewFullScreen = 0`), and the check looks at the window the table really gets: its own `.ini` over `VPinballX.ini`. A table that inherits a DMD-sized `VPinballX.ini` window is listed ("VPinballX.ini makes the DMD screen a window smaller than the screen").
+- **Positions you set are kept.** The wizard now records each DMD position it writes (`vpxwiz-backup\dmd-positions.json` in the table folder). A `displays.pup` or `[Plugin.MediaLoop] ScoreView.DMD` that differs from the 10.8 position and is not the one the wizard wrote (set in F12 > PUP > Displays, or by hand) is no longer "to fix": it is marked "set by you" and listed under **Positions you set**, with **Use the 10.8 position for ticked** to put chosen ones back. Running the checks again re-checks every table's DMD position, video and window this way.
+- MediaLoop section: a table with `DMDBackground = 0` gets a note that MediaLoop 2026.12.23.6 draws the black box behind the DMD in the right place, so the line can go.
+- **Place the windows**: with MediaLoop switched on (`[Plugin.MediaLoop] Enable = 1`), the DMD screen gets a window over the whole screen instead of the DMD-sized window, since MediaLoop (or a PuP pack) draws the FullDMD video and places the DMD per table.
+
 ## v2026.12.22.70
 
 - Migrate tables (step 5): the reminder "N table(s) should be migrated again for their 10.8 DMD position" is read fresh each time the step opens. Before, it showed the list from the last time step 6 ran its checks, so a table you had just migrated stayed listed until you went to step 6.

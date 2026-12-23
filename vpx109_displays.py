@@ -282,6 +282,10 @@ def place_plan(det: dict[str, Any], setup: dict[str, Any] | None, cp: configpars
 
     Monitors are matched to outputs by Popper's screen roles; without roles, the extra monitors go in
     order to Backglass, ScoreView and Topper, as VPX's own setup wizard does.
+
+    A FullDMD screen gets the DMD-sized window of 10.8 (Popper's FullDMD media around it), unless MediaLoop is
+    switched on (``[Plugin.MediaLoop] Enable = 1``): MediaLoop then draws the FullDMD media itself, so the
+    ScoreView is a window over the whole screen (``medialoop`` in the result).
     """
 
     out: dict[str, Any] = {"ok": False, "reason": "", "assign": [], "updates": {}, "lines": ""}
@@ -317,12 +321,17 @@ def place_plan(det: dict[str, Any], setup: dict[str, Any] | None, cp: configpars
         return out
     ups: dict[str, dict[str, str]] = {"Player": {"PlayfieldDisplay": pf["vpx_id"]}}
     out["fulldmd"] = None
+    out["medialoop"] = _get(cp, "Plugin.MediaLoop", "Enable") == "1"
     for o in want:
         m = by_out[o]
         ups[o] = {f"{o}Output": "1", f"{o}Display": m["vpx_id"], f"{o}FullScreen": "1",
                   f"{o}WndX": "", f"{o}WndY": "", f"{o}Width": "", f"{o}Height": ""}
         size = f"{m['width']} x {m['height']}"
-        cut = dmd_cutout(m, det.get("dmd_rects")) if o == "ScoreView" else None
+        cut = dmd_cutout(m, det.get("dmd_rects")) if o == "ScoreView" and not out["medialoop"] else None
+        if o == "ScoreView" and out["medialoop"]:
+            ups[o].update({"ScoreViewFullScreen": "0", "ScoreViewWndX": "0", "ScoreViewWndY": "0",
+                           "ScoreViewWidth": str(m["width"]), "ScoreViewHeight": str(m["height"])})
+            size = f"window over the whole {m['width']} x {m['height']} screen (MediaLoop draws the FullDMD media)"
         if cut:
             (cx, cy, cw, ch), src = cut
             ups[o].update({"ScoreViewFullScreen": "0", "ScoreViewWndX": str(cx), "ScoreViewWndY": str(cy),
@@ -569,6 +578,13 @@ def self_test(core: Any) -> None:
         sv = pf["updates"]["ScoreView"]
         assert sv["ScoreViewFullScreen"] == "0" and (sv["ScoreViewWndX"], sv["ScoreViewWndY"], sv["ScoreViewWidth"], sv["ScoreViewHeight"]) == ("64", "700", "1792", "448"), sv
         assert pf["fulldmd"]["source"].startswith("dmddevice") and "FullDMD" in pf["assign"][2]["size"]
+        import configparser as _cp
+        cpm = _cp.ConfigParser(interpolation=None)
+        cpm.optionxform = str  # type: ignore[assignment]
+        cpm.read_string("[Plugin.MediaLoop]\nEnable = 1\n")
+        pm = place_plan(fd, {"screens": 3}, cpm)  # MediaLoop on: the ScoreView covers the whole FullDMD screen
+        svm = pm["updates"]["ScoreView"]
+        assert pm["medialoop"] and not pm["fulldmd"] and (svm["ScoreViewFullScreen"], svm["ScoreViewWndX"], svm["ScoreViewWndY"], svm["ScoreViewWidth"], svm["ScoreViewHeight"]) == ("0", "0", "0", "1920", "1200"), pm
         fd["dmd_rects"] = {"dmddevice": None, "popper": [4480, 800, 1920, 400]}
         assert place_plan(fd, {"screens": 3}, cp)["fulldmd"]["source"] == "Popper's DMD screen"
         fd["dmd_rects"] = {"dmddevice": None, "popper": None}

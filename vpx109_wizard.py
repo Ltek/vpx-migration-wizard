@@ -171,6 +171,8 @@ CABINET_ONLY_ACTIONS = {
     "/api/guide/pupdmd-apply": "Changing table settings and PuP packs",
     "/api/guide/pupdmd-undo": "Changing table settings and PuP packs",
     "/api/guide/pupdmd-global": "Changing VPinballX.ini",
+    "/api/guide/pupdmd-reset": "Changing PuP packs",
+    "/api/guide/medialoop-reset": "Changing table settings",
     "/api/guide/medialoop-apply": "Changing table settings",
     "/api/guide/medialoop-undo": "Changing table settings",
     "/api/guide/medialoop-global": "Changing VPinballX.ini",
@@ -1528,7 +1530,7 @@ def pupdmd_review(core: Any, state: Any) -> dict[str, Any]:
     """DMD & FullDMD of the tables with a PuP pack (step 6): which need their DMD placed from DmdDevice.ini,
     their DMD screen made whole, PuP given the screen, or their FullDMD video copied into the table's pack."""
 
-    out: dict[str, Any] = {"ok": False, "reason": "", "fix": [], "good": [], "other": [], "applied": [], "global": None, "screen": None}
+    out: dict[str, Any] = {"ok": False, "reason": "", "fix": [], "good": [], "other": [], "applied": [], "custom": [], "global": None, "screen": None}
     plans = getattr(state, "last_plans", None) or []
     tables = Path(state.paths.get("dest_tables") or "")
     if not plans or not tables.is_dir():
@@ -1548,8 +1550,8 @@ def pupdmd_review(core: Any, state: Any) -> dict[str, Any]:
         return bool(info.has_active_scoreview), info.scoreview_screen_num
 
     rv = pupdmd.review(tables, plans, per_rom, g_ov, screen, lambda p: core.read_ini_values(p) if p.is_file() else {}, active,
-                       Path(sysv) if sysv and Path(sysv).is_dir() else None)
-    out.update({"fix": rv["fix"], "good": rv["ok"], "other": rv["other"], "applied": rv["applied"]})
+                       Path(sysv) if sysv and Path(sysv).is_dir() else None, sv)
+    out.update({"fix": rv["fix"], "good": rv["ok"], "other": rv["other"], "applied": rv["applied"], "custom": rv["custom"]})
     out["screen"] = {"origin": list(screen[0]), "size": list(screen[1])} if screen else None
     if app is not None and app.is_file() and (rv["fix"] or rv["ok"]):
         g = pupdmd.global_priority(sv)
@@ -1565,7 +1567,7 @@ LABS_MEDIALOOP = "labs:medialoop"  # the hidden MediaLoop section (Ctrl+Alt+L on
 def medialoop_review(core: Any, state: Any) -> dict[str, Any]:
     """DMD & FullDMD of the tables without a PuP pack on the DMD screen, through MediaLoop (hidden test feature)."""
 
-    out: dict[str, Any] = {"ok": False, "reason": "", "fix": [], "good": [], "other": [], "applied": [], "global": None, "plugin": None}
+    out: dict[str, Any] = {"ok": False, "reason": "", "fix": [], "good": [], "other": [], "applied": [], "custom": [], "global": None, "plugin": None}
     root = (state.paths.get("vpx109_root") or "").strip()
     out["plugin"] = mloop.plugin_info(Path(root) if root and Path(root).is_dir() else None)
     plans = getattr(state, "last_plans", None) or []
@@ -1579,7 +1581,7 @@ def medialoop_review(core: Any, state: Any) -> dict[str, Any]:
     av = core.read_ini_values(app) if app is not None and app.is_file() else {}
     screen = pupdmd.scoreview_screen(av.get("scoreview", {}), disp.detect(core, state).get("monitors") or [])
     rv = mloop.review(tables, plans, per_rom, g_ov, screen, lambda p: core.read_ini_values(p) if p.is_file() else {},
-                      lambda pk: bool(core.inspect_pup_screens(pk).has_active_scoreview))
+                      lambda pk: bool(core.inspect_pup_screens(pk).has_active_scoreview), av.get("scoreview", {}))
     out.update(rv)
     if app is not None and app.is_file():
         out["global"] = {**mloop.global_plan(av), "ini": str(app)}
@@ -1889,7 +1891,7 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         return dmd_report(core, state)
     if path == "/api/guide/pupdmd-review":
         return pupdmd_review(core, state)
-    if path in {"/api/guide/pupdmd-apply", "/api/guide/pupdmd-undo", "/api/guide/pupdmd-global"}:
+    if path in {"/api/guide/pupdmd-apply", "/api/guide/pupdmd-undo", "/api/guide/pupdmd-global", "/api/guide/pupdmd-reset"}:
         require_cabinet(state, path)
         if inst.running_blockers():
             raise ValueError("Close VPX first.")
@@ -1900,10 +1902,10 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("Nothing to change.")
             return {"message": pupdmd.apply_global(Path(g["ini"]), g["set_to"], core.merge_ini_section)}
         want = {str(x) for x in (body.get("tables") or [])}
-        rows = [r for r in (rv["fix"] if path.endswith("apply") else rv["applied"]) if r["table"] in want]
+        rows = [r for r in (rv["fix"] if path.endswith("apply") else rv["custom"] if path.endswith("reset") else rv["applied"]) if r["table"] in want]
         if not rows:
-            raise ValueError("Tick at least one table." if path.endswith("apply") else "Nothing to put back.")
-        if path.endswith("apply"):
+            raise ValueError("Nothing to put back." if path.endswith("undo") else "Tick at least one table.")
+        if path.endswith(("apply", "reset")):
             return pupdmd.apply(rows, core.merge_ini_section, core.INI_DELETE_KEY, core.render_pup_displays_json)
         return pupdmd.undo(rows)
     if path.startswith("/api/guide/medialoop-"):
@@ -1929,10 +1931,10 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("Nothing to change.")
             return {"message": mloop.apply_global(Path(g["ini"]), g["updates"], core.merge_ini_section)}
         want = {str(x) for x in (body.get("tables") or [])}
-        rows = [r for r in (rv["fix"] if path.endswith("apply") else rv["applied"]) if r["table"] in want]
+        rows = [r for r in (rv["fix"] if path.endswith("apply") else rv["custom"] if path.endswith("reset") else rv["applied"]) if r["table"] in want]
         if not rows:
-            raise ValueError("Tick at least one table." if path.endswith("apply") else "Nothing to put back.")
-        return mloop.apply(rows, core.merge_ini_section, core.INI_DELETE_KEY) if path.endswith("apply") else mloop.undo(rows)
+            raise ValueError("Nothing to put back." if path.endswith("undo") else "Tick at least one table.")
+        return mloop.apply(rows, core.merge_ini_section, core.INI_DELETE_KEY) if path.endswith(("apply", "reset")) else mloop.undo(rows)
     if path == "/api/guide/input-drift":
         d = input_drift(state.paths)
         d["kept"] = bool(d["found"]) and load_status(state).get("ui", {}).get("input_keep") == d.get("sig")
