@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.23.84
+
+- **Migrate tables, when more tables can be migrated:** once some tables are migrated the step is **Done** (green border) with a yellow **MORE** chip, like the PinUP Popper step; its status reads "21 table(s) can be migrated, not migrated yet: ...". Before, it turned back to To do whenever a table was added to 10.8.
+- **Scan results:** a yellow left border while tables are not migrated yet. The boxes are colour coded: yellow when they need attention or action and are not 0 (**Ready to migrate (ticked)**, User action needed, Missing ROM, the new **Not migrated yet**), blue text and border on a clear background for information (Tables, New disk space for the ticked, Already migrated). "Selected" is now "Ready to migrate (ticked)".
+
 ## v2026.12.23.83
 
 - Buttons that act on ticked items are greyed out while nothing is ticked in their section: backglass art (use / put back), DMD & FullDMD with a PuP pack and with MediaLoop (fix / change, put back, use the 10.8 position), ScoreView layouts repair, settings file clean-up and VPinballX.ini fixes. Migrate in step 5 already worked this way.

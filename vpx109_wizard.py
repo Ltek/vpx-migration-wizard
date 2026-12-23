@@ -882,7 +882,10 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
         out.append(_step("migrate", "done", f"All {len(stems) - len(skipped)} table(s) are in {dest}{lo_note}.", **extra))
     else:
         names = ", ".join(remaining[:3]) + (f" and {len(remaining) - 3} more" if len(remaining) > 3 else "")
-        out.append(_step("migrate", "todo", f"{len(remaining)} of {len(stems)} table(s) not migrated yet: {names}{lo_note}.", **extra))
+        # some migrated: the step is done, with MORE (like Popper's moves) for the tables that can still be migrated
+        out.append(_step("migrate", "done" if migrated else "todo",
+                         f"{len(remaining)} table(s) can be migrated, not migrated yet: {names}{lo_note}." if migrated
+                         else f"{len(remaining)} of {len(stems)} table(s) not migrated yet: {names}{lo_note}.", **extra))
 
     rows = table_rows(state, data)
     if not rows:
@@ -994,7 +997,8 @@ def _items(sid: str, step: dict[str, Any], paths: dict[str, str], data: dict[str
             {"text": "10.8 tables found", "hint": "From step 1.", "done": step.get("total", 0) > 0},
             {"text": "Destination folder chosen", "hint": "From the layout (step 3).", "done": bool(paths.get("dest_tables"))},
             {"text": "Scan the tables", "hint": "Set the migration type, then click Scan. Scanning only reads; nothing is copied yet.", "done": bool(step.get("scanned")) or done},
-            {"text": "All tables migrated (or left out)", "hint": "Pick the tables in the scan results, then migrate. A table not wanted in 10.9 can be left out below.", "done": done},
+            {"text": "Tables migrated (the rest left out)", "hint": "Pick the tables in the scan results, then migrate. A table not wanted in 10.9 can be left out below.", "done": done,
+             "more": len(step.get("remaining") or [])},
         ]
     if sid == "test":
         return [
@@ -2419,13 +2423,16 @@ def self_test(core: Any) -> None:
         mem["done_once"]["cabinet"].pop("items_done", None)
         save_status(core, st, mem)
         assert {x["id"]: x for x in state_payload(core, st)["steps"]}["cabinet"]["state"] != "changed"
-        assert steps["migrate"]["state"] == "todo", "Migrate is not tracked: new 10.8 tables are normal"
+        assert steps["migrate"]["state"] != "changed", "Migrate is not tracked: new 10.8 tables are normal"
+        if steps["migrate"]["migrated"] and steps["migrate"]["remaining"]:  # some migrated, more to go: Done with MORE
+            assert steps["migrate"]["state"] == "done" and steps["migrate"]["more"] == len(steps["migrate"]["remaining"]), steps["migrate"]
+            assert "can be migrated, not migrated yet" in steps["migrate"]["summary"], steps["migrate"]
         for x in steps.values():  # no step is Done with an unticked item, unless the user marked it done
             assert x["state"] != "done" or x["manual"] or all(i["done"] for i in x["items"]), x
         handle_post(st, "/api/guide/tick", {"key": "popper_skip", "value": True})
         steps = {s["id"]: s for s in compute_steps(core, st, load_status(st))}
-        assert steps["cabinet"]["state"] == "done" and steps["migrate"]["state"] == "todo"
-        assert "1 of 3" in steps["migrate"]["summary"] and "Gamma" in steps["migrate"]["summary"]
+        assert steps["cabinet"]["state"] == "done" and steps["migrate"]["state"] == "done" and steps["migrate"]["more"] == 1, steps["migrate"]
+        assert "1 table(s) can be migrated, not migrated yet: Gamma" in steps["migrate"]["summary"], steps["migrate"]
         assert steps["migrate"]["remaining"][0]["stem"] == "Gamma" and "Scan" in steps["migrate"]["remaining"][0]["why"]
         lo = {x["id"]: x for x in handle_post(st, "/api/guide/leave-out", {"stem": "Gamma"})["steps"]}["migrate"]
         assert lo["state"] == "done" and "left out" in lo["summary"] and lo["left_out"] == ["Gamma"], lo
@@ -2436,9 +2443,9 @@ def self_test(core: Any) -> None:
         (base / "vPinball" / "Tables" / "Gamma" / "Gamma.vpx").write_bytes(b"V" * 10)
         steps = {s["id"]: s for s in compute_steps(core, st, load_status(st))}
         assert steps["migrate"]["state"] == "done", steps["migrate"]
-        (base / "VP108" / "Tables" / "Delta.vpx").write_bytes(b"V")  # a table added to 10.8 turns it back
+        (base / "VP108" / "Tables" / "Delta.vpx").write_bytes(b"V")  # a table added to 10.8: still Done, with MORE
         steps = {s["id"]: s for s in compute_steps(core, st, load_status(st))}
-        assert steps["migrate"]["state"] == "todo"
+        assert steps["migrate"]["state"] == "done" and steps["migrate"]["more"] == 1, steps["migrate"]
         handle_post(st, "/api/guide/tick", {"key": "backup", "value": True})
         assert {s["id"]: s for s in compute_steps(core, st, load_status(st))}["before"]["state"] in {"done", "attention"}
         d = load_status(st)

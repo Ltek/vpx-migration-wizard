@@ -124,6 +124,8 @@ PAGE = r"""<!doctype html>
   .cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; margin-bottom:10px; }
   .card { border:1px solid var(--border); border-radius:8px; padding:8px 10px; background:var(--card); }
   .card .num { font-size:20px; font-weight:700; } .card .lbl { font-size:12.5px; color:var(--muted); }
+  .card.card-attn { border-color:var(--warn); background:rgba(240,193,75,.10); } .card.card-attn .num, .card.card-attn .lbl { color:var(--warn); }
+  .card.card-info { border-color:var(--accent); background:transparent; } .card.card-info .num, .card.card-info .lbl { color:var(--accent); }
   .tscroll { max-height:70vh; overflow:auto; border:1px solid var(--border); border-radius:8px; }
   table.results th { position:sticky; top:0; background:var(--card); z-index:1; cursor:default; }
   table.results td { font-size:13.5px; }
@@ -315,6 +317,7 @@ const chipHtml = s => s.state === 'done' && s.more ? `<span class="stchip st-tod
 // on its page needs attention, "optional left" when only optional parts are open, "re-checking" while a scan runs
 const ATTN = {}, OPTL = {};
 const scanSteps = ['migrate', 'settings'];
+const attnSteps = ['settings'];  // step 5's open tables show as MORE on a Done step instead
 function barChip(s) {
   if (s.state === 'done' && ATTN[s.id]) return `<span class="stchip st-todo" title="${ATTN[s.id]} part(s) on this step need attention">Check</span>`;
   return chipHtml(s);
@@ -481,7 +484,7 @@ async function render() {
     CUR = S.steps.some(s => s.id === S.current) ? S.current : (S.steps.find(s => s.state !== 'done') || S.steps[0]).id;
   }
   drawBar(); drawSummary(); drawNextUp(); await drawPanel();
-  if (scanSteps.includes(CUR)) {  // what this step's page shows now decides its chip in the step bar
+  if (attnSteps.includes(CUR)) {  // what this step's page shows now decides its chip in the step bar
     const panel = document.getElementById('panel');
     ATTN[CUR] = attentionCount(panel);
     OPTL[CUR] = panel.querySelectorAll('.decision > h3 .stchip.st-opt').length;
@@ -809,8 +812,10 @@ function drawResults(el, st) {
   const selBytes = tables.filter(t => MIG.sel.has(t.stem)).reduce((n, t) => n + (t.new_disk_bytes || 0), 0);
   const notes = (t, kind) => (t.notes || []).filter(n => n.kind === kind);
   const line = (n, cls, tag) => `<div class="note ${cls}" title="${esc(n.full)}"><span class="ntag">${tag}</span>${esc(n.short)}</div>`;
-  el.innerHTML = `<div class="decision"><h3>Scan results</h3>
-    <div class="cards">${[['Tables', tables.length], ['Selected', MIG.sel.size], ['New disk space for the selected', fmt(selBytes)], ['User action needed', cnt('action-needed')], ['Missing ROM', cnt('missing-rom')], ['Already migrated', cnt('migrated')]].map(([l, v]) => `<div class="card"><div class="num">${esc(v)}</div><div class="lbl">${esc(l)}</div></div>`).join('')}</div>
+  // yellow: needs attention or action (when not 0); blue: information
+  const pendingN = cnt('pending');
+  el.innerHTML = `<div class="decision"${pendingN ? ' style="border-left-color:var(--warn)"' : ''}><h3>Scan results</h3>
+    <div class="cards">${[['Tables', tables.length, 0], ['Ready to migrate (ticked)', MIG.sel.size, 1], ['New disk space for the ticked', fmt(selBytes), 0], ['User action needed', cnt('action-needed'), 1], ['Missing ROM', cnt('missing-rom'), 1], ['Already migrated', cnt('migrated'), 0], ['Not migrated yet', pendingN, 1]].map(([l, v, attn]) => `<div class="card ${attn && Number(v) ? 'card-attn' : 'card-info'}"><div class="num">${esc(v)}</div><div class="lbl">${esc(l)}</div></div>`).join('')}</div>
     <div class="row"><input type="text" id="r-q" placeholder="Search table, ROM or PuP pack" value="${esc(MIG.q)}" style="flex:0 1 280px">
       <select id="r-sort"><option value="name">Sort by name</option><option value="size">Sort by size</option></select>
       <button id="r-sel">Select shown</button><button id="r-desel">Deselect shown</button><button id="r-clean">Select tables with no user action</button></div>
