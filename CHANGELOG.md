@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.23.83
+
+- Buttons that act on ticked items are greyed out while nothing is ticked in their section: backglass art (use / put back), DMD & FullDMD with a PuP pack and with MediaLoop (fix / change, put back, use the 10.8 position), ScoreView layouts repair, settings file clean-up and VPinballX.ini fixes. Migrate in step 5 already worked this way.
+
 ## v2026.12.23.82
 
 - Health Check: once this session has a table scan (the scan on start, **Scan tables** or step 5), the page runs its read-only checks as it opens. **Run Checks (needed)** in yellow now only shows while there is no scan; before, it stayed yellow after the scan on start although every part was done.

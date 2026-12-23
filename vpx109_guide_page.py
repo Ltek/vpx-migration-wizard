@@ -1339,6 +1339,27 @@ function dmdHtml(d) {
     ${(d.rows || []).length ? `<div class="pills">${pills.filter(([k, , n]) => k === 'all' || n).map(([k, lab, n]) => `<button type="button" class="pill dmdf ${DMDF === k ? 'active' : ''}" data-f="${k}">${lab} (${n})</button>`).join('')}</div>` : ''}
     ${(d.rows || []).length ? `<div style="max-height:360px;overflow:auto"><table class="fixes"><thead><tr><th>Table</th><th>ROM</th><th>Result</th><th>Recommendation</th></tr></thead><tbody>${d.rows.filter(keep).map(x => `<tr><td><strong>${esc(x.table)}</strong></td><td class="kv small">${esc(x.rom)}</td><td class="small"><span class="${L[x.status][0]}">${L[x.status][1]}</span><div class="muted">${esc(x.text)}</div></td><td class="small">${x.verdict ? `<span class="${V[x.verdict][0]}">${V[x.verdict][1]}</span><div class="muted" style="margin-top:3px">${esc(x.advice || '')}</div>` : ''}</td></tr>`).join('')}</tbody></table></div>` : (d.scanned ? '<p class="small muted">No table has its own DMD position in dmddevice.ini, so there was nothing to carry over.</p>' : '')}</div>`;
 }
+// Buttons that act on ticked items are off while nothing is ticked (in their own section).  A button another rule
+// switched off (for example a vPin-only action on a remote run) is left alone.
+const TICK_GATES = {'ml-go': '.mlchk', 'ml-undo': '.mlundo', 'ml-reset': '.mlreset', 'pd-go': '.pdchk', 'pd-undo': '.pdundo',
+  'pd-reset': '.pdreset', 'ba-go': '.bachk', 'ba-undo': '.baundo', 'nix-fix': '.nixchk', 'clean-go': '.cleanchk', 'st-apply': '.fixchk'};
+function updateTickGates() {
+  for (const [id, sel] of Object.entries(TICK_GATES)) {
+    const b = document.getElementById(id);
+    if (!b) continue;
+    if (b.disabled && b.dataset.gated !== '1') continue;
+    const box = b.closest('.decision') || document;
+    const any = !!box.querySelector(sel + ':checked');
+    if (b.dataset.tip === undefined) b.dataset.tip = b.title || '';
+    b.disabled = !any;
+    b.dataset.gated = any ? '' : '1';
+    b.title = any ? b.dataset.tip : 'Tick at least one first';
+  }
+}
+let TICK_GATE_PENDING = false;
+const scheduleTickGates = () => { if (TICK_GATE_PENDING) return; TICK_GATE_PENDING = true; requestAnimationFrame(() => { TICK_GATE_PENDING = false; updateTickGates(); }); };
+document.addEventListener('change', e => { if (e.target && e.target.type === 'checkbox') scheduleTickGates(); });
+new MutationObserver(scheduleTickGates).observe(document.body, {childList: true, subtree: true});
 // DMD positions the user set (not the 10.8 one, not written by the wizard): kept; ticked ones go back to 10.8
 function customHtml(rows, cls, id, fmt) {
   if (!rows.length) return '';
