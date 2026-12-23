@@ -200,7 +200,7 @@ def download(info: dict[str, Any], dest_dir: Path,
 UPDATE_DIR = "_update"
 PREVIOUS_DIR = "_previous"
 LOG_NAME = "vpxwiz-update.log"
-_NEEDED = ("migrate_vpx109.py", "migrate_vpx109_ui.py", "vpx109_version.py", "run_migrator_ui.bat")
+_NEEDED = ("migrate_vpx109.py", "migrate_vpx109_ui.py", "vpx109_version.py", "run_wizard.bat")
 
 
 def install_blocker(app_dir: Path, windows: bool | None = None) -> str:
@@ -211,8 +211,8 @@ def install_blocker(app_dir: Path, windows: bool | None = None) -> str:
     s = str(app_dir)
     if re.search(r"\.zip[\\/]", s, re.I) or re.search(r"[\\/]Temp\d*_[^\\/]*\.zip", s, re.I):
         return "The wizard is running from inside a ZIP file: unzip it to a folder first, then start it from there."
-    if not (app_dir / "run_migrator_ui.bat").is_file():
-        return "run_migrator_ui.bat is not in the wizard's folder, so it cannot start itself again: unzip the download over this folder by hand."
+    if not (app_dir / "run_wizard.bat").is_file():
+        return "run_wizard.bat is not in the wizard's folder, so it cannot start itself again: unzip the download over this folder by hand."
     try:
         (app_dir / UPDATE_DIR).mkdir(exist_ok=True)
         t = app_dir / UPDATE_DIR / "write-test"
@@ -282,7 +282,7 @@ def prepare(zip_path: Path, app_dir: Path, old_version: str, new_version: str) -
 
 def restart_args(argv: list[str], port: int) -> list[str]:
     """The running wizard's arguments for the restart: same options, the same port, no new browser tab
-    (``run_migrator_ui.bat`` adds ``--web`` itself)."""
+    (``run_wizard.bat`` adds ``--web`` itself)."""
 
     out: list[str] = []
     skip = False
@@ -307,7 +307,7 @@ def _bat_arg(a: str) -> str:
 def helper_script(app_dir: Path, prep: dict[str, Any], pid: int, args: list[str], console_pid: int = 0) -> str:
     """The ``.bat`` that waits for this wizard to close, swaps the files and starts it again.
 
-    ``console_pid``: the ``cmd.exe`` running ``run_migrator_ui.bat`` for this wizard (Python's parent).  The helper
+    ``console_pid``: the ``cmd.exe`` running ``run_wizard.bat`` for this wizard (Python's parent).  The helper
     waits for that window to close too (and closes it after 15 s if it is still there), so the ``.bat`` is never
     replaced while ``cmd`` is still reading it.  The new wizard starts with ``cmd /c`` in a minimised window
     (``start`` on a ``.bat`` itself would leave a ``cmd /k`` window with an empty prompt).
@@ -362,7 +362,7 @@ def helper_script(app_dir: Path, prep: dict[str, Any], pid: int, args: list[str]
         'robocopy "%BAK%" "%APP%" /E /R:10 /W:3 /NFL /NDL /NJH /NJS /NP >> "%LOG%" 2>&1',
         ":start",
         'set "VPXWIZ_MIN=1"',
-        'start "VPX Migration Wizard" /min /D "%APP%" cmd /c ""%APP%\\run_migrator_ui.bat" ' + " ".join(_bat_arg(a) for a in args) + '"',
+        'start "VPX Migration Wizard" /min /D "%APP%" cmd /c ""%APP%\\run_wizard.bat" ' + " ".join(_bat_arg(a) for a in args) + '"',
         "endlocal",
         'del "%~f0" >nul 2>&1 & exit',  # one line: cmd has read it before the file goes
     ]

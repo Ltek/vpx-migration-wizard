@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """VPX Migration Wizard: running without a console window (``pythonw.exe``).
 
-``run_migrator_ui.bat`` starts the wizard with ``pythonw`` so there is no window to close by accident.  ``pythonw``
+``run_wizard.bat`` starts the wizard with ``pythonw`` so there is no window to close by accident.  ``pythonw``
 has no console: ``setup()`` sends what the wizard prints to ``vpxwiz.log`` next to the wizard (started over once it
 passes 1 MB), and shows a message box when the wizard stops on an error (a start that fails, for example a port in
 use), so it never fails silently.  Does nothing in a normal console.  Standard library only (Python 3.9+).
@@ -66,7 +66,7 @@ def setup(force: bool = False, app_dir: Path | None = None) -> Path | None:
             return
         traceback.print_exception(kind, exc, tb, file=fh)
         message_box(f"The wizard stopped on an error:\n\n{exc}\n\nDetails are in {path}.\n"
-                    "To see it in a window, start run_migrator_console.bat.")
+                    "To see it in a window, start run_wizard_console.bat.")
 
     sys.excepthook = hook
     return path

@@ -1,5 +1,12 @@
 # Changelog
 
+VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
+
+## v2026.12.23.86
+
+- **The LTek logo** sits left of the title in the wizard's header; clicking it opens [github.com/Ltek](https://github.com/Ltek). The README's Credits name LTek as the wizard's author, and `LICENSE` carries LTek's copyright next to the original one.
+- **The start files are renamed** to match the wizard: `run_wizard.bat` (was `run_migrator_ui.bat`), `run_wizard_console.bat` (was `run_migrator_console.bat`) and `run_wizard_cli.bat` (was `run_migrator.bat`). The README, the messages and Install & restart use the new names. A small `run_migrator_ui.bat` that starts `run_wizard.bat` stays in the ZIP, only so builds before this one can still update themselves; after updating, the old `run_migrator*.bat` files in the wizard's folder can be deleted.
+
 ## v2026.12.23.85
 
 - **No console window:** `run_migrator_ui.bat` starts the wizard with `pythonw` (in the portable ZIP, and with an installed Python that has it), so there is no window to close by accident. What the window used to show goes to `vpxwiz.log` in the wizard's folder (started over past 1 MB), and a start that fails (a port in use, an error) shows a message box. **Stop server** in the browser stops it, and it stops by itself when the page is closed. **run_migrator_console.bat** runs it in a window as before, to troubleshoot.

@@ -101,8 +101,8 @@ The screenshots below show a made-up 12-table vPin.
 2. Download the [Windows portable ZIP](https://github.com/Ltek/vpx-migration-wizard/raw/release-files/vpx-migration-wizard-latest.zip) (always the newest build; every file is on the
    [release-files branch](https://github.com/Ltek/vpx-migration-wizard/tree/release-files)). It carries the official
    signed Python.org runtime, so nothing else has to be installed.
-3. Extract it anywhere on the vPin (for example `C:\vPinball\vpxwiz`) and double-click **`run_migrator_ui.bat`**. It runs
-   without a window (messages go to `vpxwiz.log`); **Stop server** in the browser stops it. `run_migrator_console.bat`
+3. Extract it anywhere on the vPin (for example `C:\vPinball\vpxwiz`) and double-click **`run_wizard.bat`**. It runs
+   without a window (messages go to `vpxwiz.log`); **Stop server** in the browser stops it. `run_wizard_console.bat`
    runs it in a window, to troubleshoot.
 4. The wizard opens in your browser and finds your 10.8, VPinMAME and Popper folders by itself. Work through the
    steps from left to right.
@@ -285,7 +285,7 @@ the table checklist.
 Everything the wizard does is also on the command line (run `python migrate_vpx109.py --help` for all flags):
 
 ```bash
-python migrate_vpx109.py --web            # the wizard in the browser (run_migrator_ui.bat does this)
+python migrate_vpx109.py --web            # the wizard in the browser (run_wizard.bat does this)
 python migrate_vpx109.py --lan            # the same, reachable from other devices (PIN protected)
 python migrate_vpx109.py --guide          # the steps and where you are, as text
 python migrate_vpx109.py --init           # find the vPin and write migrate_vpx109.ini
@@ -330,6 +330,13 @@ python migrate_vpx109.py --check-10.8-removal
 - VPX 10.9 creates `%APPDATA%\VPinballX\10.9` at every start, even with `-PrefPath`. That's harmless.
 
 ## Credits
+
+<a href="https://github.com/Ltek"><img src="docs/ltek-logo.png" alt="LTek" width="72" align="left" style="margin-right:12px"></a>
+
+**VPX Migration Wizard** is written and maintained by **[LTek](https://github.com/Ltek)**: the guided wizard, the
+install of VPX 10.9, the Health Check, the PinUP Popper step, the table audit and testing, the Ready to remove 10.8
+check, and the [VPX MediaLoop](https://github.com/Ltek/vpx-medialoop) plugin.
+<br clear="left">
 
 The scanner, the per-table migration, the reports and the command line are
 [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT), whose history is kept here.

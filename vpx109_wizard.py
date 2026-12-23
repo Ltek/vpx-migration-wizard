@@ -1900,7 +1900,7 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         args = selfup.restart_args(list(getattr(state, "web_argv", None) or []), port)
         import vpx109_winlog as _wl
 
-        try:  # the cmd.exe running run_migrator_ui.bat; none when the wizard runs without a window (pythonw)
+        try:  # the cmd.exe running run_wizard.bat; none when the wizard runs without a window (pythonw)
             console = 0 if _wl.windowless() else os.getppid()
         except (AttributeError, OSError):
             console = 0
