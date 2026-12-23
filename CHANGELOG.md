@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.23.76
+
+- **Check for wizard update** offers **Download, install & restart** (Windows). The wizard downloads the new ZIP and checks it (GitHub's SHA-256 for a release, the file's git hash for the release-files branch), unpacks it, and copies every file it replaces to `_previous\<your version>` in the wizard's folder. Then it closes, a small helper copies the new files in (with retries) and starts the wizard again on the same port, and the open page reloads by itself. If the copy fails (a file in use, antivirus), the old files are put back. What happened is in `vpxwiz-update.log` in the wizard's folder. Your progress, settings (`migrate_vpx109.ini`) and tables are kept.
+- It falls back to **Download only** (and says why) when the wizard runs from inside a ZIP, from a folder Windows does not let it write to, or not on Windows.
+
 ## v2026.12.23.75
 
 - Every Health Check part that needs a table scan shows **Click Run Checks at the top** in bold next to its **Needs a table scan** chip, so it is easy to see what to do.

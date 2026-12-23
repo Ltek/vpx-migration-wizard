@@ -113,7 +113,7 @@ Most of it is hands-off:
 - **Progress is saved** next to the wizard and in `%APPDATA%\VPinballX\VPX Migration Wizard`, so you can stop and
   carry on another day.
 - **It stops by itself** when you close the browser page (unless a migration, install or audit is still running).
-- **Updates:** *Check for wizard update* at the top downloads the newest build.
+- **Updates:** *Check for wizard update* at the top downloads the newest build and, on Windows, installs it and restarts the wizard (the replaced files are kept in `_previous`).
 
 ---
 

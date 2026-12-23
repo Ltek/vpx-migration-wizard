@@ -1911,18 +1911,51 @@ document.getElementById('btn-self-update').addEventListener('click', () => guard
     return;
   }
   b.className = 'ok';
+  const canInstall = !r.install_blocker;
   b.innerHTML = `<strong>Version ${esc(r.latest)} is available</strong> (you have ${esc(r.current)}). ${esc(r.asset)}, ${fmt(r.size)}.
-    <button id="upd-dl" class="primary small-btn">Download it</button> <a href="${esc(r.release_page)}" target="_blank" rel="noopener">What's new</a>`;
-  document.getElementById('upd-dl').addEventListener('click', () => guard(async () => {
-    await api('/api/guide/self-download', {});
+    ${canInstall ? '<button id="upd-inst" class="primary small-btn" title="Downloads it, checks it, backs up the files it replaces, then the wizard closes, updates itself and starts again">Download, install &amp; restart</button> ' : ''}<button id="upd-dl" class="${canInstall ? 'btn-outline' : 'primary'} small-btn">Download only</button> <a href="${esc(r.release_page)}" target="_blank" rel="noopener">What's new</a>
+    ${canInstall ? '' : `<div class="small" style="margin-top:4px">${esc(r.install_blocker)}</div>`}`;
+  const start = install => guard(async () => {
+    if (install && !confirm(`Install VPX Migration Wizard ${r.latest} now?\n\nThe wizard downloads it, backs up the files it replaces (in _previous), closes, updates itself and starts again. This page reloads by itself. Your progress, settings and tables are kept.\n\nWait for any scan or migration to finish first.`)) return;
+    await api('/api/guide/self-download', {install});
     watchJob(async j => {
       const res = j.result || {};
       const bb = document.getElementById('banner');
+      if (install && res.ready) {
+        const ir = await api('/api/guide/self-install', {});
+        selfRestartWait(ir.version, res.app_dir);
+        return;
+      }
       bb.className = 'ok';
-      bb.innerHTML = `Downloaded <code>${esc(res.path)}</code> (checked against GitHub's SHA-256). To update: click Stop server, unzip it over this wizard folder <code>${esc(res.app_dir)}</code> (that keeps your <code>migrate_vpx109.ini</code>), and start the wizard again. Your progress and tables are kept; they are not in the wizard's folder.`;
+      bb.innerHTML = `Downloaded <code>${esc(res.path)}</code> (checked against GitHub). To update: click Stop server, unzip it over this wizard folder <code>${esc(res.app_dir)}</code> (that keeps your <code>migrate_vpx109.ini</code>), and start the wizard again. Your progress and tables are kept; they are not in the wizard's folder.`;
     });
-  }));
+  });
+  const bi = document.getElementById('upd-inst'); if (bi) bi.addEventListener('click', () => start(true));
+  document.getElementById('upd-dl').addEventListener('click', () => start(false));
 }));
+// After Install & restart: wait for this wizard to stop, then for the new one to answer on the same port, then reload
+function selfRestartWait(version, appDir) {
+  const bb = document.getElementById('banner');
+  bb.className = 'ok';
+  bb.innerHTML = `<span class="spin" style="display:inline-block;vertical-align:middle;margin-right:8px"></span><strong>Installing VPX Migration Wizard ${esc(version || '')}.</strong> The wizard closes, updates itself and starts again; this page reloads by itself. Leave it open.`;
+  window.scrollTo({top: 0, behavior: 'smooth'});
+  document.querySelectorAll('button').forEach(x => { x.disabled = true; });
+  const t0 = Date.now();
+  let wentDown = false;
+  const ping = async () => {
+    let up = false;
+    try { const res = await fetch('/api/guide/state', {cache: 'no-store'}); up = res.ok; } catch (e) { up = false; }
+    if (!up) wentDown = true;
+    if (up && (wentDown || Date.now() - t0 > 30000)) { location.reload(); return; }
+    if (Date.now() - t0 > 180000) {
+      bb.className = 'err';
+      bb.innerHTML = `The wizard did not come back within 3 minutes. Start it again with <code>run_migrator_ui.bat</code> in <code>${esc(appDir || '')}</code>; what happened is in <code>vpxwiz-update.log</code> there. The old version is in <code>_previous</code>.`;
+      return;
+    }
+    setTimeout(ping, 1500);
+  };
+  setTimeout(ping, 1500);
+}
 document.getElementById('btn-quit').addEventListener('click', async () => {
   if (!confirm("Stop the wizard web server? Your progress is saved.")) return;
   try { await api('/api/shutdown', {}); document.body.innerHTML = '<p style="padding:24px">The wizard has stopped. You can close this tab.</p>'; } catch (e) { banner(e.message, 'err'); }

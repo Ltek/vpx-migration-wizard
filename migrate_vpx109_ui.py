@@ -3521,7 +3521,16 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     self._send_json(res)
                     return
                 if path.startswith("/api/guide/"):
-                    self._send_json(vpx109_wizard.handle_post(state, path, body))
+                    res = vpx109_wizard.handle_post(state, path, body)
+                    self._send_json(res)
+                    if isinstance(res, dict) and res.get("_shutdown"):  # install & restart: the helper takes over
+                        def _stop_for_update() -> None:
+                            time.sleep(0.5)
+                            shutdown_fn()
+                        threading.Thread(target=_stop_for_update, daemon=True).start()
+                        killer = threading.Timer(8.0, lambda: os._exit(0))  # in case a thread keeps Python running
+                        killer.daemon = True
+                        killer.start()
                     return
                 if path == "/api/save-ini-to-pref":
                     vpx109_wizard.require_cabinet(state, path)
@@ -3623,6 +3632,8 @@ def serve_web_ui(
         state._autostop.run()
     actual_port = httpd.server_address[1]
     local_url = f"http://127.0.0.1:{actual_port}/"
+    state.web_port = actual_port  # install & restart starts the new wizard on the same port
+    state.web_argv = list(sys.argv[1:])
 
     if lan_mode:
         ips = detect_lan_ips()

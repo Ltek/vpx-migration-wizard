@@ -1855,22 +1855,52 @@ def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         save_status(core, state, data)
         det = disp.detect(core, state)
         return {"saved": data["settings"]["display"], "advice": disp.advice(data["settings"]["display"], det["vpx"]), "state": state_payload(core, state)}
+    if path == "/api/guide/self-install":
+        # the update unpacked by self-download with install: start the helper, then this wizard stops (the UI
+        # server sees "_shutdown"); the helper swaps the files and starts the wizard again on the same port
+        prep = getattr(state, "_self_update", None)
+        if not prep:
+            raise ValueError("Download the update first.")
+        app_dir = Path(getattr(core, "__file__", __file__)).resolve().parent
+        why = selfup.install_blocker(app_dir)
+        if why:
+            raise ValueError(why)
+        import vpx109_autostop as _ast
+
+        if job.snapshot().get("status") == "running" or _ast.state_busy(state):
+            raise ValueError("Wait for the job that is running to finish first.")
+        port = int(getattr(state, "web_port", 0) or 0)
+        if not port:
+            raise ValueError("The wizard's port is not known: unzip the download over this folder yourself.")
+        args = selfup.restart_args(list(getattr(state, "web_argv", None) or []), port)
+        selfup.launch_helper(selfup.helper_script(app_dir, prep, os.getpid(), args))
+        state._self_update = None
+        return {"ok": True, "_shutdown": True, "version": prep.get("version"), "port": port,
+                "message": f"Installing {prep.get('version')}: the wizard closes, updates itself and starts again. This page reloads by itself."}
     if path in {"/api/guide/self-check", "/api/guide/self-download"}:
         app_dir = Path(getattr(core, "__file__", __file__)).resolve().parent
         info = selfup.check(str(core.__version__), selfup.is_portable(app_dir))
         info["app_dir"] = str(app_dir)
+        info["install_blocker"] = selfup.install_blocker(app_dir)
         if path.endswith("self-check"):
             return info
         if info.get("status") != "newer":
             raise ValueError(str(info.get("text") or "No newer version to download."))
         dest = inst.default_download_dir()
+        want_install = bool(body.get("install")) and not info["install_blocker"]
 
         def up_work(progress: Callable[[int, int, str], None], cancelled: Callable[[], bool]) -> Any:
             got = selfup.download(info, dest, progress, cancelled)
-            return {"path": str(got), "version": info.get("latest"), "app_dir": str(app_dir)}
+            out = {"path": str(got), "version": info.get("latest"), "app_dir": str(app_dir), "ready": False}
+            if want_install:
+                progress(0, 0, "Unpacking the update and backing up the files it replaces")
+                state._self_update = selfup.prepare(got, app_dir, str(core.__version__), str(info.get("latest") or ""))
+                out["ready"] = True
+                out["backup"] = state._self_update["backup_dir"]
+            return out
 
         job.start("wizard-update", up_work)
-        return {"started": True, "asset": info.get("asset")}
+        return {"started": True, "asset": info.get("asset"), "install": want_install}
     if path == "/api/guide/b2sart-review":
         return b2s_art_review(core, state)
     if path in {"/api/guide/b2sart-apply", "/api/guide/b2sart-undo"}:
@@ -2929,6 +2959,12 @@ def self_test(core: Any) -> None:
                     raise AssertionError("nothing newer to download")
                 except ValueError:
                     pass
+                assert "install_blocker" in sc
+                try:
+                    handle_post(st2, "/api/guide/self-install", {})
+                    raise AssertionError("install without a download")
+                except ValueError as exc:
+                    assert "Download the update first" in str(exc)
             finally:
                 selfup._http_json = real_get
 

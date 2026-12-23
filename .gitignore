@@ -21,3 +21,6 @@ migration-status.json
 HANDOFF*.md
 PLAN-*.md
 logs/
+_update/
+_previous/
+vpxwiz-update.log

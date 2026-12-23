@@ -5,9 +5,15 @@ Looks at the releases of ``Ltek/vpx-migration-wizard``, and at the ZIPs posted o
 ``release-files`` branch.  A release is newer when its version
 (``v1.0.7-ltek.11`` -> ``(1, 0, 7, 11)``) is higher than the running one.  The portable build
 (the folder has an embedded ``python``) downloads the ``-win64-portable.zip`` asset, otherwise the
-scripts ZIP.  The download goes to the Downloads folder and is checked against GitHub's SHA-256;
-the running wizard is never replaced: you unzip the new one yourself (your settings, progress and
-tables are not in the wizard's folder).  Standard library only (Python 3.9+).
+scripts ZIP.  The download goes to the Downloads folder and is checked against GitHub's SHA-256
+(a release) or the file's git hash (the release-files branch).
+
+Install & restart (Windows): the new ZIP is unpacked into ``_update`` in the wizard's folder, every file
+it replaces is copied to ``_previous\\<old version>`` first, and a small helper (a ``.bat`` in TEMP) waits
+for the wizard to close, copies the new files over the old ones (robocopy, with retries), puts the old
+ones back if that fails, and starts the wizard again on the same port, without a new browser tab: the
+open page reloads by itself.  Your settings, progress and tables are not in the wizard's folder, and
+files the ZIP does not carry (``migrate_vpx109.ini``) are left alone.  Standard library only (Python 3.9+).
 """
 
 from __future__ import annotations
@@ -16,6 +22,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
+import sys
+import zipfile
 from pathlib import Path
 from typing import Any, Callable
 
@@ -101,7 +111,7 @@ def check(current: str, portable: bool, http: Callable[[str], Any] | None = None
     if branch is not None and version_key(branch["version"]) > cur:
         out.update(status="newer", latest=branch["version"], name=f"VPX Migration Wizard {branch['version']}", published="",
                    release_page=f"https://github.com/{REPO}/tree/{FILES_BRANCH}", asset=branch["name"], size=branch["size"],
-                   url=branch["url"], sha256="", text=f"Version {branch['version']} is available.")
+                   url=branch["url"], sha256="", git_sha=branch.get("git_sha", ""), text=f"Version {branch['version']} is available.")
         return out
     if newest_tag and version_key(newest_tag) > cur:
         out.update(status="no_download", latest=newest_tag.lstrip("v"),
@@ -129,7 +139,7 @@ def _branch_zip(get: Callable[[str], Any], portable: bool) -> dict[str, Any] | N
         kind = (m.group("kind") or "").strip("-")
         if kind == "win64-portable-ffmpeg" or (kind == "win64-portable") != portable:
             continue
-        cand = {"name": name, "version": m.group("v"), "size": int(f.get("size") or 0), "url": url}
+        cand = {"name": name, "version": m.group("v"), "size": int(f.get("size") or 0), "url": url, "git_sha": str(f.get("sha") or "")}
         if best is None or version_key(cand["version"]) > version_key(best["version"]):
             best = cand
     return best
@@ -150,6 +160,8 @@ def download(info: dict[str, Any], dest_dir: Path,
     final, part = dest_dir / name, dest_dir / (name + ".part")
     req = urllib.request.Request(url, headers={"User-Agent": "vpx-migration-wizard"})
     h = hashlib.sha256()
+    want_git = str(info.get("git_sha") or "").lower()
+    g = hashlib.sha1(f"blob {int(info.get('size') or 0)}\0".encode())  # noqa: S324 - git's own file hash, compared with GitHub's
     try:
         with (opener or (lambda u: urllib.request.urlopen(req, timeout=60)))(url) as resp, open(part, "wb") as fh:  # noqa: S310
             total = int(resp.headers.get("Content-Length") or info.get("size") or 0)
@@ -162,6 +174,7 @@ def download(info: dict[str, Any], dest_dir: Path,
                     raise OSError("Download cancelled.")
                 fh.write(chunk)
                 h.update(chunk)
+                g.update(chunk)
                 done += len(chunk)
                 if progress is not None:
                     progress(done, total, f"Downloading {name}: {done // (1024 * 1024)} of {max(total // (1024 * 1024), 1)} MB")
@@ -170,6 +183,8 @@ def download(info: dict[str, Any], dest_dir: Path,
             raise OSError("The download does not match the SHA-256 GitHub lists; it was deleted. Try again.")
         if not want and info.get("size") and done != int(info["size"]):
             raise OSError("The download is incomplete; it was deleted. Try again.")
+        if not want and want_git and g.hexdigest() != want_git:
+            raise OSError("The download does not match the file on GitHub (its git hash); it was deleted. Try again.")
         os.replace(part, final)
     except Exception:
         try:
@@ -178,6 +193,174 @@ def download(info: dict[str, Any], dest_dir: Path,
             pass
         raise
     return final
+
+
+# --------------------------------------------------------------------------- install & restart
+
+UPDATE_DIR = "_update"
+PREVIOUS_DIR = "_previous"
+LOG_NAME = "vpxwiz-update.log"
+_NEEDED = ("migrate_vpx109.py", "migrate_vpx109_ui.py", "vpx109_version.py", "run_migrator_ui.bat")
+
+
+def install_blocker(app_dir: Path, windows: bool | None = None) -> str:
+    """Why the wizard cannot install an update by itself here (then it only downloads), or ``""``."""
+
+    if not (os.name == "nt" if windows is None else windows):
+        return "Install & restart works on Windows only: unzip the download over this folder yourself."
+    s = str(app_dir)
+    if re.search(r"\.zip[\\/]", s, re.I) or re.search(r"[\\/]Temp\d*_[^\\/]*\.zip", s, re.I):
+        return "The wizard is running from inside a ZIP file: unzip it to a folder first, then start it from there."
+    if not (app_dir / "run_migrator_ui.bat").is_file():
+        return "run_migrator_ui.bat is not in the wizard's folder, so it cannot start itself again: unzip the download over this folder yourself."
+    try:
+        (app_dir / UPDATE_DIR).mkdir(exist_ok=True)
+        t = app_dir / UPDATE_DIR / "write-test"
+        t.write_bytes(b"x")
+        t.unlink()
+    except OSError:
+        return f"Windows does not let the wizard write to its own folder ({app_dir}): move it to a folder of your own (for example C:\\vPinball\\vpxwiz)."
+    return ""
+
+
+def _members(zf: zipfile.ZipFile) -> list[tuple[zipfile.ZipInfo, str]]:
+    """The ZIP's files with the one top folder (``vpxwiz-<version>-portable/``) taken off; refuses unsafe names."""
+
+    names = [i for i in zf.infolist() if not i.is_dir()]
+    tops = {i.filename.replace("\\", "/").split("/", 1)[0] for i in names}
+    strip = len(tops) == 1 and all("/" in i.filename.replace("\\", "/") for i in names)
+    out: list[tuple[zipfile.ZipInfo, str]] = []
+    for i in names:
+        rel = i.filename.replace("\\", "/")
+        if strip:
+            rel = rel.split("/", 1)[1]
+        parts = rel.split("/")
+        if not rel or rel.startswith("/") or ".." in parts or ":" in parts[0]:
+            raise OSError(f"The ZIP has an unsafe file name ({i.filename}); nothing was installed.")
+        out.append((i, rel))
+    return out
+
+
+def prepare(zip_path: Path, app_dir: Path, old_version: str, new_version: str) -> dict[str, Any]:
+    """Unpack the update into ``_update\\new`` and back up the files it replaces into
+    ``_previous\\<old version>``.  ``{new_dir, backup_dir, files, replaced}``."""
+
+    base = app_dir / UPDATE_DIR
+    new_dir = base / "new"
+    if new_dir.exists():
+        shutil.rmtree(new_dir)
+    new_dir.mkdir(parents=True)
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            members = _members(zf)
+            have = {rel for _i, rel in members}
+            missing = [n for n in _NEEDED if n not in have]
+            if missing:
+                raise OSError("This ZIP is not a VPX Migration Wizard build (" + ", ".join(missing) + " missing); nothing was installed.")
+            if is_portable(app_dir) and not any(r.startswith("python/") for r in have):
+                raise OSError("This wizard is the portable build, but the ZIP has no python folder; nothing was installed.")
+            for info, rel in members:
+                dst = new_dir / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info) as src, open(dst, "wb") as fh:
+                    shutil.copyfileobj(src, fh)
+        bak = app_dir / PREVIOUS_DIR / re.sub(r"[^0-9A-Za-z.\-]", "_", old_version or "old")
+        if bak.exists():
+            shutil.rmtree(bak)
+        replaced = 0
+        for _info, rel in members:
+            cur = app_dir / rel
+            if cur.is_file():
+                (bak / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(cur, bak / rel)
+                replaced += 1
+    except Exception:
+        shutil.rmtree(base, ignore_errors=True)
+        raise
+    return {"new_dir": str(new_dir), "backup_dir": str(bak), "files": len(members), "replaced": replaced, "version": new_version}
+
+
+def restart_args(argv: list[str], port: int) -> list[str]:
+    """The running wizard's arguments for the restart: same options, the same port, no new browser tab
+    (``run_migrator_ui.bat`` adds ``--web`` itself)."""
+
+    out: list[str] = []
+    skip = False
+    for a in argv:
+        if skip:
+            skip = False
+            continue
+        if a in ("--port",):
+            skip = True
+            continue
+        if a.startswith("--port=") or a in ("--no-browser", "--web"):
+            continue
+        out.append(a)
+    return out + ["--port", str(int(port)), "--no-browser"]
+
+
+def _bat_arg(a: str) -> str:
+    a = a.replace("%", "%%").replace('"', "")
+    return f'"{a}"' if (not a or re.search(r"[\s&|<>^()]", a)) else a
+
+
+def helper_script(app_dir: Path, prep: dict[str, Any], pid: int, args: list[str]) -> str:
+    """The ``.bat`` that waits for this wizard to close, swaps the files and starts it again."""
+
+    app, new, bak = str(app_dir), prep["new_dir"], prep["backup_dir"]
+    pid = int(pid)
+    ver = re.sub(r"[^0-9A-Za-z.\-]", "", str(prep.get("version") or ""))
+    lines = [
+        "@echo off",
+        "setlocal",
+        "title VPX Migration Wizard update",
+        f'set "APP={app}"',
+        f'set "NEW={new}"',
+        f'set "BAK={bak}"',
+        'set "LOG=%APP%\\' + LOG_NAME + '"',
+        f'echo [%date% %time%] Installing VPX Migration Wizard {ver}. Waiting for the wizard to close... >> "%LOG%"',
+        "echo Installing VPX Migration Wizard " + ver + ". Please wait...",
+        "set /a WAITED=0",
+        ":wait",
+        f'tasklist /FI "PID eq {pid}" 2>nul | find " {pid} " >nul',
+        "if errorlevel 1 goto closed",
+        "set /a WAITED+=1",
+        "if %WAITED% GEQ 120 goto timeout",
+        "ping -n 2 127.0.0.1 >nul",
+        "goto wait",
+        ":timeout",
+        'echo [%date% %time%] The wizard did not close within 2 minutes: nothing was installed. >> "%LOG%"',
+        "goto start",
+        ":closed",
+        "ping -n 3 127.0.0.1 >nul",
+        'robocopy "%NEW%" "%APP%" /E /R:10 /W:3 /NFL /NDL /NJH /NJS /NP >> "%LOG%" 2>&1',
+        "if errorlevel 8 goto failed",
+        f'echo [%date% %time%] Installed {ver}. >> "%LOG%"',
+        'rmdir /s /q "%APP%\\' + UPDATE_DIR + '" >nul 2>&1',
+        "goto start",
+        ":failed",
+        'echo [%date% %time%] Copying the new files failed (a file may be in use, or blocked by antivirus). Putting the old version back. >> "%LOG%"',
+        'robocopy "%BAK%" "%APP%" /E /R:10 /W:3 /NFL /NDL /NJH /NJS /NP >> "%LOG%" 2>&1',
+        ":start",
+        'start "VPX Migration Wizard" /D "%APP%" "%APP%\\run_migrator_ui.bat" ' + " ".join(_bat_arg(a) for a in args),
+        "endlocal",
+        '(goto) 2>nul & del "%~f0"',
+    ]
+    return "\r\n".join(lines) + "\r\n"
+
+
+def launch_helper(script: str, temp_dir: Path | None = None, popen: Callable[..., Any] | None = None) -> Path:
+    """Write the helper into TEMP and start it in its own (minimised) window, detached from this one."""
+
+    import tempfile
+
+    d = temp_dir or Path(tempfile.gettempdir())
+    f = d / f"vpxwiz-update-{os.getpid()}.bat"
+    f.write_bytes(script.encode("mbcs" if os.name == "nt" else "utf-8", errors="replace"))
+    flags = 0x00000008 | 0x00000200 if os.name == "nt" else 0  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    (popen or subprocess.Popen)(["cmd", "/c", "start", "VPX Migration Wizard update", "/min", "cmd", "/c", str(f)],
+                                creationflags=flags, close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return f
 
 
 # --------------------------------------------------------------------------- self test
@@ -267,6 +450,61 @@ def self_test(core: Any) -> None:
         assert not list((base / "dl2").glob("*")) if (base / "dl2").exists() else True
         (base / "app" / "python").mkdir(parents=True)
         assert is_portable(base / "app") and not is_portable(base)
+        # git hash check for release-files downloads
+        gsha = hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()  # noqa: S324
+        assert download(dict(b2, git_sha=gsha), base / "dl5", opener=lambda u: _Resp(data)).read_bytes() == data
+        try:
+            download(dict(b2, git_sha="0" * 40), base / "dl6", opener=lambda u: _Resp(data))
+            raise AssertionError("wrong git hash accepted")
+        except OSError as exc:
+            assert "git hash" in str(exc)
+        # install & restart
+        app = base / "app"
+        for n in _NEEDED:
+            (app / n).write_text("old " + n, encoding="utf-8")
+        (app / "migrate_vpx109.ini").write_text("mine", encoding="utf-8")
+        (app / "python" / "python.exe").write_bytes(b"old-py")
+        assert install_blocker(app, windows=False).startswith("Install & restart works on Windows only")
+        assert install_blocker(app, windows=True) == ""
+        assert "inside a ZIP" in install_blocker(Path("C:/Users/x/AppData/Local/Temp/Temp1_vpxwiz.zip/vpxwiz"), windows=True)
+        zp = base / "new.zip"
+        with zipfile.ZipFile(zp, "w") as zf:
+            for n in _NEEDED:
+                zf.writestr(f"vpxwiz-9.9-portable/{n}", "new " + n)
+            zf.writestr("vpxwiz-9.9-portable/python/python.exe", b"new-py")
+            zf.writestr("vpxwiz-9.9-portable/vpx109_extra.py", "added")
+        pr = prepare(zp, app, "2026.12.23.75", "9.9")
+        nd, bk = Path(pr["new_dir"]), Path(pr["backup_dir"])
+        assert (nd / "migrate_vpx109.py").read_text() == "new migrate_vpx109.py" and (nd / "python" / "python.exe").read_bytes() == b"new-py"
+        assert (bk / "migrate_vpx109.py").read_text() == "old migrate_vpx109.py" and (bk / "python" / "python.exe").read_bytes() == b"old-py"
+        assert pr["files"] == 6 and pr["replaced"] == 5 and not (bk / "migrate_vpx109.ini").exists() and bk.name == "2026.12.23.75", pr
+        assert (app / "migrate_vpx109.py").read_text() == "old migrate_vpx109.py"  # nothing replaced until the wizard has closed
+        bad = base / "bad.zip"
+        with zipfile.ZipFile(bad, "w") as zf:
+            zf.writestr("x/../../evil.py", "x")
+        for z in (bad,):
+            try:
+                prepare(z, app, "a", "b")
+                raise AssertionError("bad ZIP accepted")
+            except OSError:
+                assert not (app / UPDATE_DIR).exists()
+        notwiz = base / "notwiz.zip"
+        with zipfile.ZipFile(notwiz, "w") as zf:
+            zf.writestr("top/readme.txt", "x")
+        try:
+            prepare(notwiz, app, "a", "b")
+            raise AssertionError("a ZIP that is not the wizard was accepted")
+        except OSError as exc:
+            assert "not a VPX Migration Wizard build" in str(exc)
+        ra = restart_args(["--web", "--port", "51234", "--config", "C:/my dir/x.ini", "--no-browser"], 8123)
+        assert ra == ["--config", "C:/my dir/x.ini", "--port", "8123", "--no-browser"], ra
+        pr = prepare(zp, app, "2026.12.23.75", "9.9")
+        bat = helper_script(app, pr, 4321, ra)
+        assert 'find " 4321 "' in bat and 'robocopy "%NEW%" "%APP%"' in bat and "if errorlevel 8 goto failed" in bat and bat.count("\r\n") > 20
+        assert '"C:/my dir/x.ini" --port 8123 --no-browser' in bat and "run_migrator_ui.bat" in bat, bat
+        calls: list[Any] = []
+        hf = launch_helper(bat, temp_dir=base, popen=lambda *a, **k: calls.append((a, k)))
+        assert hf.is_file() and calls and calls[0][0][0][:3] == ["cmd", "/c", "start"] and str(hf) in calls[0][0][0], calls
     print("vpx109_selfupdate self-test passed")
 
 
