@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.23.82
+
+- Health Check: once this session has a table scan (the scan on start, **Scan tables** or step 5), the page runs its read-only checks as it opens. **Run Checks (needed)** in yellow now only shows while there is no scan; before, it stayed yellow after the scan on start although every part was done.
+
 ## v2026.12.23.81
 
 - **Install & restart leaves one window.** The update helper waits for the old wizard's console window to close as well (and closes it after 15 seconds), so `run_migrator_ui.bat` is never replaced while that window still reads it. The new wizard starts minimised with `cmd /c`; before, `start` on the `.bat` left a window with an empty prompt in front of the browser. The helper's own window closes and deletes its file when done. This applies to updates started from this version on: after the update to this version, close any window left over by hand.

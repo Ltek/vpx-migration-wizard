@@ -1108,6 +1108,9 @@ BODY.settings = async (s, el, x) => {
   // Run Checks first, then every part in the order to work through it: the settings file itself (folders,
   // which file, clean-up), your screens, VPinballX.ini's fixes for them, the windows, then the tables
   const scanned = !!(S.steps.find(z => z.id === 'migrate') || {}).scanned;
+  // with this session's table scan in hand (the scan on start, Scan tables, step 5), the checks are read-only and
+  // quick: run them as the page is drawn, so Run Checks is only 'needed' while there is no scan
+  if (scanned && !CHECKS_AT) CHECKS_AT = new Date().toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
   el.innerHTML = `<div class="row" id="st-run" style="margin-top:0"><button id="st-check" class="${CHECKS_AT && scanned ? 'run-optional' : 'run-needed'}" title="${CHECKS_AT && scanned ? 'Checked at ' + esc(CHECKS_AT) + ': run again after a change' : 'Not run this session: needed to see what to fix'}">${CHECKS_AT && scanned ? 'Run Checks' : 'Run Checks (needed)'}</button>${scanned ? '<button type="button" id="st-rescan" class="btn-outline" title="Scan the tables again (as in step 5), then run the checks: for tables added or changed outside the wizard">Scan the tables again</button>' : ''}<span class="small muted">${CHECKS_AT
       ? `Checked at ${esc(CHECKS_AT)}. Each part below shows what it found; work down the page, in this order.`
       : 'Runs every check on this page, in the order to work through them: VPinballX.ini, the screens and windows, the table settings, the ScoreView layouts and the backglasses. Reads only; nothing changes until a fix is clicked.'}${scanned ? '' : ' <strong>No table scan yet since the wizard started:</strong> it scans the tables first (as in step 5, with the step 5 options), which takes a moment.'}</span></div>`
