@@ -1398,7 +1398,22 @@ def state_payload(core: Any, state: Any) -> dict[str, Any]:
         "layout": data.get("layout") or {},
         "layout_kind": lay.layout_from_paths(state.paths).kind,
         "current": data.get("ui", {}).get("current", ""),
+        "counts": _counts(state, data, steps),
     }
+
+
+def _counts(state: Any, data: dict[str, Any], steps: list[dict[str, Any]]) -> dict[str, int]:
+    """The status bar's numbers: tables migrated and audited, of all (without the ones left out)."""
+
+    mig = next((s for s in steps if s.get("id") == "migrate"), {})
+    total = int(mig.get("total") or 0) - len(mig.get("left_out") or [])
+    try:
+        rows = table_rows(state, data)
+    except Exception:  # noqa: BLE001
+        rows = []
+    audited = sum(1 for r in rows if (r.get("audit") or {}).get("status"))
+    return {"total": max(total, 0), "migrated": int(mig.get("migrated") or 0), "in109": len(rows), "audited": audited,
+            "tested": sum(1 for r in rows if r.get("result"))}
 
 
 # --------------------------------------------------------------------------- jobs
@@ -1617,6 +1632,59 @@ def medialoop_review(core: Any, state: Any) -> dict[str, Any]:
     return out
 
 
+_ONLINE_CACHE: dict[str, tuple[float, Any]] = {}
+
+
+def _cached(key: str, fn: Callable[[], Any], seconds: float = 6 * 3600, fresh: bool = False) -> Any:
+    """GitHub lookups at most every 6 hours (the API allows 60 an hour without an account)."""
+
+    hit = _ONLINE_CACHE.get(key)
+    if hit and not fresh and time.time() - hit[0] < seconds:
+        return hit[1]
+    val = fn()
+    _ONLINE_CACHE[key] = (time.time(), val)
+    return val
+
+
+def medialoop_online(fresh: bool = False) -> dict[str, Any]:
+    return _cached("medialoop", mloop.newest_online, fresh=fresh)
+
+
+def medialoop_install_newest(vpx_root: Path) -> dict[str, Any]:
+    info = medialoop_online(fresh=True)
+    if not info.get("url"):
+        raise ValueError(str(info.get("error") or "no MediaLoop build found on GitHub"))
+    res = mloop.install(vpx_root, mloop._get(info["url"], timeout=120))
+    res.setdefault("message", f"MediaLoop {res.get('version', '')} installed in {vpx_root}\\plugins\\medialoop.")
+    return res
+
+
+def _vkey(v: str) -> tuple[int, ...]:
+    return tuple(int(x) for x in re.findall(r"\d+", str(v or ""))) or (0,)
+
+
+def updates_status(core: Any, state: Any, fresh: bool = False) -> dict[str, Any]:
+    """The status bar's update line: VPX 10.9 and MediaLoop, installed and newest (GitHub, cached)."""
+
+    root = (state.paths.get("vpx109_root") or "").strip()
+    pi = mloop.plugin_info(Path(root) if root and Path(root).is_dir() else None)
+    out: dict[str, Any] = {"vpx": None, "medialoop": {"installed": pi.get("installed"), "version": pi.get("version", ""), "folder": pi.get("folder", ""),
+                                                      "newest": "", "newer": False, "error": ""}}
+    try:
+        on = medialoop_online(fresh)
+        out["medialoop"]["newest"] = str(on.get("version") or "")
+        out["medialoop"]["error"] = str(on.get("error") or "")
+        if on.get("version"):
+            out["medialoop"]["newer"] = (not pi.get("installed")) or _vkey(on["version"]) > _vkey(pi.get("version", ""))
+    except Exception as exc:  # noqa: BLE001 - offline: the bar says so
+        out["medialoop"]["error"] = str(exc)
+    try:
+        out["vpx"] = _cached("vpx-release", lambda: handle_post(state, "/api/guide/release-info", {}), fresh=fresh)
+    except Exception as exc:  # noqa: BLE001
+        out["vpx"] = {"error": str(exc)}
+    return out
+
+
 def handle_get(state: Any, path: str, query: dict[str, list[str]]) -> tuple[int, Any, str]:
     """``(status, payload, kind)``; kind is ``json`` or ``csv``."""
 
@@ -1731,6 +1799,8 @@ def observe_history(state: Any, path: str, res: Any) -> None:
 
 
 def handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
+    if path == "/api/guide/updates":
+        return updates_status(_core(), state, bool(body.get("fresh")))
     if path == "/api/guide/history":
         step = str(body.get("step") or "") or None
         h = history_of(state)
@@ -2026,7 +2096,7 @@ def _handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if path == "/api/guide/medialoop-review":
             return medialoop_review(core, state)
         if path == "/api/guide/medialoop-online":
-            return mloop.newest_online()
+            return medialoop_online(fresh=True)
         require_cabinet(state, path)
         if inst.running_blockers():
             raise ValueError("Close VPX first.")
@@ -2034,8 +2104,9 @@ def _handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
             root = (state.paths.get("vpx109_root") or "").strip()
             if not root or not Path(root).is_dir():
                 raise ValueError("VPX 10.9's folder is not known: install VPX 10.9 (step 4) first.")
-            info = mloop.newest_online()
-            return mloop.install(Path(root), mloop._get(info["url"], timeout=120))
+            res = medialoop_install_newest(Path(root))
+            _ONLINE_CACHE.pop("medialoop", None)
+            return res
         rv = medialoop_review(core, state)
         if path == "/api/guide/medialoop-global":
             g = rv.get("global")
@@ -2173,6 +2244,15 @@ def _handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
             log = inst.execute_install(core, plan, config_path=cfg, progress=progress)
             with state.lock:
                 lay_new = inst.layout_of(inputs, root)
+            # MediaLoop goes with every install and update of VPX 10.9 (the newest build from its release-files)
+            progress(0, 0, "Installing the MediaLoop plugin")
+            try:
+                ml = medialoop_install_newest(Path(lay_new.root))
+                log = list(log) + [ml["message"]] if isinstance(log, list) else log
+            except Exception as exc:  # noqa: BLE001 - VPX is installed; MediaLoop can be installed later
+                note = f"MediaLoop was not installed ({exc}): install it from the Health Check (DMD & FullDMD, MediaLoop)."
+                log = list(log) + [note] if isinstance(log, list) else log
+            with state.lock:
                 state.paths["vpx109_root"] = lay_new.root
                 state.paths["vpx109_pref_path"] = lay_new.pref_value
                 if not state.paths.get("dest_tables") or state.paths["dest_tables"] == core.DEFAULT_DEST_TABLES:

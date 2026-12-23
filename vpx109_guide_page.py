@@ -384,10 +384,29 @@ function drawSummary() {
   const lay = S.layout && S.layout.kind ? (S.layout.kind === 'unified' ? 'Unified' : 'Default') : (S.paths.vpx109_root ? (S.layout_kind === 'default' ? 'Default' : 'Unified') : '');
   drawMigWarn();
   drawPopWarn();
-  document.getElementById('summary-strip').innerHTML = '<span class="muted"><b>Choices so far</b></span>' +
-    item('Runs', st('cabinet').where_chosen ? WHERE[S.where] : '') + item('10.8 tables', p.source_tables) + item('Layout', lay) +
-    item('Install folder', p.vpx109_root) + item('10.9 tables', p.dest_tables) +
-    item('Popper', st('popper').state === 'done' ? st('popper').summary : '') + item('Audit after migration', cfg.audit_after ? 'on' : 'off');
+  const c = S.counts || {};
+  const frac = (n, of, what) => `<span class="${of && n < of ? 'warn' : of ? 'ok' : 'muted'}">${n || 0} of ${of || 0}</span>${what ? ` <span class="muted">${what}</span>` : ''}`;
+  const u = UPDATES || {}, v = u.vpx || {}, ml = u.medialoop || {};
+  const vpxBit = !v.installed_build && !v.installed ? '<span class="muted">not installed</span>'
+    : v.newer === true ? `<span class="warn">build ${esc(v.installed_build || v.installed)}: build ${esc(v.release_build)} is out</span> <button type="button" id="sb-vpx" class="small-btn run-needed">Update VPX</button>`
+    : `<span class="ok">build ${esc(v.installed_build || v.installed)}</span>${v.error ? ' <span class="muted">(could not check GitHub)</span>' : ''}`;
+  const vpxIn = !!(v.installed_build || v.installed);
+  const mlBit = !UPDATES ? '<span class="muted">checking\u2026</span>'
+    : !vpxIn && !ml.installed ? '<span class="muted">not installed (installed with VPX 10.9)</span>'
+    : ml.newer ? `<span class="warn">${ml.installed ? esc(ml.version) + ': ' + esc(ml.newest) + ' is out' : 'not installed'}</span> <button type="button" id="sb-ml" class="small-btn run-needed">${ml.installed ? 'Update' : 'Install'} MediaLoop</button>`
+    : ml.installed ? `<span class="ok">${esc(ml.version)}</span>` : `<span class="muted">not installed${ml.error ? ' (could not check GitHub)' : ''}</span>`;
+  document.getElementById('summary-strip').innerHTML = '<span class="muted"><b>Current status</b></span>' +
+    `<span><b>10.9:</b> ${lay ? esc(lay) : '<span class="muted">layout not set</span>'}${p.vpx109_root ? ' <code class="nw">' + esc(p.vpx109_root) + '</code>' : ''}${p.dest_tables ? ' &middot; tables <code class="nw">' + esc(p.dest_tables) + '</code>' : ''}</span>` +
+    `<span><b>Migrated:</b> ${frac(c.migrated, c.total)}</span>` +
+    `<span><b>Audited:</b> ${frac(c.audited, c.in109)}</span>` +
+    `<span><b>VPX:</b> ${vpxBit}</span>` +
+    `<span><b>MediaLoop:</b> ${mlBit}</span>`;
+  const bv = document.getElementById('sb-vpx'); if (bv) bv.addEventListener('click', () => downloadAndInstall(v));
+  const bm = document.getElementById('sb-ml'); if (bm) bm.addEventListener('click', () => guard(async () => {
+    if (!confirm(`${ml.installed ? 'Update' : 'Install'} MediaLoop ${ml.newest} in VPX's plugins folder? Close VPX first.`)) return;
+    const res = await api('/api/guide/medialoop-install', {}); banner(res.message || 'MediaLoop installed.', 'ok');
+    await refreshUpdates(true); MEDIALOOP_ONLINE = null; await render();
+  }));
 }
 /* ---------- what to do next ---------- */
 // where each To do item is on its step's page (by item order); the first selector found wins
@@ -509,7 +528,7 @@ async function render() {
   drawHistory();
   if (JOB_RUNNING) setJobRunning(true);  // the redrawn page's scan buttons stay off while a job runs
   else if (!RESUMED) { RESUMED = true; api('/api/job').then(j => { if (((j || {}).job || {}).status === 'running' && !JOB_RUNNING) legacyJob(async () => { await render(); }); }).catch(() => {}); }
-  if (!VPXUPD_CHECKED) { VPXUPD_CHECKED = true; checkVpxUpdate(); }
+  if (!VPXUPD_CHECKED) { VPXUPD_CHECKED = true; refreshUpdates(false); }
 }
 let RESUMED = false;
 // What each check found and why it changed (wizard-history.log): the entries for the step shown
@@ -558,7 +577,16 @@ function autoScanOnce() {
   });
 }  // after a reload: show a scan or migration that is still running
 // On start: is a newer VPX 10.9 build on GitHub than the installed one?
-let VPXUPD_CHECKED = false;
+let VPXUPD_CHECKED = false, UPDATES = null;
+// The status bar's VPX and MediaLoop versions (GitHub looked up at most every 6 hours, or now with fresh)
+async function refreshUpdates(fresh) {
+  UPDATES = await api('/api/guide/updates', {fresh: !!fresh}).catch(() => UPDATES || {});
+  const ml = (UPDATES || {}).medialoop || {};
+  if (ml.newest) MEDIALOOP_ONLINE = {version: ml.newest};  // the MediaLoop section shows the same newest build
+  if (S) drawSummary();
+  const sec = document.getElementById('st-medialoop');
+  if (sec && sec.firstChild && fresh !== 'quiet') drawMediaLoop(sec, await api('/api/guide/medialoop-review', {}).catch(e => ({ok: false, reason: e.message})));
+}
 function checkVpxUpdate() {
   api('/api/guide/release-info', {}).then(r => {
     const box = document.getElementById('vpxupd');
@@ -588,7 +616,7 @@ function downloadAndInstall(r) {
         return;
       }
       await api('/api/guide/install-execute', {root, zip_path: zip, verify: true, confirm: true});
-      watchJob(async () => { document.getElementById('vpxupd').innerHTML = ''; installPlan = null; await render(); banner(`Installed ${r.name || r.tag}.`, 'ok'); });
+      watchJob(async () => { document.getElementById('vpxupd').innerHTML = ''; installPlan = null; await refreshUpdates(true); await render(); banner(`Installed ${r.name || r.tag} (and the newest MediaLoop).`, 'ok'); });
     });
   });
 }
@@ -1033,7 +1061,7 @@ BODY.install = async (s, el, x) => {
       <div class="row"><button id="in-use-moved" class="primary">Use ${esc(s.moved_to)}</button><span class="small">Updates the wizard's folders; nothing is moved or installed. The Health Check (step 6) then checks the folders in VPinballX.ini.</span></div></div>`);
     el.querySelector('#in-use-moved').addEventListener('click', () => guard(async () => { await api('/api/guide/use-install', {root: s.moved_to}); banner('Now using ' + s.moved_to + '.', 'ok'); await render(); }));
   }
-  x.adv.innerHTML = `<p>VPX 10.9 for Windows is a ZIP, not an installer. The wizard unpacks it into the chosen layout. On an update it keeps the settings and tables and moves the replaced program files to <code>_previous</code>.</p>
+  x.adv.innerHTML = `<p>VPX 10.9 for Windows is a ZIP, not an installer. The wizard unpacks it into the chosen layout. On an update it keeps the settings and tables and moves the replaced program files to <code>_previous</code>. Every install and update also installs the newest <strong>MediaLoop</strong> plugin (it brings Popper's FullDMD media back on the DMD screen for tables without a PuP pack).</p>
     <p>Only <code>VPinballX-10.9.\u2026-windows-x64-Release.zip</code> (the BGFX 64-bit build) is accepted; the "Legacy" zips are the old editor builds. If the zip's SHA-256 does not match the one GitHub lists, the install stops.</p>`;
   el.querySelector('#in-change').addEventListener('click', e => { e.preventDefault(); gotoStep('layout'); });
   const go = el.querySelector('#in-go'), conf = el.querySelector('#in-confirm');
@@ -1057,7 +1085,7 @@ BODY.install = async (s, el, x) => {
   el.querySelector('#in-zip').addEventListener('input', () => { installPlan = null; x.below.querySelector('#in-plan').innerHTML = ''; paint(); });
   go.addEventListener('click', () => guard(async () => {
     await api('/api/guide/install-execute', Object.assign(payload(), {confirm:true}));
-    watchJob(async () => { await render(); });
+    watchJob(async () => { await refreshUpdates(true); await render(); });
   }));
   if (installPlan) renderInstallPlan(x.below.querySelector('#in-plan'));
   paint();
@@ -1415,16 +1443,13 @@ function drawMediaLoop(el, r) {
   const gap = `<p class="small" style="margin:0"><strong>The gap it fills:</strong> in 10.8, Popper showed each table's FullDMD video or image on the DMD screen and the DMD sat on top of it. VPX 10.9 draws the DMD screen itself, so that media is gone, unless the table has a PuP pack (the PuP plugin draws it, section above) or B2S backglass art.
       <strong>MediaLoop</strong>, a small VPX 10.9 plugin, brings it back for every other table: it loops the table's <code>medias\\(ScoreView)</code> file (Popper's FullDMD media) on the whole DMD screen, with the live DMD where the 10.8 <code>DmdDevice.ini</code> put it. It works whether the table is started from Popper or from VPX's own menu.</p>
     <p class="small muted" style="margin:4px 0 0">Not needed for: tables with a PuP pack on the DMD screen, tables whose DMD screen belongs to B2S art or their own <code>.nix</code> layout (MediaLoop steps aside), tables without a <code>(ScoreView)</code> file, and cabinets with a real DMD or no DMD screen.</p>`;
+  if (MEDIALOOP_ONLINE === null && UPDATES && (UPDATES.medialoop || {}).newest) MEDIALOOP_ONLINE = {version: UPDATES.medialoop.newest};
   const pi = r.plugin || {}, on = MEDIALOOP_ONLINE;
   const newer = on && on.version && (!pi.version || on.version.split('.').map(Number).join('.') !== pi.version.split('.').map(Number).join('.'));
   const plugRow = `<div class="tini"><div class="row tight" style="margin:0"><span><strong>MediaLoop plugin:</strong> ${pi.installed ? `installed, version ${esc(pi.version || '?')} <span class="small muted">(${esc(pi.folder)})</span>` : '<span class="warn">not installed</span>'}${on ? ` <span class="small muted">&middot; newest on GitHub: ${esc(on.version)}</span>` : ''}</span>
       <button type="button" id="ml-online" class="btn-outline small-btn">Check GitHub</button>
       ${on && (newer || !pi.installed) ? `<button type="button" id="ml-install" class="primary small-btn">${pi.installed ? 'Update' : 'Install'} MediaLoop ${esc(on.version)}</button>` : ''}</div>
       <div class="small muted" style="margin-top:4px">From the release-files branch of Ltek/vpx-medialoop, into VPX's <code>plugins\\medialoop</code>; an existing copy moves to <code>_previous</code>. Close VPX first.</div></div>`;
-  if (!pi.installed && MEDIALOOP_ONLINE === null) {  // not installed: look up the newest build once, for the Install button
-    MEDIALOOP_ONLINE = false;
-    api('/api/guide/medialoop-online', {}).then(o => { MEDIALOOP_ONLINE = o; drawMediaLoop(el, r); }).catch(() => {});
-  }
   if (!r.ok) { el.innerHTML = `<div class="decision">${head}${plugRow}<p class="small muted" style="margin:8px 0 0">${esc(r.reason || '')}</p></div>`; bindML(el, r); return; }
   if (!pi.installed) {
     const n = (r.fix || []).length + (r.good || []).length;
@@ -1473,9 +1498,9 @@ function bindML(el, r) {
   const all = el.querySelector('#ml-all'); if (all) all.addEventListener('click', () => { MEDIALOOP_SEL = new Set(fix.map(x => x.table)); drawMediaLoop(el, r); });
   const none = el.querySelector('#ml-none'); if (none) none.addEventListener('click', () => { MEDIALOOP_SEL = new Set(); drawMediaLoop(el, r); });
   const onl = el.querySelector('#ml-online');
-  if (onl) onl.addEventListener('click', () => guard(async () => { MEDIALOOP_ONLINE = await api('/api/guide/medialoop-online', {}); drawMediaLoop(el, r); }));
+  if (onl) onl.addEventListener('click', () => guard(async () => { MEDIALOOP_ONLINE = await api('/api/guide/medialoop-online', {}); drawMediaLoop(el, r); refreshUpdates('quiet'); }));
   const ins = el.querySelector('#ml-install');
-  if (ins) ins.addEventListener('click', () => guard(async () => { const res = await api('/api/guide/medialoop-install', {}); banner(res.message, 'ok'); await again(); }));
+  if (ins) ins.addEventListener('click', () => guard(async () => { const res = await api('/api/guide/medialoop-install', {}); banner(res.message, 'ok'); await again(); await refreshUpdates('quiet'); }));
   const gb = el.querySelector('#ml-global');
   if (gb) gb.addEventListener('click', () => guard(async () => { const res = await api('/api/guide/medialoop-global', {}); banner(res.message, 'ok'); await again(); }));
   const go = el.querySelector('#ml-go');
