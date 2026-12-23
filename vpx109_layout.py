@@ -74,7 +74,7 @@ class Vpx109Layout:
     root: str  # e.g. C:\vPinball ("" = not configured)
     pref_path: str  # unified: C:\vPinball\Settings\10.9; default: "" (= %APPDATA%\VPinballX\10.9)
     kind: str = "unified"
-    tables_dir: str = ""  # default layout only: the Tables folder the user chose
+    tables_dir: str = ""  # default layout: the Tables folder chosen; unified: set only when it is not <root>\Tables
 
     @property
     def configured(self) -> bool:
@@ -86,7 +86,7 @@ class Vpx109Layout:
 
     @property
     def tables(self) -> str:
-        if self.kind == "default":
+        if self.kind == "default" or self.tables_dir:
             return self.tables_dir
         return join_path(self.root, "Tables") if self.root else ""
 
@@ -161,7 +161,10 @@ def layout_from_values(root: Any = "", pref_path: Any = "", tables: Any = "") ->
         return Vpx109Layout(root=r, pref_path="", kind="default", tables_dir=str(tables or "").strip().strip('"'))
     if r and not p:
         p = default_pref_path(r)
-    return Vpx109Layout(root=r, pref_path=p)
+    # the unified layout keeps its Tables in the install folder, unless the 10.9 Tables folder was set elsewhere:
+    # then that is the folder (Popper's Games Folder and every check use it, never a <root>\Tables that is not there)
+    t = str(tables or "").strip().strip('"')
+    return Vpx109Layout(root=r, pref_path=p, tables_dir=t if t and r and not same_path(t, join_path(r, "Tables")) else "")
 
 
 def layout_from_args(args: Any) -> Vpx109Layout:

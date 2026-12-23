@@ -1313,6 +1313,11 @@ def self_test() -> None:
         assert p3.after["DirGamesShare"] == "\\\\arcade-pin\\vPinball\\VPinballX\\Tables" and p3.after["DirRomsShare"] == ""
         # health check: a correct row has no problems
         assert check_emulator(net, cab, cab_media)["problems"] == []
+        # the 10.9 Tables folder moved since the row was written (unified layout, Tables set elsewhere): Games
+        # Folder must follow it, and the Automatic run fixes it (it is the wizard's own row)
+        moved = lay.layout_from_values(cab.root, cab.pref_path, cab.root + "\\Tables2")
+        mv = {p["column"]: p for p in check_emulator(net, moved, cab_media)["problems"]}
+        assert mv["DirGames"]["should_be"] == cab.root + "\\Tables2" and mv["DirGames"]["fixable"], mv
         # the row as builds before 2026.12.20.33 wrote it on the user's cabinet
         con = sqlite3.connect(str(net))
         con.execute(
