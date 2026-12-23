@@ -1,5 +1,11 @@
 # Changelog
 
+## v2026.12.23.77
+
+- **DMD positions from dmddevice.ini (10.8)** no longer asks to migrate again the tables whose DMD sits on their FullDMD video (a PuP pack on the DMD screen, or a `(ScoreView)` file with MediaLoop installed). Migrating them again would write the DMD-sized window that squeezes the video. They are listed as **on its FullDMD video** (a filter of their own) and set up in the DMD & FullDMD sections instead.
+- **No scanning twice in a row.** **Prepare in step 5** and **Run Checks** scan only when this session has no scan yet or the last scan used other options; otherwise they use the scan you have. A scan is never started while another scan or migration runs (you get "already running" and its progress instead of an error). **Scan** in step 5 and **Scan the tables again** still always scan.
+- **Scan and migration progress is in the status bar at the top** on every step, with Cancel, not at the bottom of the window. It shows again after a page reload while the job is still running, and Run Checks, Scan the tables again and Scan are greyed out until it is done.
+
 ## v2026.12.23.76
 
 - **Check for wizard update** offers **Download, install & restart** (Windows). The wizard downloads the new ZIP and checks it (GitHub's SHA-256 for a release, the file's git hash for the release-files branch), unpacks it, and copies every file it replaces to `_previous\<your version>` in the wizard's folder. Then it closes, a small helper copies the new files in (with retries) and starts the wizard again on the same port, and the open page reloads by itself. If the copy fails (a file in use, antivirus), the old files are put back. What happened is in `vpxwiz-update.log` in the wizard's folder. Your progress, settings (`migrate_vpx109.ini`) and tables are kept.

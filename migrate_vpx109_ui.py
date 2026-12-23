@@ -953,6 +953,7 @@ class MigratorAppState:
                 "paths": dict(self.paths),
                 "path_meta": _describe_paths(self.paths, self.provenance),
                 "options": dict(self.options),
+                "scan_options": dict(getattr(self, "scan_options", None) or {}) if self.last_plans else None,
                 "has_browse": self.has_browse,
                 "job": dict(self.job),
                 "scan_summary": self._summary_payload(),
@@ -1007,6 +1008,7 @@ class MigratorAppState:
             for k in _default_options():
                 if k in options:
                     self.options[k] = options[k]
+            self._scan_options_pending = dict(self.options)
 
             args = self._build_args(self.paths, self.options, media_only=media_only, execute=False)
             try:
@@ -1175,6 +1177,7 @@ class MigratorAppState:
 
             with self.lock:
                 self.last_plans = plans
+                self.scan_options = dict(getattr(self, "_scan_options_pending", None) or self.options)  # the guide does not scan again for the same
                 self.last_size_estimate = size_est
                 self.last_dest = cabinet.dest
                 self.last_dmd_global = cabinet.dmddevice_global

@@ -228,11 +228,10 @@ PAGE = r"""<!doctype html>
   #banner.warn { display:block; background:#2d2610; border:1px solid var(--warn); }
   #banner.ok { display:block; background:#12301b; border:1px solid var(--ok); }
   h3 .scan-do { color:var(--warn); text-transform:none; letter-spacing:0; font-size:15px; margin-left:6px; vertical-align:middle; }
-  .jobinline { display:none; align-items:center; gap:10px; flex-wrap:wrap; margin:8px 0 0; padding:8px 12px; border:1px solid var(--border); border-radius:8px; background:var(--card); }
-  .jobinline progress { width:220px; }
   .spin { width:14px; height:14px; border:2px solid var(--border); border-top-color:var(--accent, #4aa3ff); border-radius:50%; animation:spin .8s linear infinite; }
   @keyframes spin { to { transform:rotate(360deg); } }
-  #jobbar { display:none; position:fixed; left:0; right:0; bottom:0; background:var(--card); border-top:1px solid var(--border); padding:10px 20px; z-index:5; }
+  #jobbar { display:none; align-items:center; gap:10px; flex-wrap:wrap; margin:6px 0 2px; padding:8px 12px; background:var(--card); border:1px solid var(--accent); border-radius:8px; }
+  #jobbar #jobmsg { flex:1 1 300px; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   progress { width:240px; }
   .nm { max-width:340px; }
   @media (max-width:640px) { body { padding:12px 10px 80px; } #wiz-top { margin:-12px -10px 10px; padding:8px 10px 4px; } .stepbtn { flex-basis:104px; min-width:104px; } #panel { padding:10px; } }
@@ -248,11 +247,11 @@ PAGE = r"""<!doctype html>
   <div id="summary-strip"></div>
   <div id="nextup"></div>
   <div id="vpxupd"></div><div id="migwarn"></div><div id="popwarn"></div>
+  <div id="jobbar" role="status" aria-live="polite"><span class="spin" aria-hidden="true"></span><span id="jobmsg"></span> <progress id="jobprog" max="100" value="0"></progress> <button id="jobcancel" class="small-btn">Cancel</button></div>
   <div id="banner"></div>
 </header>
 <section id="panel" aria-live="polite"></section>
 <div class="muted small" style="margin-top:8px">Progress is saved in <span id="statusfile"></span>.</div>
-<div id="jobbar"><span id="jobmsg"></span> <progress id="jobprog" max="100" value="0"></progress> <button id="jobcancel">Cancel</button></div>
 <script>
 const CSRF = "__CSRF__";
 let S = null;            // /api/guide/state
@@ -449,8 +448,11 @@ async function render() {
     CUR = S.steps.some(s => s.id === S.current) ? S.current : (S.steps.find(s => s.state !== 'done') || S.steps[0]).id;
   }
   drawBar(); drawSummary(); drawNextUp(); await drawPanel();
+  if (JOB_RUNNING) setJobRunning(true);  // the redrawn page's scan buttons stay off while a job runs
+  else if (!RESUMED) { RESUMED = true; api('/api/job').then(j => { if (((j || {}).job || {}).status === 'running' && !JOB_RUNNING) legacyJob(async () => { await render(); }); }).catch(() => {}); }
   if (!VPXUPD_CHECKED) { VPXUPD_CHECKED = true; checkVpxUpdate(); }
 }
+let RESUMED = false;  // after a reload: show a scan or migration that is still running
 // On start: is a newer VPX 10.9 build on GitHub than the installed one?
 let VPXUPD_CHECKED = false;
 function checkVpxUpdate() {
@@ -491,20 +493,31 @@ const OPT_GROUPS = __OPTGROUPS__;
 let MIG = {state:null, filter:'all', q:'', sel:new Set(), loaded:false, sort:'name'};
 
 async function migState() { MIG.state = await api('/api/state'); return MIG.state; }
-// host: an element on the page to show the progress in (next to the button that started the job); the bar at the
-// bottom of the window is used when there is none, or once the host is gone (another step was opened)
-function legacyJob(onDone, host) {
+// Start a table scan only when one is needed: never while one is running (its progress is shown instead), and not
+// again when this session's last scan already used these options (unless force).  'started' | 'skipped' | 'busy'
+async function startScan(st, opts, force) {
+  if ((st.job || {}).status === 'running') {
+    banner('A scan or migration is already running: its progress is in the bar at the top.', 'warn');
+    if (!JOB_RUNNING) legacyJob(async () => { await render(); });
+    return 'busy';
+  }
+  const scanned = !!(S.steps.find(z => z.id === 'migrate') || {}).scanned;
+  const last = st.scan_options || null;
+  const same = last && Object.keys(opts || {}).every(k => JSON.stringify(last[k]) === JSON.stringify(opts[k]));
+  if (!force && scanned && same) return 'skipped';
+  await api('/api/scan', {paths: st.paths, options: opts, media_only: false});
+  return 'started';
+}
+// A scan / migration started on any page: its progress shows in the status bar at the top (#jobbar)
+let JOB_RUNNING = false;
+function setJobRunning(on) {
+  JOB_RUNNING = on;
+  ['st-check', 'st-rescan', 'mig-scan'].forEach(id => { const b = document.getElementById(id); if (b) b.disabled = on; });
+}
+function legacyJob(onDone) {
   const bar = document.getElementById('jobbar'), msg = document.getElementById('jobmsg'), prog = document.getElementById('jobprog');
-  const inline = () => host && host.isConnected;
-  const show = (text, pct, total) => {
-    if (inline()) {
-      bar.style.display = 'none';
-      host.style.display = 'flex';
-      host.innerHTML = `<span class="spin" aria-hidden="true"></span><span class="small">${esc(text)}</span>${total ? `<progress max="100" value="${pct}"></progress>` : ''}<button type="button" class="btn-outline small-btn">Cancel</button>`;
-      host.querySelector('button').onclick = () => api('/api/cancel', {}).catch(() => {});
-    } else bar.style.display = 'block';
-  };
-  show('Starting\u2026', 0, 0);
+  bar.style.display = 'flex';
+  setJobRunning(true);
   clearInterval(jobTimer);
   const cancel = document.getElementById('jobcancel');
   cancel.onclick = () => api('/api/cancel', {}).catch(() => {});
@@ -514,10 +527,9 @@ function legacyJob(onDone, host) {
     msg.textContent = (job.message || '') + (job.current_item ? ' \u00b7 ' + job.current_item : '');
     prog.value = job.total ? Math.round(100 * job.current / job.total) : 0;
     prog.style.display = job.total ? 'inline-block' : 'none';
-    if (job.status === 'running') show(msg.textContent || 'Working\u2026', prog.value, job.total);
     if (job.status !== 'running') {
       clearInterval(jobTimer); bar.style.display = 'none';
-      if (inline()) { host.innerHTML = ''; host.style.display = 'none'; }
+      setJobRunning(false);
       cancel.onclick = () => api('/api/guide/job-cancel', {});
       if (job.status === 'error') banner(job.error || job.message || 'The job failed.', 'err');
       else if (job.status === 'cancelled') banner('Cancelled.', 'err');
@@ -681,7 +693,7 @@ async function drawMigrate(s, el, x) {
   })));
   el.querySelector('#mig-scan').addEventListener('click', () => guard(async () => {
     const o = readOptions(el, opts);
-    await api('/api/scan', {paths: st.paths, options: o, media_only: false});
+    if (await startScan(await migState(), o, true) === 'busy') return;
     MIG.sel = new Set(); MIG.loaded = false;
     legacyJob(async () => { await render(); });
   }));
@@ -1005,7 +1017,7 @@ BODY.settings = async (s, el, x) => {
   el.innerHTML = `<div class="row" id="st-run" style="margin-top:0"><button id="st-check" class="${CHECKS_AT && scanned ? 'run-optional' : 'run-needed'}" title="${CHECKS_AT && scanned ? 'Checked at ' + esc(CHECKS_AT) + ': run them again if you changed something' : 'Not run yet this session: run them to see what to fix'}">Run Checks</button>${scanned ? '<button type="button" id="st-rescan" class="btn-outline" title="Scan the tables again (as in step 5), then run the checks: for tables added or changed outside the wizard">Scan the tables again</button>' : ''}<span class="small muted">${CHECKS_AT
       ? `Checked at ${esc(CHECKS_AT)}. Each part below shows what it found; work down the page, in this order.`
       : 'Runs every check on this page, in the order to work through them: VPinballX.ini, your screens and windows, the table settings, the ScoreView layouts and the backglasses. Reads only; nothing changes until you click a fix.'}${scanned ? '' : ' <strong>No table scan yet since the wizard started:</strong> it scans your tables first (as in step 5, with your step 5 options), which takes a moment.'}</span></div>`
-    + '<div id="st-job" class="jobinline" role="status" aria-live="polite"></div><div id="st-folders"></div><div id="st-input"></div><div id="st-clean"></div>' + scrHtml
+    + '<div id="st-folders"></div><div id="st-input"></div><div id="st-clean"></div>' + scrHtml
     + '<div id="st-health"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-bright"></div><div id="st-tini"></div><div id="st-pupdmd"></div><div id="st-medialoop"></div><div id="st-nix"></div><div id="st-b2sart"></div>';
   x.below.innerHTML = '';
   const fitem = (s.items || []).find(i => (i.problems || []).length);
@@ -1071,14 +1083,16 @@ BODY.settings = async (s, el, x) => {
     // the table checks (DMD positions, backglass art) need this session's scan: scan first, as step 5 does
     const st = await migState();
     const ticked = MIG.sel.size;
-    await api('/api/scan', {paths: st.paths, options: st.options || {}, media_only: false});
+    const how = await startScan(st, st.options || {}, rescan);
+    if (how === 'busy') return;
+    if (how === 'skipped') { await finish(); return; }
     MIG.sel = new Set(); MIG.loaded = false;
     banner('Scanning your tables (reads only), then running the checks.', 'ok');
     legacyJob(async job => {
       if (job.status === 'done') await finish(ticked ? ` The scan cleared the ${ticked} table${ticked === 1 ? '' : 's'} you had ticked in step 5: tick ${ticked === 1 ? 'it' : 'them'} again there before you migrate.` : '');
       else await render();
-    }, q('#st-job'));
-  }).finally(() => { ['#st-check', '#st-rescan'].forEach(id => { const b = q(id); if (b && b.isConnected && !(document.getElementById('st-job') || {}).innerHTML) b.disabled = false; }); });
+    });
+  }).finally(() => { ['#st-check', '#st-rescan'].forEach(id => { const b = q(id); if (b && b.isConnected && !JOB_RUNNING) b.disabled = false; }); });
   q('#st-check').addEventListener('click', () => runChecks(false));
   const rs = q('#st-rescan'); if (rs) rs.addEventListener('click', () => runChecks(true));
 };
@@ -1206,19 +1220,19 @@ let DMDF = 'all', DMD_LAST = null, DMD_PENDING = null;  // the last DMD report; 
 function dmdHtml(d) {
   if (!d) return '';
   DMD_LAST = d;
-  const L = {migrated: ['ok', 'migrated'], check: ['warn', 'migrated, check the screen'], global: ['ok', 'covered by the global position'], kept: ['ok', 'kept on purpose'], b2s: ['ok', '3-screen B2S'], not: ['warn', 'not migrated']};
+  const L = {migrated: ['ok', 'migrated'], check: ['warn', 'migrated, check the screen'], global: ['ok', 'covered by the global position'], kept: ['ok', 'kept on purpose'], b2s: ['ok', '3-screen B2S'], not: ['warn', 'not migrated'], fulldmd: ['ok', 'on its FullDMD video']};
   const V = {migrate: ['stchip st-todo', 'Migrate again'], leave: ['stchip st-idle', 'Leave it'], check: ['stchip st-todo', 'Check on screen']};
   const c = d.counts || {}, f = d.in_file || {}, tm = c.to_migrate || 0;
   const todo = !d.scanned || tm > 0;
   const chip = !d.scanned ? SCAN_CHIP
     : todo ? '<span class="stchip st-todo" style="vertical-align:middle">To do</span>' : '<span class="stchip st-done" style="vertical-align:middle">Done</span>';
   const head = !d.scanned ? 'Run Checks scans your tables first, then shows what happened to each table\'s DMD position.'
-    : `${f.per_rom !== undefined ? `dmddevice.ini has ${f.per_rom} per-table position(s)${f.global ? ' and a global one' : ''}. ` : ''}${c.migrated || 0} migrated, ${c.check || 0} to check on screen, ${c.global || 0} covered by the global position, ${((c.kept || 0) + (c.b2s || 0))} 3-screen B2S, ${c.not || 0} not migrated.`;
+    : `${f.per_rom !== undefined ? `dmddevice.ini has ${f.per_rom} per-table position(s)${f.global ? ' and a global one' : ''}. ` : ''}${c.migrated || 0} migrated, ${c.check || 0} to check on screen, ${c.global || 0} covered by the global position, ${((c.kept || 0) + (c.b2s || 0))} 3-screen B2S, ${c.not || 0} not migrated${c.fulldmd ? `, ${c.fulldmd} on their FullDMD video (set up in DMD &amp; FullDMD below, not by migrating again)` : ''}.`;
   const rec = !d.scanned ? '' : tm
     ? `<div class="notice" style="margin:8px 0"><strong>Recommended: migrate ${tm} table${tm === 1 ? '' : 's'} again</strong> to carry ${tm === 1 ? 'its' : 'their'} 10.8 DMD position over${c.leave ? `; ${c.leave} other${c.leave === 1 ? ' is' : 's are'} fine as ${c.leave === 1 ? 'it is' : 'they are'}` : ''}.
-        <div class="row tight" style="margin-top:6px"><button type="button" id="dmd-prep" class="primary">Prepare ${tm === 1 ? 'it' : 'these ' + tm} in step 5</button><span class="small muted">Switches on Migrate DMD positions and Update existing 10.9 .ini / .nix files, scans, and ticks ${tm === 1 ? 'that table' : 'those tables'}. Nothing is written until you click Migrate there, and then only each table's [ScoreView].</span></div></div>`
+        <div class="row tight" style="margin-top:6px"><button type="button" id="dmd-prep" class="primary">Prepare ${tm === 1 ? 'it' : 'these ' + tm} in step 5</button><span class="small muted">Switches on Migrate DMD positions and Update existing 10.9 .ini / .nix files, scans the tables again if the last scan did not use those options, and ticks ${tm === 1 ? 'that table' : 'those tables'}. Nothing is written until you click Migrate there, and then only each table's [ScoreView].</span></div></div>`
     : `<p class="small ok" style="margin:8px 0">\u2713 Nothing to migrate again.${c.leave ? ` ${c.leave} table${c.leave === 1 ? '' : 's'} without a position ${c.leave === 1 ? 'is' : 'are'} fine as ${c.leave === 1 ? 'it is' : 'they are'} (see the reasons).` : ''}</p>`;
-  const pills = [['all', 'All', (d.rows || []).length], ['migrate', 'To migrate', tm], ['leave', 'Leave it', c.leave || 0], ['migrated', 'Migrated', c.migrated || 0], ['check', 'Check on screen', c.check || 0], ['global', 'Global position', c.global || 0], ['b2s', '3-screen B2S', (c.kept || 0) + (c.b2s || 0)]];
+  const pills = [['all', 'All', (d.rows || []).length], ['migrate', 'To migrate', tm], ['leave', 'Leave it', c.leave || 0], ['migrated', 'Migrated', c.migrated || 0], ['check', 'Check on screen', c.check || 0], ['global', 'Global position', c.global || 0], ['b2s', '3-screen B2S', (c.kept || 0) + (c.b2s || 0)], ['fulldmd', 'On the FullDMD video', c.fulldmd || 0]];
   const keep = x => DMDF === 'all' || (DMDF === 'migrate' || DMDF === 'leave' ? x.verdict === DMDF : x.status === DMDF || (DMDF === 'b2s' && x.status === 'kept'));
   return `<div class="decision"${todo ? ' style="border-color:var(--warn)"' : ''}><h3>DMD positions from dmddevice.ini (10.8) ${chip}</h3>
     <p class="small" style="margin:0">${head}</p>
@@ -1528,10 +1542,11 @@ function drawNix(el, r) {
     const o = Object.assign({}, st.options || {}, {migrate_dmd_positions: true, force_dmd_ini: true});
     await api('/api/guide/mig-options', {options: {migrate_dmd_positions: true, force_dmd_ini: true}});
     DMD_PENDING = new Set(want);
-    await api('/api/scan', {paths: st.paths, options: o, media_only: false});
+    const how = await startScan(st, o);
+    if (how === 'busy') return;
     MIG.sel = new Set(); MIG.loaded = false;
     await gotoStep('migrate');
-    legacyJob(async () => { await render(); });
+    if (how === 'started') legacyJob(async () => { await render(); });
   }));
   el.querySelectorAll('.dmdf').forEach(b => b.addEventListener('click', () => { DMDF = b.dataset.f; const y = window.scrollY; drawNix(el, r); window.scrollTo(0, y); }));
   const fx = el.querySelector('#nix-fix');
@@ -1882,7 +1897,7 @@ function groupsHtml(groups, q) {
 /* ---------- jobs ---------- */
 function watchJob(done) {
   const bar = document.getElementById('jobbar'), msg = document.getElementById('jobmsg'), prog = document.getElementById('jobprog');
-  bar.style.display = 'block';
+  bar.style.display = 'flex';
   clearInterval(jobTimer);
   const tick = async () => {
     let j; try { j = await api('/api/guide/job'); } catch (e) { return; }

@@ -1476,9 +1476,30 @@ def dmd_report(core: Any, state: Any) -> dict[str, Any]:
             dkeys = set(per_rom)
     except Exception:  # noqa: BLE001 - a report line only
         info = {}
+    tables = Path(state.paths.get("dest_tables") or "")
+    root = (state.paths.get("vpx109_root") or "").strip()
+    ml_on = bool(mloop.plugin_info(Path(root) if root and Path(root).is_dir() else None).get("installed"))
+
+    def fulldmd(plan: Any) -> str:  # what puts this table's DMD on its FullDMD video (Health Check, DMD & FullDMD)
+        dest = getattr(plan, "dest_dir", None)
+        if not dest or not tables.is_dir():
+            return ""
+        folder = tables / Path(dest).name
+        if not folder.is_dir():
+            return ""
+        names = [str(n) for n in (getattr(plan, "pup_dir", None) and Path(plan.pup_dir).name, getattr(plan, "rom", None), getattr(plan, "base_rom", None), getattr(plan, "pup_pack", None)) if n]
+        try:
+            pack, _e = pupdmd.find_pack(folder, names)
+            if pack is not None and core.inspect_pup_screens(pack).has_active_scoreview:
+                return "its PuP pack"
+        except Exception:  # noqa: BLE001 - a report line only
+            pass
+        return "MediaLoop" if ml_on and mloop.scoreview_media(folder) else ""
+
     return nixr.dmd_report(getattr(state, "last_plans", None) or [],
                            bool((getattr(state, "options", None) or {}).get("migrate_dmd_positions")), info,
-                           keys=dkeys, section_matches=core.ini_section_matches, placed_by_medialoop=core.medialoop_places_dmd)
+                           keys=dkeys, section_matches=core.ini_section_matches, placed_by_medialoop=core.medialoop_places_dmd,
+                           fulldmd=fulldmd)
 
 
 def b2s_art_review(core: Any, state: Any) -> dict[str, Any]:

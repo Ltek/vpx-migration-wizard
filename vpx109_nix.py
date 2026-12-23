@@ -402,7 +402,8 @@ def repair(tables: Path, ids: list[str], app_ini: Path | None, merge_ini_section
 
 def dmd_report(plans: list[Any], option_on: bool, in_file: dict[str, Any] | None = None, *,
                keys: set[str] | None = None, section_matches: Callable[..., bool] | None = None,
-               placed_by_medialoop: Callable[[Path], str] | None = None) -> dict[str, Any]:
+               placed_by_medialoop: Callable[[Path], str] | None = None,
+               fulldmd: Callable[[Any], str] | None = None) -> dict[str, Any]:
     """What happened to each table's 10.8 DMD position (``VPinMAME/DmdDevice.ini``), from the last scan.
 
     Every scanned table counts, migrated ones too (the scan deselects tables already in the 10.9 folder).
@@ -412,7 +413,11 @@ def dmd_report(plans: list[Any], option_on: bool, in_file: dict[str, Any] | None
     existed) shows as not migrated.
 
     ``{scanned, option_on, in_file, rows, counts}``; each row ``{table, rom, status, text}``, ``status`` one of
-    ``migrated``, ``check``, ``global``, ``kept``, ``b2s``, ``not``.
+    ``migrated``, ``check``, ``global``, ``kept``, ``b2s``, ``not``, ``fulldmd``.
+
+    ``fulldmd(plan)`` names what places the table's DMD on its FullDMD video (``"its PuP pack"``, ``"MediaLoop"``)
+    or ``""``: such a table is not to be migrated again for its DMD window (that window would squeeze the video),
+    it is set up in the Health Check's DMD & FullDMD sections (``fulldmd`` rows).
     """
 
     keys = keys or set()
@@ -468,9 +473,13 @@ def dmd_report(plans: list[Any], option_on: bool, in_file: dict[str, Any] | None
                                  if st in ("migrated", "check", "kept", "b2s") else (st, t) for st, t in found]
                     elif not dest.is_file() and getattr(tr, "status", "") == "":
                         found = [(st, t + " (planned: Migrate to write it)") if st in ("migrated", "check") else (st, t) for st, t in found]
+        who = fulldmd(plan) if fulldmd is not None and any(st == "not" for st, _ in found) else ""
+        if who:
+            found = [("fulldmd", f"Its DMD sits on its FullDMD video, placed by {who}: set it up in the Health Check's DMD & FullDMD sections, not by migrating it again (a DMD window would squeeze the video).")
+                     if st == "not" else (st, t) for st, t in found]
         for st, text in found:
             rows.append({"table": plan.stem, "rom": rom, "status": st, "text": text, **_verdict(st, text)})
-    counts = {k: sum(1 for r in rows if r["status"] == k) for k in ("migrated", "check", "global", "kept", "b2s", "not")}
+    counts = {k: sum(1 for r in rows if r["status"] == k) for k in ("migrated", "check", "global", "kept", "b2s", "not", "fulldmd")}
     counts["to_migrate"] = sum(1 for r in rows if r["verdict"] == "migrate")
     counts["leave"] = sum(1 for r in rows if r["verdict"] == "leave")
     to_migrate = sorted({r["table"] for r in rows if r["verdict"] == "migrate"}, key=str.casefold)
@@ -500,7 +509,7 @@ def _verdict(status: str, text: str) -> dict[str, str]:
 
 NIX_LABEL = {"ok": "fine", "warning": "shows part of it", "problem": "VPX ignores it", "unused": "never loaded"}
 DMD_LABEL = {"migrated": "migrated", "check": "migrated, check the screen", "global": "covered by the global position",
-             "kept": "kept on purpose (3-screen B2S)", "b2s": "3-screen B2S", "not": "not migrated"}
+             "kept": "kept on purpose (3-screen B2S)", "b2s": "3-screen B2S", "not": "not migrated", "fulldmd": "on its FullDMD video (DMD & FullDMD)"}
 
 
 def _report_rows(rev: dict[str, Any]) -> list[list[str]]:
@@ -581,6 +590,8 @@ def self_test(core: Any) -> None:
     assert "B2S DMD squeezed" in report_html(rv, "v") and "not migrated" in report_html(rv)
     d2 = dmd_report([_P("D", [], rom="goonies"), _P("E", [], rom="zzz")], True, keys={"goonies"})
     assert len(d2["rows"]) == 1 and d2["rows"][0]["status"] == "not" and "[goonies]" in d2["rows"][0]["text"], d2  # deselected (migrated) tables count
+    d3 = dmd_report([_P("B", ["DmdDevice.ini has per-ROM override (1,2); needs origin"])], False, fulldmd=lambda p: "MediaLoop")
+    assert d3["rows"][0]["status"] == "fulldmd" and not d3["to_migrate"] and d3["counts"]["fulldmd"] == 1, d3
     gen = core.render_nix_layout(1920, 1200, "./medias/(Nixie) KISS.png", (64, 700, 1792, 448), table_stem="KISS")
     r = check_text(gen)
     assert r["ok"] and [l["target"] for l in r["layouts"]][:2] == ["ScoreView", "ScoreView"], r  # the wizard's own files pass
