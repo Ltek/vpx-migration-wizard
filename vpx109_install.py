@@ -722,6 +722,18 @@ def execute_install(
             shutil.move(str(staging / top), str(dest))
             moved_new.append(dest)
         log.append(f"installed {len(plan.top_items)} items into {root}")
+        if plan.update:  # plugins the release does not ship (MediaLoop, ...) stay installed: copy them back
+            old_plug = next((d for c, d in moved_old if c.name.casefold() == "plugins"), None)
+            new_plug = root / "plugins"
+            if old_plug is not None and old_plug.is_dir() and new_plug.is_dir():
+                shipped = {x.name.casefold() for x in new_plug.iterdir()}
+                kept = []
+                for d in sorted(old_plug.iterdir()):
+                    if d.is_dir() and d.name.casefold() not in shipped:
+                        shutil.copytree(d, new_plug / d.name)
+                        kept.append(d.name)
+                if kept:
+                    log.append("kept plugins the release does not ship: " + ", ".join(kept))
     except (OSError, shutil.Error) as exc:
         for dest in moved_new:  # put the old program back so VPX still starts
             try:
@@ -1151,6 +1163,8 @@ def _run_checks(core: Any, base: Path) -> None:
     assert core.load_config_ini(cfg).vpx109["root"] == str(root)
 
     # update: Settings and Tables stay; the old program goes to _previous
+    (root / "plugins" / "medialoop").mkdir()
+    (root / "plugins" / "medialoop" / "plugin.cfg").write_bytes(b"ml")  # not in the release: must survive the update
     (root / "Tables" / "Game").mkdir(parents=True)
     (root / "Tables" / "Game" / "g.vpx").write_bytes(b"T")
     ini_before = (root / "Settings" / "10.9" / lay.INI_NAME).read_bytes()
@@ -1166,6 +1180,7 @@ def _run_checks(core: Any, base: Path) -> None:
     prev = root / "_previous" / "10.9.0-1-aaaaaaa"
     assert (prev / lay.EXE_NAME).read_bytes() == b"EXE1"
     assert (prev / "plugins" / "PUP" / "plugin.txt").read_bytes() == b"p1"
+    assert (root / "plugins" / "medialoop" / "plugin.cfg").read_bytes() == b"ml" and (root / "plugins" / "PUP" / "plugin.txt").read_bytes() == b"p2"
     assert (root / "Tables" / "Game" / "g.vpx").read_bytes() == b"T"
     assert (root / "Settings" / "10.9" / lay.INI_NAME).read_bytes() == ini_before
     assert (root / "assets" / "a.png").is_file()  # not in the new zip: moved nowhere, left alone

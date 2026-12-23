@@ -321,7 +321,8 @@ def place_plan(det: dict[str, Any], setup: dict[str, Any] | None, cp: configpars
         return out
     ups: dict[str, dict[str, str]] = {"Player": {"PlayfieldDisplay": pf["vpx_id"]}}
     out["fulldmd"] = None
-    out["medialoop"] = _get(cp, "Plugin.MediaLoop", "Enable") == "1"
+    # MediaLoop switched on, or installed (the wizard keeps it on): the DMD screen is then never the small window
+    out["medialoop"] = _get(cp, "Plugin.MediaLoop", "Enable") == "1" or bool((det or {}).get("medialoop_installed"))
     for o in want:
         m = by_out[o]
         ups[o] = {f"{o}Output": "1", f"{o}Display": m["vpx_id"], f"{o}FullScreen": "1",

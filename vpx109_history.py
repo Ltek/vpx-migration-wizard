@@ -112,8 +112,18 @@ class History:
                 self.entries = self.entries[-KEEP:]
                 self._save()
                 word = {"first": "open (first check)", "needs": "NEEDS ATTENTION", "changed": "CHANGED", "resolved": "resolved"}
-                self._write([f"{e['at']}  {label}: {word[e['kind']]}: {e['key']}" + (f": {e['text']}" if e["text"] and e["text"] != e["key"] else "")
-                             + (f"  [{cause}]" if cause else "") for e in new])
+                # many items with the same finding (one setting behind 100 tables): one line naming them all
+                groups: dict[tuple[str, str], list[dict[str, str]]] = {}
+                for e in new:
+                    groups.setdefault((e["kind"], e["text"]), []).append(e)
+                lines = []
+                for (kind, text), es in groups.items():
+                    tail = f"  [{cause}]" if cause else ""
+                    if len(es) > 5:
+                        lines.append(f"{es[0]['at']}  {label}: {word[kind]}: {len(es)} items: {text}: " + ", ".join(x["key"] for x in es) + tail)
+                    else:
+                        lines += [f"{x['at']}  {label}: {word[kind]}: {x['key']}" + (f": {x['text']}" if x["text"] and x["text"] != x["key"] else "") + tail for x in es]
+                self._write(lines)
             return new
 
     def recent(self, step: str | None = None, limit: int = 60) -> list[dict[str, str]]:
@@ -251,4 +261,8 @@ def self_test(core: Any = None) -> None:
                                                "current": {"Priority.PUP": "10"}, "needs_fix": True}]}}
         assert items_for("/api/check-vpx109-ini", ini) == ("ini-fixes", {"ScoreView": "[ScoreView] Priority.PUP is '10', wanted '45'"})
         assert items_for("/api/guide/unknown", {}) is None
+        many = {f"T{i}": "VPinballX.ini makes the DMD screen a window" for i in range(8)}
+        h2.observe("medialoop", "MediaLoop", "settings", {})
+        h2.observe("medialoop", "MediaLoop", "settings", many)
+        assert "8 items: VPinballX.ini makes the DMD screen a window: T0, T1" in (Path(td) / LOG_NAME).read_text(encoding="utf-8")
     print("vpx109_history self-test passed")

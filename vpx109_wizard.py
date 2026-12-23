@@ -1724,6 +1724,10 @@ def updates_status(core: Any, state: Any, fresh: bool = False) -> dict[str, Any]
     return out
 
 
+def core_values(ini: Path) -> dict[str, dict[str, str]]:
+    return _core().read_ini_values(ini)
+
+
 def medialoop_auto(state: Any, ml: dict[str, Any], root: str) -> str:
     """The wizard keeps MediaLoop installed and current by itself (VPX 10.9 may have been installed without it):
     once per session, on the vPin, when VPX 10.9 is there and not running, and GitHub has a newer build.
@@ -1743,6 +1747,14 @@ def medialoop_auto(state: Any, ml: dict[str, Any], root: str) -> str:
         msg = f"MediaLoop {ml.get('newest')} could not be installed by itself ({exc}): use Install MediaLoop in the status bar."
     else:
         msg = (f"MediaLoop updated by itself: {was} -> {res.get('version')}" if was else f"MediaLoop {res.get('version')} installed by itself") + f" in {root}\\plugins\\medialoop."
+        try:  # and switched on (Enable = 1, its ScoreView priority), as the MediaLoop section would
+            ini = settings_ini(state)
+            if ini is not None and ini.is_file():
+                g = mloop.global_plan(core_values(ini))
+                if g.get("needs"):
+                    msg += " " + mloop.apply_global(ini, g["updates"], _core().merge_ini_section)
+        except Exception as exc:  # noqa: BLE001
+            msg += f" (switch it on in the MediaLoop section: {exc})"
     try:
         history_of(state).observe("medialoop-install", "MediaLoop plugin", "settings", {"auto": msg})
     except Exception:  # noqa: BLE001
@@ -2018,6 +2030,8 @@ def _handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         if ini is None or not ini.is_file():
             raise ValueError("No VPinballX.ini yet: install VPX 10.9 and start it once.")
         det = disp.detect(core, state)
+        _r = (state.paths.get("vpx109_root") or "").strip()
+        det["medialoop_installed"] = bool(mloop.plugin_info(Path(_r) if _r and Path(_r).is_dir() else None).get("installed"))
         plan = disp.place_plan(det, load_status(state).get("settings", {}).get("display"), disp._read_ini(ini))
         plan["ini"] = str(ini)
         if path.endswith("-plan") or not plan["ok"]:

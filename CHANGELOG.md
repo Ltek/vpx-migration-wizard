@@ -2,6 +2,13 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.23.90
+
+- **Updating VPX 10.9 keeps MediaLoop (and any other plugin the release does not ship).** The update moved VPX's whole `plugins` folder to `_previous`, MediaLoop with it, so after an update MediaLoop was gone and the checks turned yellow. Plugins the new release does not carry are now copied back into the new `plugins` folder (the install log names them).
+- **Place the windows never brings back the small DMD window while MediaLoop is installed.** It went by `[Plugin.MediaLoop] Enable = 1` only, so with MediaLoop missing or switched off it wrote the 10.8 DMD-sized window again, which squeezes every FullDMD video. Installed now counts too.
+- When the wizard installs or updates MediaLoop by itself, it also switches it on (`Enable = 1`, `Priority.MediaLoop = 35`).
+- History log: many items with the same finding (one VPinballX.ini setting behind 100 tables) are one line naming them all.
+
 ## v2026.12.23.89
 
 - **The wizard keeps MediaLoop installed and current by itself**, not only when it installs VPX: VPX 10.9 may have been installed before the wizard. Once per session, on the vPin, when VPX 10.9 is there and not running and GitHub has a newer MediaLoop (or it is missing), the wizard installs it (the old copy moves to `_previous`), says so at the top and records it in the history. While VPX is running, or on a remote or backup run, the status bar keeps its **Install / Update MediaLoop** button instead.
