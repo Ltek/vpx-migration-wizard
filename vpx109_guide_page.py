@@ -170,8 +170,11 @@ PAGE = r"""<!doctype html>
   button { background:var(--btn); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:7px 13px; cursor:pointer; font:inherit; }
   button:hover { border-color:var(--accent); }
   button.primary { background:#1f6feb; border-color:#1f6feb; }
-  button.run-needed { background:#238636; border-color:#2ea043; color:#fff; font-weight:600; }
-  button.run-needed:hover:not(:disabled) { background:#2ea043; }
+  button.run-needed { background:var(--warn); border-color:var(--warn); color:#0d1117; font-weight:700; animation:runglow 2s ease-in-out infinite; }
+  button.run-needed:hover:not(:disabled) { filter:brightness(1.08); }
+  button.run-needed:disabled { animation:none; }
+  @keyframes runglow { 0%, 100% { box-shadow:0 0 0 0 rgba(240,193,75,0); } 50% { box-shadow:0 0 10px 3px rgba(240,193,75,.55); } }
+  @media (prefers-reduced-motion: reduce) { button.run-needed { animation:none; } }
   button.run-optional { background:transparent; border-color:var(--ok); color:var(--ok); }
   button.run-optional:hover:not(:disabled) { background:rgba(86,211,100,.12); }
   button.dl-new, button.btn-green { background:transparent; border-color:var(--ok); color:var(--ok); font-weight:600; }
@@ -285,6 +288,19 @@ const fmt = n => { let v = Number(n)||0; for (const u of ['B','KB','MB','GB','TB
 
 /* ---------- wizard frame: step bar, panel, summary strip ---------- */
 const STATE_LABEL = {done:'Done', todo:'To do', attention:'Check', changed:'Needs review'};
+// Status after a run: yellow when something on the page needs attention, green when nothing does.  A part needs
+// attention when it has a yellow border or a To do / Needs a table scan / Check chip.
+function attentionCount(root) {
+  return [...(root || document.getElementById('panel')).querySelectorAll('.decision')].filter(d =>
+    /var\(--warn\)/.test(d.getAttribute('style') || '') || d.querySelector(':scope > h3 .stchip.st-todo')).length;
+}
+function statusBanner(head, n, what, yellowTail, greenTail, extra) {
+  const b = document.getElementById('banner');
+  const tail = extra ? ' ' + esc(extra) : '';
+  if (n) { b.className = 'warn'; b.innerHTML = `<strong>${esc(head)}: ${n} ${esc(what)}${n === 1 ? ' needs' : ' need'} attention.</strong> ${esc(yellowTail || 'Marked yellow below.')}${tail}`; }
+  else { b.className = 'ok'; b.innerHTML = `<strong>${esc(head)}: nothing needs attention.</strong>${greenTail ? ' ' + esc(greenTail) : ''}${tail}`; }
+  window.scrollTo({top: 0, behavior: 'smooth'});
+}
 // the chip of a part that needs this session's table scan, and what to do, in bold beside it
 const SCAN_CHIP = '<span class="stchip st-todo" style="vertical-align:middle">Needs a table scan</span> <strong class="scan-do">Click Run Checks at the top</strong>';
 const stepNo = id => S.steps.findIndex(x => x.id === id) + 1;
@@ -411,7 +427,7 @@ async function drawPanel() {
   const note = panel.querySelector('#man-note');
   note.value = s.manual ? s.summary.replace(/^Done \(by you\):?\s*/, '').replace(/\.$/, '') : '';
   const again = panel.querySelector('#chg-again');
-  if (again) again.addEventListener('click', () => guard(async () => { await render(); banner('Checked again.', 'ok'); }));
+  if (again) again.addEventListener('click', () => guard(async () => { await render(); const n = attentionCount(); statusBanner('Re-checked', n, n === 1 ? 'section' : 'sections'); }));
   const man = panel.querySelector('#man');
   man.addEventListener('change', () => guard(async () => { await api('/api/guide/manual-done', {id:s.id, value:man.checked, note:note.value}); await render(); }));
   note.addEventListener('blur', () => { if (man.checked) guard(async () => { await api('/api/guide/manual-done', {id:s.id, value:true, note:note.value}); await render(); }); });
@@ -576,7 +592,11 @@ async function drawFolders(el) {
   el.querySelector('#f-disc').addEventListener('click', () => guard(async () => {
     const r = await api('/api/discover', {scan_root: el.querySelector('#f-root').value.trim()});
     MIG.state = Object.assign(MIG.state || {}, r); MIG.state.path_meta = r.path_meta;
-    banner('Auto-Discover finished. Check each folder.', 'ok'); await render();
+    await render();
+    const pm = MIG.state.path_meta || {}, skipPop = !!((S.steps.find(x => x.id === 'popper') || {}).skip);
+    const miss = Object.keys(pm).filter(k => pm[k].primary && !pm[k].exists && !(skipPop && ['source_popper_db', 'source_popper_media', 'source_pupvideos'].includes(k))).length;
+    if (miss) { const b = document.getElementById('banner'); b.className = 'warn'; b.innerHTML = `<strong>Auto-Discover complete: ${miss} folder${miss === 1 ? '' : 's'} not found.</strong> Marked below; set ${miss === 1 ? 'it' : 'them'} by hand.`; }
+    else { const b = document.getElementById('banner'); b.className = 'ok'; b.innerHTML = '<strong>Auto-Discover complete: all folders found.</strong> Check they are the right ones.'; }
   }));
   el.querySelectorAll('input[data-key]').forEach(inp => inp.addEventListener('change', () => guard(async () => {
     const r = await api('/api/guide/set-paths', {paths: {[inp.dataset.key]: inp.value}});
@@ -695,7 +715,13 @@ async function drawMigrate(s, el, x) {
     const o = readOptions(el, opts);
     if (await startScan(await migState(), o, true) === 'busy') return;
     MIG.sel = new Set(); MIG.loaded = false;
-    legacyJob(async () => { await render(); });
+    legacyJob(async job => {
+      await render();
+      if (job.status !== 'done') return;
+      const ts = ((await migState()).tables || []);
+      const n = ts.filter(t => (t.tags || []).includes('action-needed') || (t.missing || []).length).length;
+      statusBanner('Scan complete', n, n === 1 ? 'table' : 'tables', 'USER ACTION NEEDED or Missing; marked yellow below.', 'Tick the tables to migrate, then Migrate.');
+    });
   }));
   const rs = el.querySelector('#mig-reset');
   if (rs) rs.addEventListener('click', () => guard(async () => { await api('/api/reset-scan', {}); MIG.sel = new Set(); await render(); }));
@@ -761,7 +787,14 @@ function drawResults(el, st) {
   el.querySelector('#r-go').addEventListener('click', () => guard(async () => {
     if (!confirm(`Migrate ${MIG.sel.size} table(s) now (${st.options.mode || 'copy'})? Your 10.8 tables stay where they are.`)) return;
     await api('/api/execute', {stems: [...MIG.sel]});
-    legacyJob(async job => { MIG.loaded = false; if (job.status === 'done') banner(job.message || 'Migration finished.', 'ok'); await render(); });
+    const did = [...MIG.sel];
+    legacyJob(async job => {
+      MIG.loaded = false; await render();
+      if (job.status !== 'done') return;
+      const ts = ((await migState()).tables || []).filter(t => did.includes(t.stem));
+      const n = ts.filter(t => (t.tags || []).includes('action-needed') || (t.tags || []).includes('errors') || (t.missing || []).length).length;
+      statusBanner('Migration complete', n, n === 1 ? 'table' : 'tables', 'Marked yellow below.', `${did.length} table${did.length === 1 ? '' : 's'} migrated. Next: Health Check (step ${stepNo('settings')}).`);
+    });
   }));
 }
 
@@ -1014,7 +1047,7 @@ BODY.settings = async (s, el, x) => {
   // Run Checks first, then every part in the order to work through it: the settings file itself (folders,
   // which file, clean-up), your screens, VPinballX.ini's fixes for them, the windows, then the tables
   const scanned = !!(S.steps.find(z => z.id === 'migrate') || {}).scanned;
-  el.innerHTML = `<div class="row" id="st-run" style="margin-top:0"><button id="st-check" class="${CHECKS_AT && scanned ? 'run-optional' : 'run-needed'}" title="${CHECKS_AT && scanned ? 'Checked at ' + esc(CHECKS_AT) + ': run them again if you changed something' : 'Not run yet this session: run them to see what to fix'}">Run Checks</button>${scanned ? '<button type="button" id="st-rescan" class="btn-outline" title="Scan the tables again (as in step 5), then run the checks: for tables added or changed outside the wizard">Scan the tables again</button>' : ''}<span class="small muted">${CHECKS_AT
+  el.innerHTML = `<div class="row" id="st-run" style="margin-top:0"><button id="st-check" class="${CHECKS_AT && scanned ? 'run-optional' : 'run-needed'}" title="${CHECKS_AT && scanned ? 'Checked at ' + esc(CHECKS_AT) + ': run again after a change' : 'Not run this session: needed to see what to fix'}">${CHECKS_AT && scanned ? 'Run Checks' : 'Run Checks (needed)'}</button>${scanned ? '<button type="button" id="st-rescan" class="btn-outline" title="Scan the tables again (as in step 5), then run the checks: for tables added or changed outside the wizard">Scan the tables again</button>' : ''}<span class="small muted">${CHECKS_AT
       ? `Checked at ${esc(CHECKS_AT)}. Each part below shows what it found; work down the page, in this order.`
       : 'Runs every check on this page, in the order to work through them: VPinballX.ini, your screens and windows, the table settings, the ScoreView layouts and the backglasses. Reads only; nothing changes until you click a fix.'}${scanned ? '' : ' <strong>No table scan yet since the wizard started:</strong> it scans your tables first (as in step 5, with your step 5 options), which takes a moment.'}</span></div>`
     + '<div id="st-folders"></div><div id="st-input"></div><div id="st-clean"></div>' + scrHtml
@@ -1077,7 +1110,8 @@ BODY.settings = async (s, el, x) => {
       PUPDMD_SEL = null;
       MEDIALOOP_SEL = null;
       await render();
-      banner('Checks done: each part below shows what it found.' + (note || ''), 'ok');
+      const n = attentionCount();
+      statusBanner('Checks complete', n, n === 1 ? 'section' : 'sections', 'Marked yellow below; work down from the top.', '', (note || '').trim());
     };
     if (scanned && !rescan) { await finish(); return; }
     // the table checks (DMD positions, backglass art) need this session's scan: scan first, as step 5 does
@@ -1089,7 +1123,7 @@ BODY.settings = async (s, el, x) => {
     MIG.sel = new Set(); MIG.loaded = false;
     banner('Scanning your tables (reads only), then running the checks.', 'ok');
     legacyJob(async job => {
-      if (job.status === 'done') await finish(ticked ? ` The scan cleared the ${ticked} table${ticked === 1 ? '' : 's'} you had ticked in step 5: tick ${ticked === 1 ? 'it' : 'them'} again there before you migrate.` : '');
+      if (job.status === 'done') await finish(ticked ? ` The scan cleared the ${ticked} table${ticked === 1 ? '' : 's'} ticked in step 5: tick ${ticked === 1 ? 'it' : 'them'} again before migrating.` : '');
       else await render();
     });
   }).finally(() => { ['#st-check', '#st-rescan'].forEach(id => { const b = q(id); if (b && b.isConnected && !JOB_RUNNING) b.disabled = false; }); });
@@ -1914,7 +1948,7 @@ function watchJob(done) {
   jobTimer = setInterval(tick, 700); tick();
 }
 document.getElementById('jobcancel').addEventListener('click', () => api('/api/guide/job-cancel', {}));
-document.getElementById('btn-recheck-all').addEventListener('click', () => guard(render));
+document.getElementById('btn-recheck-all').addEventListener('click', () => guard(async () => { await render(); const n = attentionCount(); statusBanner('Re-checked', n, n === 1 ? 'section' : 'sections'); }));
 document.getElementById('btn-self-update').addEventListener('click', () => guard(async () => {
   const b = document.getElementById('banner');
   b.className = 'ok'; b.textContent = 'Checking GitHub for a newer VPX Migration Wizard...';

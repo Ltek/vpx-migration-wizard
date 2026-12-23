@@ -1,5 +1,11 @@
 # Changelog
 
+## v2026.12.23.79
+
+- **Status after a run says whether action is needed**, yellow when something does and green when nothing does: after **Run Checks** ("Checks complete: 3 sections need attention. Marked yellow below; work down from the top." / "Checks complete: nothing needs attention."), a scan and a migration in step 5 (counting the tables with USER ACTION NEEDED, errors or Missing), **Auto-Discover** (folders not found), and **Re-check everything** / **Check again**. A section counts when it has a yellow border or a To do, Needs a table scan or Check chip.
+- **Run Checks** is yellow with a soft glow and reads **Run Checks (needed)** while the checks have not run this session (or there is no table scan); green outline once they have. The glow is off when Windows is set to reduce animations.
+- The wizard installs MediaLoop 2026.12.23.7 from the MediaLoop section (its message at game start is now off by default).
+
 ## v2026.12.23.78
 
 - **Missing ROM** is no longer reported for original / custom tables whose `cGameName` PinMAME happens to know (in `gamelist.txt` or `VPMAlias.txt`) but whose script never starts PinMAME: no `LoadVPM`, no `VPinMAME`, no `Controller.GameName`, no PinMAME hardware script (for example Rambo, which only uses `core.vbs` / `controller.vbs` for B2S, FlexDMD and its high scores). Comments are ignored for this check.
