@@ -402,7 +402,9 @@ function drawSummary() {
     `<span><b>Migrated:</b> ${frac(c.migrated, c.total)}</span>` +
     `<span><b>Audited:</b> ${frac(c.audited, c.in109)}</span>` +
     `<span><b>VPX:</b> ${vpxBit}</span>` +
-    `<span><b>MediaLoop:</b> ${mlBit}</span>`;
+    `<span><b>MediaLoop:</b> ${mlBit}</span>` +
+    ((S.paths_check && (S.paths_check.warn + S.paths_check.bad) > 0) ? `<span><b>Paths:</b> <span class="${S.paths_check.bad ? 'err' : 'warn'}" title="${esc((S.paths_check.titles || []).join('\n'))}">${S.paths_check.warn + S.paths_check.bad} to look at</span> <button type="button" id="sb-paths" class="small-btn">Show</button></span>` : '');
+  const bp = document.getElementById('sb-paths'); if (bp) bp.addEventListener('click', () => guard(async () => { RECHECK.open = true; RECHECK.items = null; await gotoStep('layout'); }));
   const bv = document.getElementById('sb-vpx'); if (bv) bv.addEventListener('click', () => downloadAndInstall(v));
   const bm = document.getElementById('sb-ml'); if (bm) bm.addEventListener('click', () => guard(async () => {
     if (!confirm(`${ml.installed ? 'Update' : 'Install'} MediaLoop ${ml.newest} in VPX's plugins folder? Close VPX first.`)) return;
@@ -981,7 +983,7 @@ const splitRoot = p => { const t = (p || '').trim().replace(/[\\\/]+$/, ''); con
 const joinRoot = v => { const b = (v.base || '').trim().replace(/[\\\/]+$/, ''); const n = (v.sub || '').trim().replace(/^[\\\/]+|[\\\/]+$/g, '');
   return v.make && n ? b + '\\' + n : (v.base || '').trim(); };
 /* Recheck all drive paths and path settings (step 3): a read-only list; each fix is its own button and asks first */
-const RECHECK = {items:null, summary:null, note:'', busy:false, keep:new Set(), plan:null};
+const RECHECK = {items:null, summary:null, note:'', busy:false, keep:new Set(), plan:null, open:false};
 const recheckHtml = () => `<div class="decision" id="rc-box"><div class="row tight" style="margin:0"><button type="button" class="btn-outline" id="rc-run">Recheck all drive paths and path settings</button>
   <span class="small muted">Reads only. Nothing changes until you click a fix.</span></div><div id="rc-out"></div></div>`;
 const rcPaint = el => {
@@ -999,8 +1001,10 @@ const rcPaint = el => {
       <button type="button" class="btn-outline small-btn rc-keep" data-i="${i}">Keep it as it is</button></div>` : ''}
     ${RECHECK.plan && RECHECK.plan.i === i ? `<pre class="small" style="white-space:pre-wrap">${esc(RECHECK.plan.text)}</pre><button type="button" class="btn-outline small-btn rc-popper-go">Change Popper's database (a backup is made first)</button>` : ''}</div>`;
   const n = todo.length;
-  out.innerHTML = `<p class="small" style="margin:8px 0 2px"><strong>${n ? n + ' thing' + (n === 1 ? '' : 's') + ' to look at' : 'Everything matches'}</strong>${RECHECK.summary ? `, ${RECHECK.summary.ok || 0} checks fine` : ''}.</p>`
-    + todo.map(row).join('') + (rest.length ? `<details class="small"><summary>All other checks (${rest.length})</summary>${rest.map(row).join('')}</details>` : '');
+  const head = `${n ? n + ' thing' + (n === 1 ? '' : 's') + ' to look at' : 'Everything matches'}${RECHECK.summary ? ', ' + (RECHECK.summary.ok || 0) + ' checks fine' : ''}`;
+  out.innerHTML = `<details id="rc-det" class="small" style="margin-top:8px"${RECHECK.open || n ? ' open' : ''}><summary><strong>Path check: ${head}</strong></summary>`
+    + todo.map(row).join('') + (rest.length ? `<details class="small"><summary>All other checks (${rest.length})</summary>${rest.map(row).join('')}</details>` : '') + '</details>';
+  const det = out.querySelector('#rc-det'); if (det) det.addEventListener('toggle', () => { RECHECK.open = det.open; });
   out.querySelectorAll('.rc-keep').forEach(b => b.addEventListener('click', () => { RECHECK.keep.add(RECHECK.items[+b.dataset.i].id); rcPaint(el); }));
   out.querySelectorAll('.rc-fix').forEach(b => b.addEventListener('click', () => guard(() => rcFix(el, +b.dataset.i))));
   const go = out.querySelector('.rc-popper-go');
@@ -1027,7 +1031,7 @@ const rcFix = async (el, i) => {
     RECHECK.plan = {i, text:r.text || '', digest:r.digest}; rcPaint(el);
   }
 };
-const rcBind = el => { const b = el.querySelector('#rc-run'); if (b) b.addEventListener('click', () => guard(() => rcRun(el))); rcPaint(el); };
+const rcBind = el => { const b = el.querySelector('#rc-run'); if (b) b.addEventListener('click', () => { RECHECK.open = true; guard(() => rcRun(el)); }); rcPaint(el); if (RECHECK.open && !RECHECK.items && !RECHECK.busy) guard(() => rcRun(el)); };
 BODY.layout = async (s, el, x) => {
   const det = await api('/api/guide/layout-detect', {});
   // the layout chosen in the wizard, else the one the saved settings describe (an install made before the wizard)

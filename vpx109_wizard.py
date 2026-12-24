@@ -1399,6 +1399,32 @@ def fix_install_root(core: Any, state: Any, data: dict[str, Any]) -> str:
     return note
 
 
+def light_paths_check(state: Any, data: dict[str, Any]) -> dict[str, Any]:
+    """The cheap, read-only part of the path recheck, for every refresh: the saved install folder, another VPX 10.9
+    copy, the Tables folder, the launcher and the 10.8 folders.  Not Popper's database, shares or free space
+    (those are the button's).  Findings go to the history once, and again when they clear."""
+
+    out: dict[str, Any] = {"warn": 0, "bad": 0, "titles": []}
+    if where_runs(data) != "cabinet":
+        return out
+    layout = lay.layout_from_paths(state.paths)
+    if not layout.root:
+        return out
+    try:
+        items = recheck.scan(layout, state.paths)
+    except Exception:  # noqa: BLE001 - a check must never break the page
+        return out
+    todo = [i for i in items if i["status"] in ("warn", "bad")]
+    out["warn"] = sum(1 for i in todo if i["status"] == "warn")
+    out["bad"] = sum(1 for i in todo if i["status"] == "bad")
+    out["titles"] = [i["title"] for i in todo[:3]]
+    try:
+        history_of(state).observe("paths", "Folders and paths", "layout", {i["id"]: i["title"] for i in todo})
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
 def state_payload(core: Any, state: Any) -> dict[str, Any]:
     data = load_status(state)
     choose.restore(state, data)
@@ -1427,6 +1453,7 @@ def state_payload(core: Any, state: Any) -> dict[str, Any]:
         "status_file": " and ".join(str(x) for x in status_paths(state)),
         "zip_path": _existing_file(data.get("steps", {}).get("install_zip", {}).get("path", "")),
         "installed_version": _installed_version(state),
+        "paths_check": light_paths_check(state, data),
         "vpx_build": vpx_build_number(state.paths),
         "rc_build": pmove.RC_BUILD,
         "beta_brightness": beta_brightness((lay.layout_from_paths(state.paths).settings_dir or Path("/nonexistent")) / lay.INI_NAME)
@@ -3113,9 +3140,12 @@ def self_test(core: Any) -> None:
             assert "items" in rc5, rc5
             rcb = {i["id"]: i for i in rc5["items"]}
             assert rcb["install"]["status"] == "ok" and rcb["launcher"]["fix"]["kind"] == "write-launcher", rc5
+            pc0 = state_payload(core, st5)["paths_check"]  # every refresh runs the light part
+            assert pc0["warn"] >= 1 and any("VPinballX.cmd" in t for t in pc0["titles"]), pc0
             wl = handle_post(st5, "/api/guide/paths-recheck-launcher", {})
             assert (old_root / inst.LAUNCHER_NAME).is_file() and "wrote" in wl["message"], wl
             assert {i["id"]: i for i in handle_post(st5, "/api/guide/paths-recheck", {})["items"]}["launcher"]["status"] == "ok"
+            assert state_payload(core, st5)["paths_check"]["warn"] == 0
             (old_root / inst.MARKER_NAME).write_text('{"version": "10.9.0-7328-01908a0fb"}', encoding="utf-8")
             p5b = {x["id"]: x for x in state_payload(core, st5)["steps"]}
             assert p5b["install"]["state"] in ("todo", "changed") and "Build 7328 is installed" in p5b["install"]["items"][-1]["hint"], p5b["install"]

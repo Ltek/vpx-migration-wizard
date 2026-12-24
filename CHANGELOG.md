@@ -2,6 +2,12 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.24.95
+
+- **The path check runs by itself, lightly.** On every refresh the wizard now does the cheap, read-only part of the path recheck (the saved install folder, another VPX 10.9 copy, the Tables folder, `VPinballX.cmd`, the 10.8 folders). When something is off, the **Current status** bar shows **Paths: N to look at** with a **Show** button that opens Step 3 with the list. Popper's database, network shares, drives and free space are still only checked by the **Recheck all drive paths and path settings** button.
+- **Step 3 stays short:** the list is one folded line, "Path check: N things to look at", open when something needs a look.
+- Findings are written to the history log once, and again when they clear.
+
 ## v2026.12.24.94
 
 - **Step 3: Recheck all drive paths and path settings.** A button at the top of Step 3, there even while the layout is locked. It only reads, then lists what no longer fits, one item each, and every item has its own button (and **Keep it as it is**):
