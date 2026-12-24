@@ -2,6 +2,16 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.24.94
+
+- **Step 3: Recheck all drive paths and path settings.** A button at the top of Step 3, there even while the layout is locked. It only reads, then lists what no longer fits, one item each, and every item has its own button (and **Keep it as it is**):
+  - **Another VPX 10.9 in another folder** (for example the saved folder is `C:\vPinball` but the tables, settings and a second copy are in `C:\vPinball\VPinballX`): shows each copy's build, table folders and settings file, with **Use <folder>**.
+  - **A Unified Tables folder that is not `<install folder>\Tables`**, with the same fix when the tables sit under another copy.
+  - **`VPinballX.cmd` missing or pointing elsewhere** in the install folder: **Write VPinballX.cmd** (a launcher you wrote yourself is left alone).
+  - **The 10.8 folders and Popper's database** (drive letters change after a remount), the drive of the 10.8 and 10.9 tables, and the free space.
+  - **Popper's 10.9 emulator** against the layout (the launch script's program and `-PrefPath`, Launch EXE Folder, Games Folder): **Review the Popper fix** shows the before and after, and changes the database (backup first) only when you confirm.
+- Checks run on the vPin only; from a remote or backup run the button says so.
+
 ## v2026.12.24.93
 
 - **Step 3 says where VPX goes, and can create the folder.** The **Top-level folder** field is now **Path to install Visual Pinball into** (the Default layout's **Program folder** too). Under it, a **Create a new folder in this path** checkbox opens **Name of the folder to create** (the suggestion is `VPinballX`). A line under the fields states the result: "Visual Pinball 10.9 will be installed in `C:\vPinball\VPinballX` (the wizard creates this folder)." With the box off, VPX goes into the path itself. A layout saved earlier shows its saved folder as the path with the box off, so nothing changes for it.

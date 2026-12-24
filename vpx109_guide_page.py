@@ -980,6 +980,54 @@ const splitRoot = p => { const t = (p || '').trim().replace(/[\\\/]+$/, ''); con
   if (i < 0) return {base:t, sub:''}; let b = t.slice(0, i); if (/^[A-Za-z]:$/.test(b)) b += '\\'; return {base:b, sub:t.slice(i + 1)}; };
 const joinRoot = v => { const b = (v.base || '').trim().replace(/[\\\/]+$/, ''); const n = (v.sub || '').trim().replace(/^[\\\/]+|[\\\/]+$/g, '');
   return v.make && n ? b + '\\' + n : (v.base || '').trim(); };
+/* Recheck all drive paths and path settings (step 3): a read-only list; each fix is its own button and asks first */
+const RECHECK = {items:null, summary:null, note:'', busy:false, keep:new Set(), plan:null};
+const recheckHtml = () => `<div class="decision" id="rc-box"><div class="row tight" style="margin:0"><button type="button" class="btn-outline" id="rc-run">Recheck all drive paths and path settings</button>
+  <span class="small muted">Reads only. Nothing changes until you click a fix.</span></div><div id="rc-out"></div></div>`;
+const rcPaint = el => {
+  const out = el.querySelector('#rc-out'); if (!out) return;
+  if (RECHECK.busy) { out.innerHTML = '<p class="small muted" style="margin:8px 0 0">Checking...</p>'; return; }
+  if (RECHECK.note) { out.innerHTML = `<p class="small" style="margin:8px 0 0">${esc(RECHECK.note)}</p>`; return; }
+  if (!RECHECK.items) { out.innerHTML = ''; return; }
+  const ic = {ok:'\u2713', warn:'\u26A0', bad:'\u2717', info:'\u2022'}, cls = {ok:'ok', warn:'warn', bad:'err', info:'muted'};
+  const all = RECHECK.items.map((it, i) => ({it, i}));
+  const todo = all.filter(x => (x.it.status === 'warn' || x.it.status === 'bad') && !RECHECK.keep.has(x.it.id));
+  const rest = all.filter(x => !todo.includes(x));
+  const row = ({it, i}) => `<div class="small" style="margin:6px 0"><span class="${cls[it.status]}">${ic[it.status]}</span> <strong>${esc(it.area)}:</strong> ${esc(it.title)}
+    ${it.detail ? `<div class="muted">${esc(it.detail)}</div>` : ''}
+    ${(it.status === 'warn' || it.status === 'bad') && !RECHECK.keep.has(it.id) ? `<div class="row tight" style="margin:4px 0 0">${it.fix ? `<button type="button" class="btn-outline small-btn rc-fix" data-i="${i}">${esc(it.fix.label)}</button>` : ''}
+      <button type="button" class="btn-outline small-btn rc-keep" data-i="${i}">Keep it as it is</button></div>` : ''}
+    ${RECHECK.plan && RECHECK.plan.i === i ? `<pre class="small" style="white-space:pre-wrap">${esc(RECHECK.plan.text)}</pre><button type="button" class="btn-outline small-btn rc-popper-go">Change Popper's database (a backup is made first)</button>` : ''}</div>`;
+  const n = todo.length;
+  out.innerHTML = `<p class="small" style="margin:8px 0 2px"><strong>${n ? n + ' thing' + (n === 1 ? '' : 's') + ' to look at' : 'Everything matches'}</strong>${RECHECK.summary ? `, ${RECHECK.summary.ok || 0} checks fine` : ''}.</p>`
+    + todo.map(row).join('') + (rest.length ? `<details class="small"><summary>All other checks (${rest.length})</summary>${rest.map(row).join('')}</details>` : '');
+  out.querySelectorAll('.rc-keep').forEach(b => b.addEventListener('click', () => { RECHECK.keep.add(RECHECK.items[+b.dataset.i].id); rcPaint(el); }));
+  out.querySelectorAll('.rc-fix').forEach(b => b.addEventListener('click', () => guard(() => rcFix(el, +b.dataset.i))));
+  const go = out.querySelector('.rc-popper-go');
+  if (go) go.addEventListener('click', () => guard(async () => {
+    const r = await api('/api/guide/popper-apply', {confirm:true, digest:RECHECK.plan.digest});
+    RECHECK.plan = null; banner(r.message || 'Popper changed.', 'ok'); await rcRun(el); }));
+};
+const rcRun = async el => {
+  RECHECK.busy = true; rcPaint(el);
+  try { const r = await api('/api/guide/paths-recheck', {}); RECHECK.items = r.items; RECHECK.summary = r.summary; RECHECK.note = r.note || ''; }
+  finally { RECHECK.busy = false; rcPaint(el); }
+};
+const rcFix = async (el, i) => {
+  const it = RECHECK.items[i], f = it.fix;
+  if (f.kind === 'use-install') {
+    if (!confirm('Make the wizard use ' + f.root + ' as the VPX 10.9 install folder?\n\nNothing is moved or deleted; only the wizard\'s saved folder changes.')) return;
+    await api('/api/guide/use-install', {root:f.root}); banner('Now using ' + f.root + '.', 'ok'); await rcRun(el); await render();
+  } else if (f.kind === 'write-launcher') {
+    if (!confirm(f.label + ' in ' + f.root + '?')) return;
+    const r = await api('/api/guide/paths-recheck-launcher', {}); banner(r.message, 'ok'); await rcRun(el);
+  } else if (f.kind === 'popper') {
+    const r = await api('/api/guide/popper-plan', {});
+    if (!r.can_auto) { banner('Not automatic: ' + (r.reason || 'change it in Popper\'s setup.'), 'warn'); return; }
+    RECHECK.plan = {i, text:r.text || '', digest:r.digest}; rcPaint(el);
+  }
+};
+const rcBind = el => { const b = el.querySelector('#rc-run'); if (b) b.addEventListener('click', () => guard(() => rcRun(el))); rcPaint(el); };
 BODY.layout = async (s, el, x) => {
   const det = await api('/api/guide/layout-detect', {});
   // the layout chosen in the wizard, else the one the saved settings describe (an install made before the wizard)
@@ -1002,6 +1050,7 @@ BODY.layout = async (s, el, x) => {
     const warn = S.installed_version ? 'VPX 10.9 is already installed in ' + laySaved.root + '. Changing the layout now points the wizard at a different VPX folder: it does not move the install. Unlock anyway?' : '';
     el.innerHTML = lockedBox('layout', 'Layout', `<strong>${KIND_LABEL[laySaved.kind]}</strong>: program in <code>${esc(laySaved.root)}</code>${laySaved.kind === 'default' && laySaved.tables ? `, tables in <code>${esc(laySaved.tables)}</code>` : ''}`, warn);
     el.insertAdjacentHTML('beforeend', whyBox(det));
+    el.insertAdjacentHTML('afterbegin', recheckHtml()); rcBind(el);
     bindLocks(el);
     return;
   }
@@ -1015,6 +1064,7 @@ BODY.layout = async (s, el, x) => {
     <div id="lay-status" class="small"></div>` + whyBox(det);
   x.adv.innerHTML = `<div id="lay-preview"></div>
     <p class="small">Unified is not the old "legacy" layout VPX discourages: every table still gets its own folder and settings stay per VPX version. If VPX 10.9 is already installed, choosing another layout does not move it; the next install goes to the new folders.</p>`;
+  el.insertAdjacentHTML('afterbegin', recheckHtml()); rcBind(el);
   const fields = el.querySelector('#lay-fields');
   const drawFields = () => {
     if (!LAYOUT.kind) { fields.innerHTML = '<p class="muted small">Click a box to choose. The suggested one fits what the wizard found on this PC (what it found is under Details).</p>'; return; }

@@ -40,6 +40,7 @@ import vpx109_iniclean as iniclean
 import vpx109_install as inst
 import vpx109_layout as lay
 import vpx109_popper as pop
+import vpx109_recheck as recheck
 import vpx109_selfupdate as selfup
 import vpx109_history as hist
 
@@ -181,6 +182,7 @@ CABINET_ONLY_ACTIONS = {
     "/api/guide/medialoop-global": "Changing VPinballX.ini",
     "/api/guide/medialoop-install": "Installing MediaLoop",
     "/api/guide/install-execute": "Installing VPX 10.9",
+    "/api/guide/paths-recheck-launcher": "Writing VPinballX.cmd",
     "/api/guide/popper-apply": "Changing Popper's database",
     "/api/guide/popper-hide-old": "Hiding the old Popper emulator",
     "/api/guide/popper-move": "Moving tables between Popper emulators",
@@ -1968,6 +1970,23 @@ def _handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         save_status(core, state, data)
         persist_layout_config(core, state)
         return {"check": res, "state": state_payload(core, state)}
+    if path == "/api/guide/paths-recheck":
+        sd = load_status(state)
+        if where_runs(sd) != "cabinet":
+            return {"items": [], "summary": {}, "note": "The folders are checked on the vPin itself. Run the wizard there (step 1) to recheck them."}
+        layout = lay.layout_from_paths(state.paths)
+        try:
+            lchk = choose.check(core, state, layout.kind, layout.root, layout.tables if layout.kind == "default" else "")
+        except Exception:  # noqa: BLE001 - one failing check must not hide the others
+            lchk = None
+        pchk = popper_check(state.paths, sd["steps"], local=True)
+        items = recheck.scan(layout, state.paths, layout_check=lchk, popper=pchk)
+        return {"items": items, "summary": recheck.summary(items), "note": ""}
+    if path == "/api/guide/paths-recheck-launcher":
+        layout = lay.layout_from_paths(state.paths)
+        if layout.kind != "unified" or not layout.root or not Path(layout.exe).is_file():
+            raise ValueError("The launcher belongs in the Unified install folder, next to VPinballX_BGFX64.exe.")
+        return {"ok": True, "message": inst.write_launcher(layout)}
     if path == "/api/guide/use-install":
         new_root = str(body.get("root") or "").strip()
         if not new_root or not (Path(new_root) / lay.EXE_NAME).is_file():
@@ -3089,6 +3108,14 @@ def self_test(core: Any) -> None:
             p5 = {x["id"]: x for x in state_payload(core, st5)["steps"]}
             assert p5["install"]["state"] == "done", p5["install"]
             assert vpx_build_number(st5.paths) == 7447
+            # the recheck lists the saved folders; a missing launcher is its own item with its own fix
+            rc5 = handle_post(st5, "/api/guide/paths-recheck", {})
+            assert "items" in rc5, rc5
+            rcb = {i["id"]: i for i in rc5["items"]}
+            assert rcb["install"]["status"] == "ok" and rcb["launcher"]["fix"]["kind"] == "write-launcher", rc5
+            wl = handle_post(st5, "/api/guide/paths-recheck-launcher", {})
+            assert (old_root / inst.LAUNCHER_NAME).is_file() and "wrote" in wl["message"], wl
+            assert {i["id"]: i for i in handle_post(st5, "/api/guide/paths-recheck", {})["items"]}["launcher"]["status"] == "ok"
             (old_root / inst.MARKER_NAME).write_text('{"version": "10.9.0-7328-01908a0fb"}', encoding="utf-8")
             p5b = {x["id"]: x for x in state_payload(core, st5)["steps"]}
             assert p5b["install"]["state"] in ("todo", "changed") and "Build 7328 is installed" in p5b["install"]["items"][-1]["hint"], p5b["install"]
