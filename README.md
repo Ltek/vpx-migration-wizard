@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>Move your Visual Pinball X 10.8 vPin to VPX 10.9, in a few mins, without breaking 10.8</strong><br>
-  A browser wizard for Windows vPins (cabinet or desktop), with or without PinUP Popper: install 10.9, migrate every table, test them, and know when 10.8 can go.
+  A browser wizard for Windows vPins (cabinet or desktop): install 10.9, migrate every table, set up **both front-ends** (VPX 10.9's own, and PinUP Popper if you use it), test every table, and know when 10.8 can go.
 </p>
 
 <p align="center">
@@ -23,6 +23,7 @@
 ### ✨ Highlights
 
 - 🧭 **A 9-step wizard** across the top of the page: each step says what to do, ticks itself off when it's done, and remembers where you are for the days or weeks the move takes
+- 🖥️ **Both front-ends, migrated and configured for you**: **VPX 10.9's own front-end** (every table in its own folder with its media, your Tables folder listed in `VPinballX.ini`, the backglass, DMD and topper windows placed on your monitors) and **PinUP Popper, if it is installed** (the 10.9 emulator added with the right launch script and paths, and your tables moved to it). No Popper? One tick skips its step
 - 🛡️ **10.8 keeps working** the whole time: nothing in 10.8 is moved or changed, and Popper can launch both versions
 - 📦 **Installs VPX 10.9 for you** from the official release ZIP (downloads it from GitHub and checks its SHA-256)
 - 🩺 **Health Check** for your screen setup (1 to 4 screens, real DMD or not): places the backglass, DMD and topper windows on the right monitors, with fixes marked Recommended, Optional or Not needed, and a clean-up of old settings
@@ -30,7 +31,7 @@
 - 🟦 **ScoreView and DMD review**: finds `.nix` layouts VPX 10.9 would ignore and B2S DMDs that would be squeezed, repairs them after a backup, and shows what happened to every `DmdDevice.ini` position from 10.8 (exportable as CSV or HTML)
 - 🎰 **Migrates every table into its own folder** the 10.9 way: ROMs, saves, high scores, backglass, PuP packs, colorization, DMD positions and Popper media
 - 🔗 **Hardlinks** when 10.8 and 10.9 are on one NTFS drive: 176 tables take almost no extra space
-- 🖥️ **PinUP Popper** step: the 10.9 emulator added for you after a backup, and the tables you tick moved to it with their media, playlists and play counts (no rescan, no duplicates). Tables with an Alt Launch EXE stay on 10.8, and the step shows **MORE** while tables are left to move
+- 🕹️ **PinUP Popper** step (only if you use Popper): the 10.9 emulator added for you after a backup, and the tables you tick moved to it with their media, playlists and play counts (no rescan, no duplicates). Tables with an Alt Launch EXE stay on 10.8, and the step shows **MORE** while tables are left to move
 - ✅ **Test checklist** for every table: played in 10.9, Pass / Fail, problem boxes with hints, notes, VPX 10.9's own audit, and every audit log in one ZIP for an AI to analyze
 - 🧹 **Ready to remove 10.8?** A read-only check that says what still depends on 10.8 and what is safe to delete
 
@@ -128,8 +129,8 @@ Most of it is hands-off:
 | 3 | **Choose your layout** | **Default** (VPX's own) or **Unified** (program, settings and tables under one folder). |
 | 4 | **Install VPX 10.9** | Unpacks the release ZIP into your layout; can download it from GitHub and checks its SHA-256. |
 | 5 | **Migrate tables** | Scans every 10.8 table, shows what each needs, and migrates them (Hardlink, Copy or Move). |
-| 6 | **Health Check** | Reads your screens from Windows and Popper, places the windows, checks `VPinballX.ini` for that setup and fixes it (with a backup), and reviews the ScoreView layouts and DMD positions. |
-| 7 | **PinUP Popper** | Everything Popper: checks that Popper can see VPX 10.9's keys, adds the 10.9 emulator and checks every path in it, and moves the tables you tick to it, with their media, playlists and play counts. |
+| 6 | **Health Check** | Reads your screens from Windows (and from Popper, if installed), places the windows for VPX 10.9's own front-end and for Popper, checks `VPinballX.ini` for that setup and fixes it (with a backup), and reviews the ScoreView layouts and DMD positions. |
+| 7 | **PinUP Popper** | Only if you use Popper (skipped with one tick if you don't). Everything Popper: checks that Popper can see VPX 10.9's keys, adds the 10.9 emulator and checks every path in it, and moves the tables you tick to it, with their media, playlists and play counts. |
 | 8 | **Table Audit & Testing** | The checklist for each table, the after-migration checklist, the audit, and the audit report grouped by cause. |
 | 9 | **Ready to remove 10.8?** | The read-only check of what still depends on 10.8. |
 
@@ -173,7 +174,7 @@ lists each missing table with the reason. A table you don't want in 10.9 can be 
 |---|---|
 | A **Windows** vPin (cabinet or desktop) with **VPX 10.8** (or older) | the tables to migrate |
 | The **VPX 10.9** release ZIP (`VPinballX-10.9.*-windows-x64-Release.zip`, BGFX x64) | step 4 can download it for you |
-| optional: **PinUP Popper** | the PinUP Popper step, Popper media, and the tables Popper hides |
+| optional: **PinUP Popper** | the PinUP Popper step, Popper media, and the tables Popper hides. Without Popper, VPX 10.9's own front-end is migrated and configured the same way |
 | optional: **DirectOutput** | checked, never changed |
 | Space on the drive | almost none with Hardlink; a second copy of every table with Copy |
 
