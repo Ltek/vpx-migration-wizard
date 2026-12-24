@@ -976,14 +976,22 @@ BODY.cabinet = async (s, el, x) => {
 };
 const KIND_LABEL = {unified:'Unified', default:'Default'};
 let LAYOUT = {vals:null, kind:'', timer:null, saveTimer:null};
+const splitRoot = p => { const t = (p || '').trim().replace(/[\\\/]+$/, ''); const i = Math.max(t.lastIndexOf('\\'), t.lastIndexOf('/'));
+  if (i < 0) return {base:t, sub:''}; let b = t.slice(0, i); if (/^[A-Za-z]:$/.test(b)) b += '\\'; return {base:b, sub:t.slice(i + 1)}; };
+const joinRoot = v => { const b = (v.base || '').trim().replace(/[\\\/]+$/, ''); const n = (v.sub || '').trim().replace(/^[\\\/]+|[\\\/]+$/g, '');
+  return v.make && n ? b + '\\' + n : (v.base || '').trim(); };
 BODY.layout = async (s, el, x) => {
   const det = await api('/api/guide/layout-detect', {});
   // the layout chosen in the wizard, else the one the saved settings describe (an install made before the wizard)
   const chosen = S.layout && S.layout.kind ? S.layout
     : (S.paths.vpx109_root ? {kind: S.layout_kind === 'default' ? 'default' : 'unified', root: S.paths.vpx109_root, tables: S.paths.dest_tables || ''} : null);
   if (!LAYOUT.vals) {
-    LAYOUT.vals = {unified:{root:det.unified.root, tables:det.unified.tables}, default:{root:det.default.root, tables:det.default.tables}};
-    if (chosen) LAYOUT.vals[chosen.kind] = {root:chosen.root, tables:chosen.tables};
+    // root = the folder VPX is installed in. In the form it is a path plus, optionally, a folder the wizard creates in it.
+    // A suggestion is shown as path + new folder; a saved layout as the saved folder itself (nothing is added to it).
+    const mk = (o, saved) => { const sp = splitRoot(o.root); return saved ? {root:o.root, tables:o.tables, base:o.root, sub:'VPinballX', make:false}
+      : {root:o.root, tables:o.tables, base:sp.base, sub:sp.sub || 'VPinballX', make:!!sp.sub}; };
+    LAYOUT.vals = {unified:mk(det.unified, false), default:mk(det.default, false)};
+    if (chosen) LAYOUT.vals[chosen.kind] = mk(chosen, true);
     LAYOUT.kind = chosen ? chosen.kind : '';
   }
   const rec = k => k === det.recommended ? '<span class="rec">Suggested</span>' : '';
@@ -1012,16 +1020,23 @@ BODY.layout = async (s, el, x) => {
     if (!LAYOUT.kind) { fields.innerHTML = '<p class="muted small">Click a box to choose. The suggested one fits what the wizard found on this PC (what it found is under Details).</p>'; return; }
     const v = LAYOUT.vals[LAYOUT.kind], sug = det[LAYOUT.kind];
     const chip = (k, val) => val && val !== v[k] ? `<button type="button" class="chip" data-fill="${k}" data-v="${esc(val)}">Use ${esc(val)}</button>` : '';
-    fields.innerHTML = LAYOUT.kind === 'default' ? `
-      <div class="lrow"><span class="lab">Program folder</span><input type="text" id="lf-root" value="${esc(v.root)}"> ${chip('root', sug.root)}</div>
-      <div class="lrow"><span class="lab">Tables folder</span><input type="text" id="lf-tables" value="${esc(v.tables)}"> ${chip('tables', sug.tables)}</div>` : `
-      <div class="lrow"><span class="lab">Top-level folder</span><input type="text" id="lf-root" value="${esc(v.root)}"> ${chip('root', sug.root)}</div>`;
+    const whereText = () => 'Visual Pinball 10.9 will be installed in <code>' + esc(v.root) + '</code>' + (v.make && v.root !== (v.base || '').trim() ? ' (the wizard creates this folder).' : '.');
+    const rootRows = `
+      <div class="lrow"><span class="lab">Path to install Visual Pinball into</span><input type="text" id="lf-base" value="${esc(v.base)}"> ${chip('root', sug.root)}</div>
+      <div class="lrow"><span class="lab"></span><label><input type="checkbox" id="lf-make"${v.make ? ' checked' : ''}> Create a new folder in this path</label></div>
+      ${v.make ? `<div class="lrow"><span class="lab">Name of the folder to create</span><input type="text" id="lf-sub" value="${esc(v.sub)}"></div>` : ''}
+      <div class="small" id="lf-where" style="margin:4px 0 8px">${whereText()}</div>`;
+    fields.innerHTML = LAYOUT.kind === 'default' ? rootRows + `
+      <div class="lrow"><span class="lab">Tables folder</span><input type="text" id="lf-tables" value="${esc(v.tables)}"> ${chip('tables', sug.tables)}</div>` : rootRows;
+    const mkBox = fields.querySelector('#lf-make');
+    if (mkBox) mkBox.addEventListener('change', () => { v.make = mkBox.checked; v.root = joinRoot(v); drawFields(); schedule(true); });
     fields.querySelectorAll('input[type=text]').forEach(inp => {
-      inp.addEventListener('input', () => { v.root = fields.querySelector('#lf-root').value; if (LAYOUT.kind === 'default') v.tables = fields.querySelector('#lf-tables').value; schedule(false); });
+      inp.addEventListener('input', () => { v.base = fields.querySelector('#lf-base').value; const sb = fields.querySelector('#lf-sub'); if (sb) v.sub = sb.value; v.root = joinRoot(v);
+        const w = fields.querySelector('#lf-where'); if (w) w.innerHTML = whereText(); if (LAYOUT.kind === 'default') v.tables = fields.querySelector('#lf-tables').value; schedule(false); });
       inp.addEventListener('change', () => schedule(true));
       inp.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); schedule(true); } });
     });
-    fields.querySelectorAll('.chip').forEach(c => c.addEventListener('click', () => { v[c.dataset.fill] = c.dataset.v; drawFields(); check(true); }));
+    fields.querySelectorAll('.chip').forEach(c => c.addEventListener('click', () => { if (c.dataset.fill === 'root') { const sp = splitRoot(c.dataset.v); v.base = sp.base; v.sub = sp.sub || 'VPinballX'; v.make = !!sp.sub; v.root = c.dataset.v; } else { v[c.dataset.fill] = c.dataset.v; } drawFields(); check(true); }));
   };
   const paintKind = () => el.querySelectorAll('.lcard').forEach(c => { const on = c.dataset.kind === LAYOUT.kind; c.classList.toggle('sel', on); c.setAttribute('aria-pressed', on ? 'true' : 'false'); });
   const isSaved = v => S.layout && S.layout.kind === LAYOUT.kind && S.layout.root === v.root.trim() && (LAYOUT.kind === 'unified' || S.layout.tables === v.tables.trim());

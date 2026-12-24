@@ -2,6 +2,10 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.24.93
+
+- **Step 3 says where VPX goes, and can create the folder.** The **Top-level folder** field is now **Path to install Visual Pinball into** (the Default layout's **Program folder** too). Under it, a **Create a new folder in this path** checkbox opens **Name of the folder to create** (the suggestion is `VPinballX`). A line under the fields states the result: "Visual Pinball 10.9 will be installed in `C:\vPinball\VPinballX` (the wizard creates this folder)." With the box off, VPX goes into the path itself. A layout saved earlier shows its saved folder as the path with the box off, so nothing changes for it.
+
 ## v2026.12.23.92
 
 - **Positions set by hand are explained, and can be put back.** The **Positions set by hand** part (PuP and MediaLoop sections) now says plainly that these are kept and that there is nothing to do, and to leave them unless one is wrong on screen. Its button is now **Replace ticked with the 10.8 position**, and it asks again, naming the tables.

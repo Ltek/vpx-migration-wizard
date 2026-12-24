@@ -217,7 +217,7 @@ def check(core: Any, state: Any, kind: str, root: str, tables: str = "") -> dict
     root = _norm(root)
     tables = _norm(tables)
     if not root:
-        errors.append("Enter the program folder." if kind == "default" else "Enter the top-level folder.")
+        errors.append("Enter the path to install Visual Pinball into.")
     elif not looks_absolute(root):
         errors.append(f"{root} is not a full path (for example C:\\vPinball).")
     if kind == "default":
