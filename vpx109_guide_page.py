@@ -155,6 +155,7 @@ PAGE = r"""<!doctype html>
   .nav { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-top:12px; padding:10px 0; border-top:1px solid var(--border); border-bottom:1px solid var(--border); }
   .nav .spacer { flex:1; }
   .decision { border:1px solid var(--border); border-left:3px solid var(--accent); border-radius:8px; padding:12px 14px; margin:10px 0 14px; background:var(--card2); }
+  details.folded > summary { cursor:pointer; color:var(--muted); margin:6px 0 2px; }
   .cards2 { display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:12px; margin:8px 0 12px; }
   .lcard { display:flex; flex-direction:column; gap:6px; text-align:left; font:inherit; color:var(--text); border:2px solid var(--border); border-radius:10px; padding:12px 14px; background:var(--card2); cursor:pointer; }
   .lcard .lh { display:flex; align-items:center; gap:8px; }
@@ -1496,6 +1497,38 @@ let TICK_GATE_PENDING = false;
 const scheduleTickGates = () => { if (TICK_GATE_PENDING) return; TICK_GATE_PENDING = true; requestAnimationFrame(() => { TICK_GATE_PENDING = false; updateTickGates(); }); };
 document.addEventListener('change', e => { if (e.target && e.target.type === 'checkbox') scheduleTickGates(); });
 new MutationObserver(scheduleTickGates).observe(document.body, {childList: true, subtree: true});
+/* A section that is Done shows its headline line and folds the rest ("Show details"): the lists and tables stay one click away.
+   Locked boxes are already one line, and a section with anything to do (a To do / changed chip) is never folded. */
+const FOLD_OPEN = new Set();
+function foldDone(root) {
+  root.querySelectorAll('.decision').forEach(d => {
+    if (d.dataset.folded) return;
+    const kids = Array.from(d.children);
+    const h = kids.find(c => c.tagName === 'H3');
+    if (!h) return;
+    if (!h.querySelector('.stchip.st-done') || h.querySelector('.stchip.st-todo, .stchip.st-changed')) return;
+    if (d.querySelector('.lk-open') || d.querySelector('.notice')) return;
+    const rest = kids.filter(c => c !== h);
+    if (rest.length < 3) return;
+    const first = rest[0];
+    const headline = (first.tagName === 'P' || first.classList.contains('small')) && (first.textContent || '').length < 500;
+    const hide = headline ? rest.slice(1) : rest;
+    const det = document.createElement('details');
+    det.className = 'folded small';
+    const sum = document.createElement('summary');
+    sum.textContent = 'Show details';
+    det.appendChild(sum);
+    hide.forEach(k => det.appendChild(k));
+    const key = (h.textContent || '').replace(/\s+/g, ' ').trim();
+    if (FOLD_OPEN.has(key)) det.open = true;
+    det.addEventListener('toggle', () => { if (det.open) FOLD_OPEN.add(key); else FOLD_OPEN.delete(key); });
+    d.appendChild(det);
+    d.dataset.folded = '1';
+  });
+}
+let FOLD_PENDING = false;
+const scheduleFold = () => { if (FOLD_PENDING) return; FOLD_PENDING = true; requestAnimationFrame(() => { FOLD_PENDING = false; foldDone(document.body); }); };
+new MutationObserver(scheduleFold).observe(document.body, {childList: true, subtree: true});
 // DMD positions the user set (not the 10.8 one, not written by the wizard): kept; ticked ones go back to 10.8
 function customHtml(rows, cls, id, fmt) {
   if (!rows.length) return '';

@@ -2,6 +2,10 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.24.96
+
+- **Done sections fold.** A section that is Done (such as **DMD positions from dmddevice.ini (10.8)**, **Place the windows**, the DMD & FullDMD and ScoreView sections) now shows its heading, the Done chip and its headline line, and keeps the lists, tables and buttons under **Show details**. A section with anything to do, a notice, or a lock stays as it was. The wizard remembers which ones you opened until the page is reloaded.
+
 ## v2026.12.24.95
 
 - **The path check runs by itself, lightly.** On every refresh the wizard now does the cheap, read-only part of the path recheck (the saved install folder, another VPX 10.9 copy, the Tables folder, `VPinballX.cmd`, the 10.8 folders). When something is off, the **Current status** bar shows **Paths: N to look at** with a **Show** button that opens Step 3 with the list. Popper's database, network shares, drives and free space are still only checked by the **Recheck all drive paths and path settings** button.
