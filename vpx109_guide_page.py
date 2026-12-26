@@ -556,7 +556,7 @@ function drawScanLine() {
   const box = document.getElementById('scanline');
   if (!box) return;
   if (sessionScanned() || JOB_RUNNING || !canScan()) { box.innerHTML = ''; return; }
-  const auto = (S.settings || {}).auto_scan !== false;
+  const auto = (S.settings || {}).auto_scan === true;
   box.innerHTML = `<div class="notice"><strong>Table scan: not run since the wizard started.</strong><span class="small">Parts that need it show <em>Not checked yet</em>. Reads only.</span>
     <button type="button" id="scan-now" class="run-needed">Scan tables</button>
     <label class="small"><input type="checkbox" id="scan-auto" ${auto ? 'checked' : ''}> Scan when the wizard starts</label></div>`;
@@ -570,11 +570,11 @@ function drawScanLine() {
     await api('/api/guide/setting', {key: 'auto_scan', value: e.target.checked}); S.settings = Object.assign(S.settings || {}, {auto_scan: e.target.checked});
   }));
 }
-// On start: scan the tables once (reads only; no step 5 ticks to lose yet), unless switched off
+// On start: scan the tables once, only if the user switched it on (off by default: a scan of a big library can hang a first start)
 function autoScanOnce() {
   if (AUTO_SCANNED) return;
   AUTO_SCANNED = true;
-  if ((S.settings || {}).auto_scan === false || sessionScanned() || JOB_RUNNING || !canScan()) return;
+  if ((S.settings || {}).auto_scan !== true || sessionScanned() || JOB_RUNNING || !canScan()) return;
   guard(async () => {
     const st = await migState();
     if ((st.job || {}).status === 'running') return;

@@ -2,6 +2,10 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.26.98
+
+- **The table scan no longer runs by itself when the wizard starts.** A first start on a large library could leave the page stuck on "Failed to fetch" while the scan ran. The scan is now off by default. Press **Scan tables** when you want it, or tick **Scan when the wizard starts** to bring the automatic scan back (the choice is remembered).
+
 ## v2026.12.24.97
 
 - **The portable and scripts ZIPs carry every module.** The packaging scripts list the modules by name, and `vpx109_recheck.py` (the path check, since .94) was not in the list, so a ZIP built from .94 to .96 would have failed to start. Both `tools/package.sh` and `tools/package.ps1` now include it and stop with a clear message when a `vpx109_*.py` file is missing from the list.
