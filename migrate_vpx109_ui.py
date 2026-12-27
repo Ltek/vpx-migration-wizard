@@ -44,6 +44,7 @@ import migrate_vpx109 as core
 import vpx109_autostop
 import vpx109_guide_page
 import vpx109_notes
+import vpx109_proc
 import vpx109_layout
 import vpx109_wizard
 
@@ -103,10 +104,7 @@ def browse_native_path(kind: str = "dir", initial: str = "", title: str = "Selec
     try:
         proc = subprocess.run(
             [sys.executable, "-c", helper, kind, initial, title],
-            capture_output=True,
-            text=True,
-            timeout=180,
-            check=False,
+            **vpx109_proc.hidden(capture_output=True, text=True, timeout=180, check=False),
         )
     except (OSError, subprocess.SubprocessError):
         return None

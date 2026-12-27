@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import vpx109_layout as lay
+import vpx109_proc
 
 ZIP_RE = re.compile(
     r"^VPinballX-(?P<version>10\.9\.[^\\/]+?)-windows-x64-Release\.zip$", re.IGNORECASE
@@ -197,7 +198,7 @@ def list_processes() -> set[str]:
         return set()
     try:
         out = subprocess.run(
-            ["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=30, check=False
+            ["tasklist", "/FO", "CSV", "/NH"], **vpx109_proc.hidden(capture_output=True, text=True, timeout=30, check=False)
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return set()
@@ -650,7 +651,7 @@ def make_shortcut(layout: lay.Vpx109Layout) -> str:
         ico=str(Path(layout.root) / lay.EXE_NAME).replace("'", "''"),
     )
     try:
-        subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, timeout=60, check=True)
+        subprocess.run(["powershell", "-NoProfile", "-Command", ps], **vpx109_proc.hidden(capture_output=True, timeout=60, check=True))
         return f"created shortcut {link.name}"
     except (OSError, subprocess.SubprocessError) as exc:
         return f"shortcut skipped ({exc})"

@@ -2,6 +2,10 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.27.99
+
+- **No more flashing command windows on Windows.** The wizard runs without a console, so each helper program it started (`tasklist` for the running-program checks, `vpxtool` per table, VPX's `-listclones` and `-Audit`, the folder picker, the shortcut step) opened its own black window for a moment. They now start hidden. A self-test fails if a new helper call is added without this.
+
 ## v2026.12.26.98
 
 - **The table scan no longer runs by itself when the wizard starts.** A first start on a large library could leave the page stuck on "Failed to fetch" while the scan ran. The scan is now off by default. Press **Scan tables** when you want it, or tick **Scan when the wizard starts** to bring the automatic scan back (the choice is remembered).

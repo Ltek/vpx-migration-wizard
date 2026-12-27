@@ -38,6 +38,7 @@ from typing import Any, Callable
 
 import vpx109_install as inst
 import vpx109_layout as lay
+import vpx109_proc
 
 DEFAULT_TIMEOUT = 120
 LOG_NAME = "vpinball.log"
@@ -219,6 +220,7 @@ def run_one(
             stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL,
             cwd=str(Path(exe_path).parent) if Path(exe_path).parent.is_dir() else None,
+            **vpx109_proc.hidden(),
         )
     except OSError as exc:
         return {"status": "failed", "errors": 0, "warnings": 0, "findings": [f"could not start VPX: {exc}"], "log": ""}

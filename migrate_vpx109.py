@@ -101,6 +101,7 @@ import vpx109_install
 import vpx109_layout
 import vpx109_notes
 import vpx109_popper
+import vpx109_proc
 import vpx109_report
 import vpx109_selfupdate
 import vpx109_version
@@ -1650,10 +1651,7 @@ def extract_script_vpxtool(vpx: Path, tool: str) -> str | None:
         try:
             completed = subprocess.run(
                 [tool, "extractvbs", str(tmp_vpx)],
-                capture_output=True,
-                text=True,
-                timeout=120,
-                check=False,
+                **vpx109_proc.hidden(capture_output=True, text=True, timeout=120, check=False),
             )
         except (OSError, subprocess.TimeoutExpired):
             return None
@@ -2093,10 +2091,7 @@ def load_pinmame_clones(vpinmame_dir: Path) -> dict[str, str]:
     try:
         completed = subprocess.run(
             [exe, "-listclones"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
+            **vpx109_proc.hidden(capture_output=True, text=True, timeout=15, check=False),
         )
     except (OSError, subprocess.TimeoutExpired):
         return {}
@@ -2983,8 +2978,6 @@ def extract_video_frame(ffmpeg_bin: str, video_path: Path, dest_png: Path) -> No
         "stderr": subprocess.PIPE,
         "timeout": 30,
     }
-    if hasattr(subprocess, "CREATE_NO_WINDOW"):
-        kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     last_err = ""
     try:
         for seek in ("2", "0"):
@@ -3003,7 +2996,7 @@ def extract_video_frame(ffmpeg_bin: str, video_path: Path, dest_png: Path) -> No
                 "1",
                 str(tmp),
             ]
-            proc = subprocess.run(cmd, **kwargs)
+            proc = subprocess.run(cmd, **vpx109_proc.hidden(**kwargs))
             if proc.returncode == 0 and tmp.is_file() and tmp.stat().st_size > 0:
                 os.replace(tmp, dest_png)
                 return
@@ -11260,6 +11253,7 @@ def run_self_test() -> int:
     __import__("vpx109_b2sart").self_test(sys.modules[__name__])
     __import__("vpx109_pupdmd").self_test(sys.modules[__name__])
     __import__("vpx109_recheck").self_test(sys.modules[__name__])
+    __import__("vpx109_proc").self_test(sys.modules[__name__])
     __import__("vpx109_medialoop").self_test(sys.modules[__name__])
     print("self-test passed")
     return 0
