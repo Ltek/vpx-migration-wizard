@@ -90,7 +90,16 @@ def set_by_user(folder: Path, key: str, have: Any) -> bool:
     return read_record(folder).get(key) != have
 
 
-def whole_screen(table_sv: dict[str, str], app_sv: dict[str, str], screen: tuple[tuple[int, int], tuple[int, int]] | None) -> tuple[str, dict[str, str]]:
+_ORIGIN = re.compile(r"\[\s*(-?\d+)\s*,\s*(-?\d+)\s*\]\s*$")
+
+
+def _origin(display: str) -> tuple[int, int] | None:
+    m = _ORIGIN.search(display or "")
+    return (int(m.group(1)), int(m.group(2))) if m else None
+
+
+def whole_screen(table_sv: dict[str, str], app_sv: dict[str, str], screen: tuple[tuple[int, int], tuple[int, int]] | None,
+                 table_bg: dict[str, str] | None = None) -> tuple[str, dict[str, str]]:
     """``(why, updates)`` when the table's ScoreView is not the whole DMD screen (its own ``.ini`` over
     ``VPinballX.ini``), else ``("", {})``.  ``updates`` are the lines for the table's ``[ScoreView]``: the window
     over the whole screen (``ScoreViewFullScreen = 0`` keeps Popper's overlays working)."""
@@ -99,6 +108,19 @@ def whole_screen(table_sv: dict[str, str], app_sv: dict[str, str], screen: tuple
         k = k.casefold()
         return (table_sv.get(k) if k in table_sv else app_sv.get(k, "")) or ""
 
+    # a table .ini naming another screen (a 10.8 DMD position on the backglass, say): filling that screen would put the
+    # FullDMD video over the backglass, so the table goes back to the DMD screen.  A backglass moved onto the DMD screen
+    # is a swap made on purpose, and is left as it is.
+    other = _origin(table_sv.get("scoreviewdisplay", ""))
+    if screen is not None and other is not None and other != screen[0]:
+        if _origin((table_bg or {}).get("backglassdisplay", "")) == screen[0]:
+            return "", {}
+        sw, sh = screen[1]
+        updates = {"ScoreViewDisplay": "\0", "ScoreViewFullScreen": "0", "ScoreViewWndX": "0", "ScoreViewWndY": "0",
+                   "ScoreViewWidth": str(sw), "ScoreViewHeight": str(sh)}
+        updates.update({k: "\0" for k in ("ScoreViewFSWidth", "ScoreViewFSHeight") if k.casefold() in table_sv})
+        name = table_sv["scoreviewdisplay"].split(" [")[0]
+        return f"its .ini puts the DMD screen on another monitor ({name}), not your DMD screen", updates
     if eff("ScoreViewFullScreen") == "1":
         return "", {}
     if screen is None:  # the screen's size is unknown: only take out the table's own window lines
@@ -350,7 +372,7 @@ def review(tables: Path, plans: list[Any], per_rom: dict[str, Any], global_ov: A
         sv = ini_values(ini).get("scoreview", {}) if ini.is_file() else {}
         row: dict[str, Any] = {"table": folder.name, "stem": plan.stem, "pack": str(pack), "ini": str(ini), "screen": num, "issues": [], "plan": {}}
         # 1. full screen
-        why, upd = whole_screen(sv, app_sv, screen)
+        why, upd = whole_screen(sv, app_sv, screen, ini_values(ini).get("backglass", {}) if ini.is_file() else {})
         if upd:
             row["issues"].append(why)
             row["plan"]["window"] = upd
@@ -524,6 +546,14 @@ def undo(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def self_test(core: Any) -> None:
+    dmd = ((4480, 0), (1280, 720))
+    app = {"scoreviewdisplay": "HETECH [4480, 0]"}
+    astray = {"scoreviewdisplay": "K3A8F HDMI [2560, 0]", "scoreviewfullscreen": "0", "scoreviewwndx": "0", "scoreviewwndy": "0",
+              "scoreviewwidth": "1280", "scoreviewheight": "720"}
+    why, upd = whole_screen(astray, app, dmd)
+    assert "another monitor (K3A8F HDMI)" in why and upd["ScoreViewDisplay"] == "\0" and upd["ScoreViewWidth"] == "1280", (why, upd)
+    assert whole_screen(astray, app, dmd, {"backglassdisplay": "HETECH [4480, 0]"}) == ("", {})  # a swap, on purpose
+    assert whole_screen(dict(astray, scoreviewdisplay="HETECH [4480, 0]"), app, dmd) == ("", {})
     import tempfile
 
     class Ov:

@@ -132,7 +132,7 @@ def review(tables: Path, plans: list[Any], per_rom: dict[str, Any], global_ov: A
             continue
         else:
             row["media"] = media[0] + (f" +{len(media) - 1}" if len(media) > 1 else "")
-            why, upd = pupdmd.whole_screen(sv, app_sv, screen)
+            why, upd = pupdmd.whole_screen(sv, app_sv, screen, vals.get("backglass", {}))
             if upd:
                 row["issues"].append(why)
                 row["plan"]["window"] = upd

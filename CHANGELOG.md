@@ -2,6 +2,10 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.27.100
+
+- **A table's FullDMD no longer stays on the wrong monitor.** When a 10.8 `DmdDevice.ini` position sat on the backglass monitor, the migration wrote that monitor into the table's `.ini`, and the DMD & FullDMD repair then widened the window there to your DMD screen's size, leaving the video and DMD on the backglass. The repair now lists such a table and puts it back on your DMD screen. A backglass you moved onto the DMD screen on purpose is left alone. **If you have already run the repair, open the Health Check (step 6) and apply it again.**
+
 ## v2026.12.27.99
 
 - **No more flashing command windows on Windows.** The wizard runs without a console, so each helper program it started (`tasklist` for the running-program checks, `vpxtool` per table, VPX's `-listclones` and `-Audit`, the folder picker, the shortcut step) opened its own black window for a moment. They now start hidden. A self-test fails if a new helper call is added without this.
