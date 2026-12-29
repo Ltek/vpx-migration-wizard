@@ -156,6 +156,9 @@ lists each missing table with the reason. A table you don't want in 10.9 can be 
   colorization (warns about old `.cRZ` / `.cROM` that 10.9 can't use), AltSound, music, UltraDMD and FlexDMD folders.
 - **DMD positions:** carries your 10.8 `DmdDevice.ini` positions over into each table's 10.9 settings, and the Health
   Check lists each table's result and the reason when one was not carried over.
+- **Favorites, ratings and playlists:** with Popper, each table's `.info` gets your favorites, ratings, your own playlists
+  (as tags), notes and Virtual Pinball Spreadsheet id for VPX 10.9's own front-end. An `.info` that is already there is
+  only completed.
 - **Popper media:** kept working for both Popper and VPX 10.9's own frontend. Move never moves Popper media or PuP
   packs.
 - **Tables Popper hides** (its `IgnoreFileScan` list) are migrated too, unless you choose otherwise.

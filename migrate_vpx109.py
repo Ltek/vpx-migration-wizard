@@ -105,6 +105,7 @@ import vpx109_proc
 import vpx109_report
 import vpx109_selfupdate
 import vpx109_version
+import vpx109_info
 import vpx109_wizard
 
 try:
@@ -1834,6 +1835,7 @@ class PopperRecord:
     alt_exe: str = ""
     launch_custom_var: str = ""
     keep_displays: str = ""
+    extras: dict = field(default_factory=dict)  # favorite, rating, playlists ... (vpx109_info)
 
 
 def _csv_list(value: object) -> list[str]:
@@ -2007,6 +2009,7 @@ def load_popper_games(database: Path | None) -> dict[str, PopperRecord]:
             found[filename.casefold()] = record
             base_name = Path(filename.replace("\\", "/")).name.casefold()
             found.setdefault(base_name, record)
+        vpx109_info.add_extras(connection, found, PopperRecord)
     finally:
         connection.close()
     return found
@@ -6314,14 +6317,23 @@ def _plan_vpreg(
 
 
 def _plan_info(plan: TablePlan, popper: PopperRecord | None) -> None:
-    """Write ``<TableName>.info`` unless the table already ships one."""
+    """Write ``<TableName>.info``, or complete the one the table ships or already has in 10.9."""
 
     dest = plan.dest_dir / f"{plan.stem}.info"
     dest_key = str(dest).casefold()
-    for transfer in plan.transfers:
-        if transfer.kind == "info" or str(transfer.dest).casefold() == dest_key:
+    document = vpx109_info.enrich(build_table_info(popper, plan.stem, plan.rom), popper.extras if popper else None)
+    shipped = [t for t in plan.transfers if t.kind == "info" or str(t.dest).casefold() == dest_key]
+    current = dest if dest.is_file() else next((t.source for t in shipped if t.source), None)
+    if current is not None:
+        filled = vpx109_info.fill(read_text(current), document)
+        if filled is not None:
+            plan.transfers[:] = [t for t in plan.transfers if t not in shipped]
+            action = "UPDATE" if dest.is_file() else "CREATE"
+            plan.transfers.append(Transfer(action, None, dest, "info", filled, payload=filled.encode("utf-8")))
+        if filled is not None or shipped or dest.is_file():
             return
-    document = build_table_info(popper, plan.stem, plan.rom)
+    elif shipped:
+        return
     plan.transfers.append(Transfer("CREATE", None, dest, "info", document))
 
 
@@ -11253,6 +11265,7 @@ def run_self_test() -> int:
     __import__("vpx109_b2sart").self_test(sys.modules[__name__])
     __import__("vpx109_pupdmd").self_test(sys.modules[__name__])
     __import__("vpx109_recheck").self_test(sys.modules[__name__])
+    vpx109_info.self_test(sys.modules[__name__])
     __import__("vpx109_proc").self_test(sys.modules[__name__])
     __import__("vpx109_medialoop").self_test(sys.modules[__name__])
     print("self-test passed")

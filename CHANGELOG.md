@@ -2,6 +2,11 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.29.101
+
+- **Favorites, ratings and playlists come over to VPX 10.9's own front-end.** Each table's `.info` now also gets, from PinUP Popper: your favorites, your ratings (Popper's 1 to 5 stars become 2 to 10), your own playlists as tags (automatic lists such as "Just Added" are left out), Popper's notes as the description, and the Virtual Pinball Spreadsheet id.
+- **An `.info` that is already there is completed, never overwritten.** Tables you have already migrated show these as something left to add: scan and migrate them again. Whatever you set in VPX stays.
+
 ## v2026.12.27.100
 
 - **A table's FullDMD no longer stays on the wrong monitor.** When a 10.8 `DmdDevice.ini` position sat on the backglass monitor, the migration wrote that monitor into the table's `.ini`, and the DMD & FullDMD repair then widened the window there to your DMD screen's size, leaving the video and DMD on the backglass. The repair now lists such a table and puts it back on your DMD screen. A backglass you moved onto the DMD screen on purpose is left alone. **If you have already run the repair, open the Health Check (step 6) and apply it again.**
