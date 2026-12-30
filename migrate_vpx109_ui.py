@@ -104,7 +104,7 @@ def browse_native_path(kind: str = "dir", initial: str = "", title: str = "Selec
     try:
         proc = subprocess.run(
             [sys.executable, "-c", helper, kind, initial, title],
-            **vpx109_proc.hidden(capture_output=True, text=True, timeout=180, check=False),
+            **vpx109_proc.hidden(capture_output=True, text=True, errors="replace", timeout=180, check=False),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -1849,7 +1849,7 @@ def render_spa_html(
     </div>
     <div class="row">
       <div class="row lockable">
-        <input id="scan-root" type="text" placeholder="Optional backup drive / root folder (e.g. D:\Backup)" style="width:290px">
+        <input id="scan-root" type="text" placeholder="Optional backup drive / root folder (e.g. D:\\Backup)" style="width:290px">
         <button id="btn-browse-scan-root" type="button" class="btn-sm browse-btn">Browse&hellip;</button>
         <button id="btn-discover" type="button" class="btn-primary btn-sm">Auto-Discover</button>
       </div>
@@ -1882,7 +1882,7 @@ def render_spa_html(
       <div class="field">
         <label><span>Destination VPX 10.9 Tables Folder</span><span class="status-dot">target directory</span></label>
         <div class="input-row">
-          <input id="path-dest_tables" type="text" placeholder="C:\VisualPinball109\Tables">
+          <input id="path-dest_tables" type="text" placeholder="C:\\VisualPinball109\\Tables">
           <button type="button" class="btn-sm browse-btn" data-browse="dest_tables" data-kind="dir">Browse&hellip;</button>
         </div>
       </div>

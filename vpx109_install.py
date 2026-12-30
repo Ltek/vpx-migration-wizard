@@ -197,11 +197,13 @@ def list_processes() -> set[str]:
     if sys.platform != "win32":
         return set()
     try:
-        out = subprocess.run(
-            ["tasklist", "/FO", "CSV", "/NH"], **vpx109_proc.hidden(capture_output=True, text=True, timeout=30, check=False)
+        raw = subprocess.run(
+            ["tasklist", "/FO", "CSV", "/NH"], **vpx109_proc.hidden(capture_output=True, timeout=30, check=False)
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return set()
+    # tasklist writes in the console's OEM code page, not UTF-8: decode ourselves, never fail.
+    out = raw.decode("utf-8", errors="replace") if isinstance(raw, bytes) else (raw or "")
     names: set[str] = set()
     for line in out.splitlines():
         line = line.strip()

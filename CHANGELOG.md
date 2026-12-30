@@ -2,6 +2,11 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.30.102
+
+- **The wizard no longer fails on Windows set to some regional settings.** The running-program check read `tasklist`'s output as UTF-8, but `tasklist` writes in the console's code page, and in many locales its memory column holds a non-breaking space that is not valid UTF-8. The page then stayed empty and the console showed `UnicodeDecodeError`. The output is now decoded safely, and the other helper programs the wizard starts are read the same way.
+- Two sample paths in the page's text no longer cause a Python `SyntaxWarning` at start.
+
 ## v2026.12.29.101
 
 - **Favorites, ratings and playlists come over to VPX 10.9's own front-end.** Each table's `.info` now also gets, from PinUP Popper: your favorites, your ratings (Popper's 1 to 5 stars become 2 to 10), your own playlists as tags (automatic lists such as "Just Added" are left out), Popper's notes as the description, and the Virtual Pinball Spreadsheet id.

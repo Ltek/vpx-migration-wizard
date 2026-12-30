@@ -1652,7 +1652,7 @@ def extract_script_vpxtool(vpx: Path, tool: str) -> str | None:
         try:
             completed = subprocess.run(
                 [tool, "extractvbs", str(tmp_vpx)],
-                **vpx109_proc.hidden(capture_output=True, text=True, timeout=120, check=False),
+                **vpx109_proc.hidden(capture_output=True, text=True, errors="replace", timeout=120, check=False),
             )
         except (OSError, subprocess.TimeoutExpired):
             return None
@@ -2094,7 +2094,7 @@ def load_pinmame_clones(vpinmame_dir: Path) -> dict[str, str]:
     try:
         completed = subprocess.run(
             [exe, "-listclones"],
-            **vpx109_proc.hidden(capture_output=True, text=True, timeout=15, check=False),
+            **vpx109_proc.hidden(capture_output=True, text=True, errors="replace", timeout=15, check=False),
         )
     except (OSError, subprocess.TimeoutExpired):
         return {}
