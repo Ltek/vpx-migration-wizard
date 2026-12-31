@@ -126,6 +126,7 @@ def add(db: Path, layout: lay.Vpx109Layout, stems: Iterable[str], roms: dict[str
     con = sqlite3.connect(str(db), timeout=10)
     try:
         cols = {r[1]: (r[2], r[3], r[4]) for r in con.execute("PRAGMA table_info(Games)")}
+        stat_cols = {r[1]: (r[2], r[3], r[4], r[5]) for r in con.execute("PRAGMA table_info(GamesStats)")}  # empty without that table
     finally:
         con.close()
     now = time.strftime("%Y-%m-%d %H:%M:%S")
@@ -135,13 +136,22 @@ def add(db: Path, layout: lay.Vpx109Layout, stems: Iterable[str], roms: dict[str
         try:
             con.execute("BEGIN IMMEDIATE")
             for r in todo:
+                # GameName is the file name without .vpx, MediaSearch is empty (not NULL) and the game has a GamesStats row:
+                # what Popper's Media Manager needs to show the media it downloads for the game
                 values = {"EMUID": plan["emu_id"], "GameName": r["stem"], "GameDisplay": r["stem"], "GameFileName": r["file"],
-                          "ROM": r["rom"], "Visible": 1, "DateAdded": now, "DateUpdated": now}
+                          "ROM": r["rom"], "Visible": 1, "DateAdded": now, "DateUpdated": now, "DateFileUpdated": now, "MediaSearch": ""}
                 values = {k: v for k, v in values.items() if k in cols}
                 for c, (kind, notnull, default) in cols.items():
                     if notnull and default is None and c not in values and c != "GameID":
                         values[c] = 0 if "INT" in str(kind).upper() else ""
-                con.execute(f"INSERT INTO Games ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})", list(values.values()))
+                cur = con.execute(f"INSERT INTO Games ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})", list(values.values()))
+                if stat_cols and "GameID" in stat_cols:
+                    sv: dict[str, Any] = {"GameID": cur.lastrowid, "NumberPlays": 0, "TimePlayedSecs": 0}
+                    sv = {k: v for k, v in sv.items() if k in stat_cols}
+                    for c, (kind, notnull, default, pk) in stat_cols.items():
+                        if notnull and default is None and c not in sv and not pk:
+                            sv[c] = 0 if "INT" in str(kind).upper() else ""
+                    con.execute(f"INSERT INTO GamesStats ({', '.join(sv)}) VALUES ({', '.join('?' * len(sv))})", list(sv.values()))
             con.execute("COMMIT")
         except BaseException:
             try:
@@ -168,8 +178,15 @@ def _verify(db: Path, emu_id: Any, todo: list[dict[str, Any]]) -> str:
         if not res or str(res[0]).casefold() != "ok":
             return "the database did not pass the integrity check after writing"
         for r in todo:
-            if con.execute("SELECT 1 FROM Games WHERE EMUID = ? AND GameFileName = ?", (emu_id, r["file"])).fetchone() is None:
+            row = con.execute("SELECT GameID FROM Games WHERE EMUID = ? AND GameFileName = ?", (emu_id, r["file"])).fetchone()
+            if row is None:
                 return f"{r['stem']} was not written as planned"
+            try:
+                has_stats = con.execute("SELECT 1 FROM GamesStats WHERE GameID = ?", (row[0],)).fetchone() is not None
+            except sqlite3.Error:
+                has_stats = True  # no such table in this Popper
+            if not has_stats:
+                return f"{r['stem']} has no GamesStats row"
     except sqlite3.Error as exc:
         return f"cannot re-read the database ({exc})"
     finally:
@@ -193,8 +210,9 @@ def self_test() -> None:
         con.execute("CREATE TABLE Emulators (EMUID INTEGER PRIMARY KEY, EmuName TEXT, DirGames TEXT, Description TEXT)")
         con.execute("INSERT INTO Emulators VALUES (1, 'Visual Pinball X', 'C:\\\\VP108\\\\Tables', '')")
         con.execute("CREATE TABLE Games (GameID INTEGER PRIMARY KEY, EMUID INTEGER, GameName TEXT, GameDisplay TEXT, GameFileName TEXT, ROM TEXT, "
-                    "Visible INTEGER, DateAdded TEXT, DateUpdated TEXT, Extra TEXT NOT NULL)")
-        con.executemany("INSERT INTO Games VALUES (?, ?, ?, ?, ?, ?, 1, '', '', '')", [
+                    "Visible INTEGER, DateAdded TEXT, DateUpdated TEXT, Extra TEXT NOT NULL, MediaSearch TEXT, DateFileUpdated TEXT)")
+        con.execute("CREATE TABLE GamesStats (UniqueID INTEGER PRIMARY KEY, GameID INTEGER NOT NULL, LastPlayed TEXT, NumberPlays INTEGER, TimePlayedSecs INTEGER)")
+        con.executemany("INSERT INTO Games VALUES (?, ?, ?, ?, ?, ?, 1, '', '', '', NULL, '')", [
             (10, 7, "Have", "Have", "Have (X 2020)\\Have (X 2020).vpx", ""),
             (11, 1, "Old", "Old", "Old (Y 2019).vpx", ""),
             (12, 7, "Taken (W 2018)", "x", "Elsewhere\\x.vpx", "")])
@@ -231,5 +249,10 @@ def self_test() -> None:
         n_old = con.execute("SELECT COUNT(*) FROM Games WHERE GameName = 'Old'").fetchone()[0]
         con.close()
         assert row == (7, "New One (Z 2021)", "New One (Z 2021)\\New One (Z 2021).vpx", "newone_1", 1) and n_old == 1, row
+        con = sqlite3.connect(db)
+        ms, dfu, stats = con.execute("SELECT g.MediaSearch, g.DateFileUpdated, (SELECT COUNT(*) FROM GamesStats s WHERE s.GameID = g.GameID) "
+                                     "FROM Games g WHERE g.GameName = 'New One (Z 2021)'").fetchone()
+        con.close()
+        assert ms == "" and dfu and stats == 1, (ms, dfu, stats)  # empty (not NULL) MediaSearch, a date, one GamesStats row
         assert scan(db, layout)["counts"]["missing"] == 0
     print("  popper-add self-test passed")

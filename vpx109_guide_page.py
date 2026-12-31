@@ -891,7 +891,11 @@ function drawResults(top, el, st) {
   const matches = (t, f) => f === 'all' || (f === 'new' || f === 'add' || f === 'done' ? cat(t) === f : f === 'attn' ? attn(t) : has(t, f));
   const shown = tables.filter(t => matches(t, MIG.filter) && (!MIG.q || [t.stem, t.rom, t.pup_pack].join(' ').toLowerCase().includes(MIG.q)));
   shown.sort((a, b) => MIG.sort === 'size' ? (b.size_bytes || 0) - (a.size_bytes || 0) : a.stem.localeCompare(b.stem, undefined, {sensitivity:'base'}));
-  const selBytes = tables.filter(t => MIG.sel.has(t.stem)).reduce((n, t) => n + (t.new_disk_bytes || 0), 0);
+  const disk = sum.disk || {};  // free space of the destination drive (the server checks it again when Migrate starts)
+  const selBytes = tables.filter(t => MIG.sel.has(t.stem)).reduce((n, t) => n + (disk.same_drive === false ? (t.size_bytes || 0) : (t.new_disk_bytes || 0)), 0);
+  const noRoom = !!disk.available && selBytes > (disk.free_bytes || 0), tight = !!disk.available && !noRoom && selBytes > 0 && (disk.free_bytes || 0) - selBytes < 256 * 1048576;
+  const roomLine = noRoom ? `<div class="small err" style="margin-top:4px"><strong>Not enough free space on ${esc(disk.drive_label)}</strong> &mdash; the ticked tables need ${fmt(selBytes)} and ${esc(disk.free_fmt)} is free (short by ${fmt(selBytes - disk.free_bytes)}). Untick tables or free some space.</div>`
+    : tight ? `<div class="small warn" style="margin-top:4px">Low free space on ${esc(disk.drive_label)}: ${esc(disk.free_fmt)} free, ${fmt(selBytes)} needed.</div>` : '';
   const notes = (t, kind) => (t.notes || []).filter(n => n.kind === kind);
   const line = (n, cls, tag) => `<div class="note ${cls}" title="${esc(n.full)}"><span class="ntag">${tag}</span>${esc(n.short)}</div>`;
   // yellow: needs attention or action (when not 0); blue: information
@@ -904,7 +908,7 @@ function drawResults(top, el, st) {
       <a class="btnlink" href="/api/guide/report.html" download><button type="button" class="btn-outline">HTML report</button></a>
       <a class="btnlink" href="/api/guide/report.csv" download><button type="button" class="btn-outline">CSV report</button></a></div>
     <div class="scanbar"><button id="r-go" class="primary" ${MIG.sel.size ? '' : 'disabled'}>Migrate ${MIG.sel.size} selected table${MIG.sel.size === 1 ? '' : 's'}</button>
-      <span class="small muted">${MIG.sel.size} ticked &middot; new disk space ${fmt(selBytes)} &middot; ${esc(sum.mode_label || '')}. Click a box above to see those tables below.</span></div></div>`;
+      <span class="small muted">${MIG.sel.size} ticked &middot; new disk space ${fmt(selBytes)}${disk.available ? ` of ${esc(disk.free_fmt)} free on ${esc(disk.drive_label)}` : ''} &middot; ${esc(sum.mode_label || '')}. Click a box above to see those tables below.</span></div>${roomLine}</div>`;
   let tb = el.querySelector('#mig-tables');
   if (!tb) { tb = document.createElement('div'); tb.id = 'mig-tables'; el.appendChild(tb); }
   tb.innerHTML = sectHtml('results', 'Tables', `${shown.length} of ${tables.length} shown${MIG.filter !== 'all' ? ' (filtered)' : ''} &middot; ${MIG.sel.size} ticked`, `
@@ -947,7 +951,8 @@ function drawResults(top, el, st) {
   tb.querySelector('#r-clean').addEventListener('click', () => { MIG.sel = new Set(tables.filter(t => !t.migrated && !has(t, 'action-needed') && !has(t, 'errors')).map(t => t.stem)); redraw(); });
   top.querySelector('#r-go').addEventListener('click', () => guard(async () => {
     if (!confirm(`Migrate ${MIG.sel.size} table(s) now (${st.options.mode || 'copy'})? The 10.8 tables stay where they are.`)) return;
-    await api('/api/execute', {stems: [...MIG.sel]});
+    if (noRoom && !confirm(`Not enough free space on ${disk.drive_label} (${fmt(selBytes)} needed, ${disk.free_fmt} free). Migrate anyway? It may stop part-way.`)) return;
+    await api('/api/execute', {stems: [...MIG.sel], allow_low_space: noRoom});
     const did = [...MIG.sel];
     legacyJob(async job => {
       MIG.loaded = false; await render();
@@ -2040,7 +2045,7 @@ BODY.popper = async (s, el, x) => {
       <span class="muted small">Puts each moved table back on the 10.8 emulator with its old file name, and the playlists back as they were. A backup is made first.</span></div>
     <div class="row"><button id="pp-hide">Hide the old 10.8 emulator in Popper</button>
       <span class="muted small">Only when no table launches from it any more. Backs up the database first; sets the emulator to hidden, nothing is deleted.</span></div>
-    <div class="row"><input type="text" id="pp-restore" placeholder="Backup file to restore (PUPDatabase.db.bak-...)"><button id="pp-restore-go">Restore Popper database</button></div>
+    <div class="row"><input type="text" id="pp-restore" placeholder="Backup file to restore (in the _vpx109_db_backups folder next to PUPDatabase.db)"><button id="pp-restore-go">Restore Popper database</button></div>
     <div class="muted small">Restoring needs Popper closed; the file it replaces is kept.</div>`;
   const unlock = el.querySelector('#pp-unlock');
   if (unlock) unlock.addEventListener('click', () => guard(async () => {

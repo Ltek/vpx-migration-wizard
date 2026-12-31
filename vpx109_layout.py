@@ -553,7 +553,8 @@ def flag_long_paths(plans: Any) -> int:
         worst = found[0]
         plan.warnings.append(
             f"{LONG_PATH_MARK}: {len(found)} file(s) over {MAX_PATH_CHARS} characters, longest "
-            f"{worst[0]}: {worst[1]}. Shorten the table's folder name or use a shorter install "
+            f"{worst[0]}: {worst[1]}. The wizard can copy it, but VPX and Popper may not open files that deep "
+            "(unless Windows long paths are on). Better: shorten the table's folder name or use a shorter install "
             "folder, then scan again."
         )
         plan.selected = False

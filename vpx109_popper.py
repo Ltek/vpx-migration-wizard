@@ -26,6 +26,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+import vpx109_dbbackup as dbbackup
 import vpx109_install as inst
 import vpx109_layout as lay
 
@@ -79,30 +80,9 @@ def popper_running(lister: Callable[[], set[str]] | None = None) -> list[str]:
 
 
 def backup_database(db: Path) -> Path:
-    """Copy the database (and any -wal / -shm) to ``<db>.bak-<stamp>`` and check the copy."""
+    """A checked backup of the database in ``_vpx109_db_backups`` (the newest one again when nothing changed)."""
 
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    bak = db.with_name(f"{db.name}.bak-{stamp}")
-    n = 2
-    while bak.exists():
-        bak = db.with_name(f"{db.name}.bak-{stamp}-{n}")
-        n += 1
-    shutil.copy2(db, bak)
-    for suffix in ("-wal", "-shm"):
-        side = Path(str(db) + suffix)
-        if side.is_file():
-            shutil.copy2(side, Path(str(bak) + suffix))
-    con = _open_ro(bak)
-    try:
-        res = con.execute("PRAGMA integrity_check").fetchone()
-        if not res or str(res[0]).casefold() != "ok":
-            raise OSError(f"the backup {bak.name} did not pass the integrity check; nothing was changed")
-        con.execute("SELECT COUNT(*) FROM Emulators").fetchone()
-    except sqlite3.Error as exc:
-        raise OSError(f"the backup {bak.name} cannot be read ({exc}); nothing was changed") from exc
-    finally:
-        con.close()
-    return bak
+    return dbbackup.backup(db)
 
 
 def restore_database(db: Path, backup: Path, *, process_lister: Callable[[], set[str]] | None = None) -> Path:
@@ -122,8 +102,9 @@ def restore_database(db: Path, backup: Path, *, process_lister: Callable[[], set
         raise OSError(f"{backup.name} is not a readable database ({exc})") from exc
     finally:
         con.close()
-    keep = db.with_name(f"{db.name}.before-restore-{datetime.now().strftime('%Y%m%d-%H%M%S')}")
+    keep = dbbackup.folder(db) / f"{db.name}.before-restore-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
     if db.is_file():
+        keep.parent.mkdir(exist_ok=True)
         shutil.copy2(db, keep)
     _copy_over(backup, db)
     return keep

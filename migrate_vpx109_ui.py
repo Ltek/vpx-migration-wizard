@@ -45,6 +45,7 @@ import vpx109_autostop
 import vpx109_guide_page
 import vpx109_notes
 import vpx109_proc
+import vpx109_space
 import vpx109_layout
 import vpx109_wizard
 
@@ -918,6 +919,23 @@ class MigratorAppState:
             return None if sys.platform == "win32" else core.hardlink_execution_issue(Path("."), Path("."))
         return core.hardlink_execution_issue(Path(src_raw), Path(dst_raw))
 
+    def _disk_payload(self) -> dict[str, Any]:
+        """Free space on the destination drive, and whether it is the drive the 10.8 tables are on."""
+
+        c = self._space_check([])
+        return {"available": bool(c.get("available")), "free_bytes": int(c.get("free_bytes", 0)), "free_fmt": c.get("free_fmt", ""),
+                "drive_label": c.get("drive_label", ""), "same_drive": c.get("same_drive")}
+
+    def _space_check(self, plans: list[Any]) -> dict[str, Any]:
+        """Free space of the destination drive against what these tables need (see vpx109_space)."""
+
+        src_key = "source_popper_media" if self.last_media_only else "source_tables"
+        src = (self.paths.get(src_key) or "").strip()
+        dst = str(self.last_dest) if self.last_dest else (self.paths.get("dest_tables") or "").strip()
+        if not dst:
+            return {"insufficient": False, "low_headroom": False, "warning": "", "available": False}
+        return vpx109_space.check(Path(dst), plans, Path(src) if src else None)
+
     def _summary_payload(self) -> dict[str, Any] | None:
         if not self.last_plans and self.last_size_estimate is None:
             return None
@@ -939,6 +957,7 @@ class MigratorAppState:
             "report_paths": dict(self.last_report_paths),
             "hardlink_issue": self._hardlink_issue(),
             "vpx109_ini_check": self._ini_payload(self.last_vpx109_ini_check),
+            "disk": self._disk_payload(),
         }
 
     def get_state_payload(self, include_tables: bool = True) -> dict[str, Any]:
@@ -1456,7 +1475,7 @@ class MigratorAppState:
             }
             return {"ok": True}
 
-    def start_execute(self, stems: list[str]) -> dict[str, Any]:
+    def start_execute(self, stems: list[str], allow_low_space: bool = False) -> dict[str, Any]:
         with self.lock:
             if self.job["status"] == "running":
                 raise ValueError("Another scan or migration job is already running.")
@@ -1473,6 +1492,9 @@ class MigratorAppState:
                 raise ValueError(
                     "All selected tables have already been migrated. Click Edit / Rescan to re-run."
                 )
+            room = self._space_check(selected_plans)
+            if room["insufficient"] and not allow_low_space:
+                raise ValueError(room["warning"] + " Free some space or untick tables, then try again.")
             for p in self.last_plans:
                 p.selected = p.stem.casefold() in wanted and p.stem not in self.migrated_stems
 
@@ -3559,7 +3581,7 @@ def make_handler(state: MigratorAppState, shutdown_fn: Any) -> type[BaseHTTPRequ
                     stems = body.get("stems") or []
                     if not isinstance(stems, list):
                         raise ValueError("stems must be a list.")
-                    res = state.start_execute([str(s) for s in stems])
+                    res = state.start_execute([str(s) for s in stems], bool(body.get("allow_low_space")))
                     self._send_json(res)
                     return
                 if path == "/api/open-file":
@@ -3803,6 +3825,20 @@ def run_ui_self_test() -> int:
                 assert "VPX 10.9 Migration Report" in r.read().decode("utf-8")
             with urllib.request.urlopen(base + "/api/report/csv") as r:
                 assert "Attack from Mars (Bally 1995)" in r.read().decode("utf-8")
+
+            # 7b. Not enough free space on the destination: refused with the numbers, unless the user confirms
+            real_check = vpx109_space.check
+            vpx109_space.check = lambda *a, **k: {**real_check(*a, **k), "insufficient": True, "warning": "Not enough free space on C: (test)."}
+            try:
+                post_json("/api/execute", {"stems": ["Attack from Mars (Bally 1995)"]})
+                raise AssertionError("executed with not enough free space")
+            except urllib.error.HTTPError as err:
+                assert err.code == 400 and "Not enough free space" in err.read().decode("utf-8")
+            finally:
+                vpx109_space.check = real_check
+            with urllib.request.urlopen(base + "/api/state") as r:
+                disk = json.loads(r.read().decode("utf-8"))["scan_summary"]["disk"]
+            assert disk["available"] and disk["free_bytes"] > 0 and "drive_label" in disk, disk
 
             # 8. Execute Batch 1 (Attack from Mars) -> marks migrated, blocks re-execution, archives prior HTML
             post_json("/api/execute", {"stems": ["Attack from Mars (Bally 1995)"]})

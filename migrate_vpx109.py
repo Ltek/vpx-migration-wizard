@@ -96,6 +96,7 @@ import vpx109_autostop
 import vpx109_choose
 import vpx109_displays
 import vpx109_finish
+import vpx109_fsops
 import vpx109_iniclean
 import vpx109_install
 import vpx109_layout
@@ -7684,13 +7685,14 @@ def _atomic_write_bytes(dest: Path, data: bytes) -> None:
     tmp = dest.with_name(f".{dest.name}.migrate_tmp")
     try:
         tmp.write_bytes(data)
-        os.replace(tmp, dest)
+        vpx109_fsops.retry(lambda: os.replace(tmp, dest))  # a file another program holds for a moment is tried again
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
 
 
 def execute_transfer(transfer: Transfer, dry_run: bool) -> str:
+    transfer = vpx109_fsops.extended(transfer)  # a path over Windows' 260 characters is written as an extended-length one
     if transfer.action == "REMOVE":
         if dry_run:
             return "planned"
@@ -7784,9 +7786,9 @@ def _transfer_file(source: Path, dest: Path, action: str) -> str:
             pass  # Cross-volume or unsupported filesystem; fall back to atomic copy.
     tmp = dest.with_name(f".{dest.name}.migrate_tmp")
     try:
-        shutil.copy2(source, tmp)
+        vpx109_fsops.retry(lambda: shutil.copy2(source, tmp))  # antivirus or the indexer may hold the file for a moment
         vpx109_layout.verify_copied_file(source, tmp)  # raises OSError; dest stays as it was
-        os.replace(tmp, dest)
+        vpx109_fsops.retry(lambda: os.replace(tmp, dest))
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise
@@ -11266,6 +11268,9 @@ def run_self_test() -> int:
     __import__("vpx109_b2sart").self_test(sys.modules[__name__])
     __import__("vpx109_refresh").self_test()
     __import__("vpx109_diag").self_test()
+    __import__("vpx109_dbbackup").self_test()
+    __import__("vpx109_fsops").self_test()
+    __import__("vpx109_space").self_test()
     __import__("vpx109_pupdmd").self_test(sys.modules[__name__])
     __import__("vpx109_recheck").self_test(sys.modules[__name__])
     vpx109_info.self_test(sys.modules[__name__])

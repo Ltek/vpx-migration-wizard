@@ -2,6 +2,14 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.31.108
+
+- **Free-space check before migrating.** The Scan results show how much room the destination drive has next to the space the ticked tables need (the whole size when 10.8 and 10.9 are on different drives, since a link cannot cross drives). Short of space: a red line, and Migrate asks first (the wizard also refuses to start unless you confirm). Less than 256 MB left afterwards: a yellow line. With Hardlink the need is small.
+- **Long paths and locked files.** A path of 260 characters or more is now copied with Windows' extended-length form, so the copy no longer stops part-way with a raw Windows error. (Such tables still start unticked, with a note: VPX and Popper may not open files that deep unless Windows long paths are on.) A file that antivirus or the indexer holds for a moment is tried again, five times with short pauses, before the error is shown.
+- **Popper database backups in one folder.** Backups of `PUPDatabase.db` go to `_vpx109_db_backups` next to it, not beside it. No new backup is made while the newest one is identical to the database, the 10 newest are kept plus the newest of each of the last 14 days, and backups an older wizard left beside the database are moved there. The restore box takes a file from that folder.
+- **Tables added to Popper show their media.** A game added by **Add tables to Popper** now gets an empty (not missing) `MediaSearch`, a `DateFileUpdated` and a `GamesStats` row, which Popper's Media Manager needs to show the media it downloads for the game.
+- `vpx109_fsops.py`, `vpx109_space.py` and `vpx109_dbbackup.py` are in the packaging lists of `tools/package.sh` and `tools/package.ps1`.
+
 ## v2026.12.31.107
 
 - **The count of migrated tables no longer passes the total** ("188 of 173 tables migrated"). It counted every folder in the 10.9 Tables folder, including the tables that were never in 10.8 (VPMU, VR and others). It now counts only the 10.8 tables that have a folder in 10.9.
