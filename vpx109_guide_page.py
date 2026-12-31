@@ -135,6 +135,9 @@ PAGE = r"""<!doctype html>
   .card .num { font-size:20px; font-weight:700; } .card .lbl { font-size:12.5px; color:var(--muted); }
   .card.card-attn { border-color:var(--warn); background:rgba(240,193,75,.10); } .card.card-attn .num, .card.card-attn .lbl { color:var(--warn); }
   .card.card-info { border-color:var(--accent); background:transparent; } .card.card-info .num, .card.card-info .lbl { color:var(--accent); }
+  details.sect > summary { cursor:pointer; list-style:revert; } details.sect > summary h3 { margin:0; display:inline; } details.sect[open] > summary { margin-bottom:8px; }
+  details.sect > summary .stat { font-size:13px; color:var(--muted); margin-left:8px; font-weight:400; }
+  details.advplain { margin:2px 0 10px 24px; border:0; background:none; padding:0; } details.advplain > summary { cursor:pointer; font-weight:600; color:var(--accent); }
   .cats { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:8px; margin:8px 0; }
   .cat { text-align:left; border:1px solid var(--border); border-radius:8px; padding:8px 10px; background:var(--card); cursor:pointer; color:var(--text); }
   .cat .num { font-size:22px; font-weight:700; display:block; } .cat .lbl { font-size:13.5px; font-weight:600; display:block; } .cat .sub { font-size:12px; color:var(--muted); display:block; font-weight:400; }
@@ -815,18 +818,18 @@ async function drawMigrate(s, el, x) {
   const modeLabel = (MODES.find(m => m[0] === mode) || MODES[1])[1];
   const typeWarn = migrated ? `${migrated} table${migrated === 1 ? ' is' : 's are'} already migrated with ${modeLabel}. A new type applies only to files migrated from now on: tables already migrated keep theirs, because files already there are not copied again. The removal check (step 9) looks at each file, so a mix works. Unlock anyway?` : '';
   const typeBox = isLocked('migtype') && migChosen()
-    ? `<div class="decision"><h3>Migration type <span class="stchip st-done" style="vertical-align:middle">Done</span> <span class="small muted" title="Locked">&#x1F512;</span></h3>
+    ? sectHtml('migtype', 'Migration type <span class="stchip st-done" style="vertical-align:middle">Done</span> <span class="small muted" title="Locked">&#x1F512;</span>', esc(modeLabel), `
       <div class="row tight" style="margin:0"><span><strong>${esc(modeLabel)}</strong> <span class="small muted">${esc((MODES.find(m => m[0] === mode) || MODES[1])[2])}</span></span><button type="button" class="btn-outline lk-open" data-lk="migtype" ${typeWarn ? `data-warn="${esc(typeWarn)}"` : ''}>&#x1F513; Unlock to change</button></div>
-      ${mode === 'hardlink' ? `<details style="margin-top:6px"><summary class="small"><strong>With Hardlink, 10.8 and 10.9 share some files</strong></summary><div class="small muted infoline">${hlNote.replace(/^<strong>[^<]*<\/strong>\s*/, '')}</div></details>` : ''}${driveLine}</div>`
-    : `<div class="decision"><h3>Migration type${migChosen() ? lockBtn('migtype') : ''}</h3><div class="modes">${MODES.map(([k, l, d]) => `<button type="button" class="mode ${mode === k ? 'sel' : ''}" data-mode="${k}"><strong>${l}</strong><span class="hint">${esc(d)}</span></button>`).join('')}</div>
+      ${mode === 'hardlink' ? `<details style="margin-top:6px"><summary class="small"><strong>With Hardlink, 10.8 and 10.9 share some files</strong></summary><div class="small muted infoline">${hlNote.replace(/^<strong>[^<]*<\/strong>\s*/, '')}</div></details>` : ''}${driveLine}`)
+    : sectHtml('migtype', `Migration type${migChosen() ? lockBtn('migtype') : ''}`, esc(modeLabel), `<div class="modes">${MODES.map(([k, l, d]) => `<button type="button" class="mode ${mode === k ? 'sel' : ''}" data-mode="${k}"><strong>${l}</strong><span class="hint">${esc(d)}</span></button>`).join('')}</div>
       ${driveLine}
       <div class="small muted infoline">${hlNote}</div>
-      ${sum.hardlink_issue && mode === 'hardlink' ? `<div class="err small">${esc(sum.hardlink_issue)}</div>` : ''}</div>`;
-  el.insertAdjacentHTML('beforeend', `
-    <details class="decision advopts" ${(S.ui || {})['advopts'] ? 'open' : ''}><summary><h3 style="display:inline">Advanced Options</h3> <span class="small muted">${scanned ? 'locked to the last scan; click Scan again to change them' : 'everything is migrated unless an exception is ticked'}</span></summary>
-      <div id="mig-opts">${optionRows(opts, scanned)}</div></details>
-    ${typeBox}
-    ${scanned ? '' : '<div class="row"><button id="mig-scan" class="primary">Scan the tables</button><span class="small muted">Scanning only reads; nothing is copied until Migrate.</span></div>'}`);
+      ${sum.hardlink_issue && mode === 'hardlink' ? `<div class="err small">${esc(sum.hardlink_issue)}</div>` : ''}`);
+  // under the scan buttons: Advanced Options, indented and without a border of its own; then the Migration type
+  el.querySelector('#mig-adv').innerHTML = `<details class="advplain advopts" ${(S.ui || {})['advopts'] ? 'open' : ''}><summary>Advanced Options <span class="small muted" style="font-weight:400">${scanned ? 'locked to the last scan; click Scan again to change them' : 'everything is migrated unless an exception is ticked'}</span></summary>
+      <div id="mig-opts">${optionRows(opts, scanned)}</div></details>`;
+  el.querySelector('#mig-type').innerHTML = typeBox;
+  bindSects(el);
   const ao = el.querySelector('details.advopts');
   ao.addEventListener('toggle', () => api('/api/guide/open', {id:'advopts', open:ao.open}).then(() => { S.ui = S.ui || {}; S.ui.advopts = ao.open; }).catch(() => {}));
   const bindOpts = () => {
@@ -859,11 +862,16 @@ async function drawMigrate(s, el, x) {
   });
   const doReset = () => guard(async () => { await api('/api/reset-scan', {}); MIG.sel = new Set(); await render(); });
   MIG.scanAction = doScan; MIG.resetAction = doReset;  // the Scan results bar (drawResults) uses these
+  if (!scanned) {
+    el.querySelector('#mig-top').innerHTML = `<div class="decision"><h3>Scan results <span class="small muted" style="font-weight:400">not scanned yet</span></h3>
+      <div class="scanbar"><button id="mig-scan" class="primary">Scan the tables</button><a class="btnlink" href="/api/guide/scan-export.json" download><button type="button" class="btn-outline" title="One JSON file with the reason for every table, to send to whoever helps you">Export scan results</button></a></div>
+      <p class="small muted" style="margin:0">Scanning only reads; nothing is copied until Migrate. Export scan results saves one JSON file with what is in 10.8 and 10.9 and the reason for each table, to send to whoever helps you.</p></div>`;
+  }
   const sbtn = el.querySelector('#mig-scan'); if (sbtn) sbtn.addEventListener('click', doScan);
-  if (scanned) drawResults(x.below, st);
+  if (scanned) drawResults(el.querySelector('#mig-top'), el, st);
 }
 
-function drawResults(el, st) {
+function drawResults(top, el, st) {
   const tables = st.tables || [];
   if (!MIG.loaded) { MIG.sel = new Set(tables.filter(t => t.selected && !t.migrated && !t.partial_new).map(t => t.stem)); MIG.loaded = true; }  // tables already in 10.9 with files to add stay unticked
   if (DMD_PENDING && tables.length) {  // Prepare (step 6's DMD positions): tick exactly the tables to migrate again
@@ -889,13 +897,18 @@ function drawResults(el, st) {
   // yellow: needs attention or action (when not 0); blue: information
   const pendingN = cnt('pending');
   const catBox = (k, num, lbl, sub, cls) => `<button type="button" class="cat ${cls} ${MIG.filter === k ? 'on' : ''}" data-f="${k}" title="Show these tables"><span class="num">${num}</span><span class="lbl">${lbl}</span><span class="sub">${sub}</span></button>`;
-  el.innerHTML = `<div class="decision"${nNew || nAdd ? ' style="border-left-color:var(--warn)"' : ''}><h3>Scan results <span class="small muted" style="font-weight:400">${tables.length} tables &middot; ${esc(sum.mode_label || '')} into <code>${esc(sum.dest_tables || '')}</code></span></h3>
+  top.innerHTML = `<div class="decision"${nNew || nAdd ? ' style="border-left-color:var(--warn)"' : ''}><h3>Scan results <span class="small muted" style="font-weight:400">${tables.length} tables &middot; ${esc(sum.mode_label || '')} into <code>${esc(sum.dest_tables || '')}</code></span></h3>
+    <div class="cats">${catBox('new', nNew, 'Not in 10.9 yet', 'new tables to migrate', nNew ? 'c-attn' : '')}${catBox('add', nAdd, 'In 10.9, files to add', 'for example .info, settings files', nAdd ? 'c-attn' : '')}${catBox('done', nDone, 'Up to date', 'nothing to do', 'c-ok')}${catBox('attn', nAttn, 'Needs you', 'user action, missing ROM, errors', nAttn ? 'c-err' : '')}</div>
     <div class="scanbar"><button id="mig-scan" class="primary">Scan again</button><button id="mig-reset">Clear the scan</button>
       <a class="btnlink" href="/api/guide/scan-export.json" download><button type="button" class="btn-outline" title="One JSON file with the reason for every table, to send to whoever helps you">Export scan results</button></a>
       <a class="btnlink" href="/api/guide/report.html" download><button type="button" class="btn-outline">HTML report</button></a>
       <a class="btnlink" href="/api/guide/report.csv" download><button type="button" class="btn-outline">CSV report</button></a></div>
-    <div class="cats">${catBox('new', nNew, 'Not in 10.9 yet', 'new tables to migrate', nNew ? 'c-attn' : '')}${catBox('add', nAdd, 'In 10.9, files to add', 'for example .info, settings files', nAdd ? 'c-attn' : '')}${catBox('done', nDone, 'Up to date', 'nothing to do', 'c-ok')}${catBox('attn', nAttn, 'Needs you', 'user action, missing ROM, errors', nAttn ? 'c-err' : '')}</div>
-    <p class="small muted" style="margin:0 0 6px">Click a box to show those tables. Tables already in 10.9 with files to add start unticked: tick them (or <strong>Tick all that need files</strong>) and Migrate to add only the missing files.</p>
+    <div class="scanbar"><button id="r-go" class="primary" ${MIG.sel.size ? '' : 'disabled'}>Migrate ${MIG.sel.size} selected table${MIG.sel.size === 1 ? '' : 's'}</button>
+      <span class="small muted">${MIG.sel.size} ticked &middot; new disk space ${fmt(selBytes)} &middot; ${esc(sum.mode_label || '')}. Click a box above to see those tables below.</span></div></div>`;
+  let tb = el.querySelector('#mig-tables');
+  if (!tb) { tb = document.createElement('div'); tb.id = 'mig-tables'; el.appendChild(tb); }
+  tb.innerHTML = sectHtml('results', 'Tables', `${shown.length} of ${tables.length} shown${MIG.filter !== 'all' ? ' (filtered)' : ''} &middot; ${MIG.sel.size} ticked`, `
+    <p class="small muted" style="margin:0 0 6px">Tables already in 10.9 with files to add start unticked: tick them (or <strong>Tick all that need files</strong>) and Migrate to add only the missing files.</p>
     <div class="row"><input type="text" id="r-q" placeholder="Search table, ROM or PuP pack" value="${esc(MIG.q)}" style="flex:0 1 280px">
       <select id="r-sort"><option value="name">Sort by name</option><option value="size">Sort by size</option></select>
       <button id="r-sel">Select shown</button><button id="r-desel">Deselect shown</button><button id="r-clean">Select tables with no user action</button><button id="r-addall">Tick all that need files</button></div>
@@ -915,23 +928,24 @@ function drawResults(el, st) {
         <td>${notes(t, 'info').map(n => line(n, 'n-info', 'INFO')).join('') || '<span class="muted">-</span>'}</td>
         <td>${(t.missing || []).map(m => `<div class="note n-miss">${esc(m)}</div>`).join('') || '<span class="muted">-</span>'}</td></tr>`;
     }).join('') || '<tr><td colspan="8" class="muted">Nothing matches.</td></tr>'}</tbody></table></div>
-    <div class="migbar"><button id="r-go" class="primary" ${MIG.sel.size ? '' : 'disabled'}>Migrate ${MIG.sel.size} selected table${MIG.sel.size === 1 ? '' : 's'}</button>
-      <span class="small muted">${MIG.sel.size} ticked &middot; new disk space ${fmt(selBytes)} &middot; ${esc(sum.mode_label || '')}</span></div></div>`;
-  const redraw = () => drawResults(el, st);
-  el.querySelector('#r-sort').value = MIG.sort;
-  el.querySelector('#r-sort').addEventListener('change', e => { MIG.sort = e.target.value; redraw(); });
-  const q = el.querySelector('#r-q');
+  `);
+  bindSects(tb);
+  const redraw = () => drawResults(top, el, st);
+  tb.querySelector('#r-sort').value = MIG.sort;
+  tb.querySelector('#r-sort').addEventListener('change', e => { MIG.sort = e.target.value; redraw(); });
+  const q = tb.querySelector('#r-q');
   q.addEventListener('input', () => { MIG.q = q.value.toLowerCase(); redraw(); const n = el.querySelector('#r-q'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); });
-  el.querySelectorAll('.pill[data-f], .cat[data-f]').forEach(b => b.addEventListener('click', () => { MIG.filter = MIG.filter === b.dataset.f && b.classList.contains('cat') ? 'all' : b.dataset.f; redraw(); }));
-  el.querySelector('#r-addall').addEventListener('click', () => { tables.filter(t => cat(t) === 'add').forEach(t => MIG.sel.add(t.stem)); redraw(); });
-  const sb = el.querySelector('#mig-scan'); if (sb && MIG.scanAction) sb.addEventListener('click', MIG.scanAction);
-  const rb = el.querySelector('#mig-reset'); if (rb && MIG.resetAction) rb.addEventListener('click', MIG.resetAction);
-  el.querySelectorAll('.r-chk').forEach(c => c.addEventListener('change', () => { c.checked ? MIG.sel.add(c.dataset.s) : MIG.sel.delete(c.dataset.s); redraw(); }));
+  top.querySelectorAll('.cat[data-f]').forEach(b => b.addEventListener('click', () => { MIG.filter = MIG.filter === b.dataset.f ? 'all' : b.dataset.f; setSect('results', true); redraw(); }));
+  tb.querySelectorAll('.pill[data-f]').forEach(b => b.addEventListener('click', () => { MIG.filter = b.dataset.f; redraw(); }));
+  tb.querySelector('#r-addall').addEventListener('click', () => { tables.filter(t => cat(t) === 'add').forEach(t => MIG.sel.add(t.stem)); redraw(); });
+  const sb = top.querySelector('#mig-scan'); if (sb && MIG.scanAction) sb.addEventListener('click', MIG.scanAction);
+  const rb = top.querySelector('#mig-reset'); if (rb && MIG.resetAction) rb.addEventListener('click', MIG.resetAction);
+  tb.querySelectorAll('.r-chk').forEach(c => c.addEventListener('change', () => { c.checked ? MIG.sel.add(c.dataset.s) : MIG.sel.delete(c.dataset.s); redraw(); }));
   const pick = on => shown.filter(t => !t.migrated).forEach(t => on ? MIG.sel.add(t.stem) : MIG.sel.delete(t.stem));
-  el.querySelector('#r-sel').addEventListener('click', () => { pick(true); redraw(); });
-  el.querySelector('#r-desel').addEventListener('click', () => { pick(false); redraw(); });
-  el.querySelector('#r-clean').addEventListener('click', () => { MIG.sel = new Set(tables.filter(t => !t.migrated && !has(t, 'action-needed') && !has(t, 'errors')).map(t => t.stem)); redraw(); });
-  el.querySelector('#r-go').addEventListener('click', () => guard(async () => {
+  tb.querySelector('#r-sel').addEventListener('click', () => { pick(true); redraw(); });
+  tb.querySelector('#r-desel').addEventListener('click', () => { pick(false); redraw(); });
+  tb.querySelector('#r-clean').addEventListener('click', () => { MIG.sel = new Set(tables.filter(t => !t.migrated && !has(t, 'action-needed') && !has(t, 'errors')).map(t => t.stem)); redraw(); });
+  top.querySelector('#r-go').addEventListener('click', () => guard(async () => {
     if (!confirm(`Migrate ${MIG.sel.size} table(s) now (${st.options.mode || 'copy'})? The 10.8 tables stay where they are.`)) return;
     await api('/api/execute', {stems: [...MIG.sel]});
     const did = [...MIG.sel];
@@ -1406,6 +1420,10 @@ function drawKeys(el, k) {
       <p class="small muted" style="margin:4px 0 0">From nailbuster's <a href="${esc(k.page || '')}" target="_blank" rel="noopener">Popper and VPX 10.9 page</a>.</p>`}</div>`;
 }
 const MV = {plan: null, want: new Map(), text: ''};
+const sectOpen = id => !!(S.ui || {})['sect:' + id];
+const sectHtml = (id, title, stat, body, style) => `<details class="decision sect" data-sect="${id}" ${sectOpen(id) ? 'open' : ''}${style ? ` style="${style}"` : ''}><summary><h3>${title}</h3>${stat ? `<span class="stat">${stat}</span>` : ''}</summary>${body}</details>`;
+const setSect = (id, open) => { S.ui = S.ui || {}; S.ui['sect:' + id] = open; return api('/api/guide/open', {id: 'sect:' + id, open}).catch(() => {}); };
+const bindSects = root => root.querySelectorAll('details.sect[data-sect]').forEach(d => { if (d._bound) return; d._bound = true; d.addEventListener('toggle', () => { setSect(d.dataset.sect, d.open); }); });
 let ADD_SEL = null;
 async function drawAdd(box) {
   const p = await api('/api/guide/popper-add-plan', {}).catch(() => null);
@@ -1769,7 +1787,7 @@ function drawRefresh(el, r) {
   if (!t.length && !nw.length) { el.innerHTML = `<p class="small muted" style="margin:8px 0 0">Update changed tables: the ${r.checked} migrated table${r.checked === 1 ? '' : 's'} match 10.8 (nothing replaced there since the migration).</p>`; return; }
   if (!REFRESH_SEL) REFRESH_SEL = new Set(t.map(x => x.table));
   const hl = r.mode === 'hardlink';
-  el.innerHTML = `<div class="decision" style="border-color:var(--warn)"><h3>Update changed tables ${t.length ? '<span class="stchip st-changed" style="vertical-align:middle">Changed in 10.8</span>' : OPT_CHIP}</h3>
+  el.innerHTML = sectHtml('refresh', 'Update changed tables', `${t.length} table${t.length === 1 ? '' : 's'} changed in 10.8${nw.length ? `, ${nw.length} newer in 10.9` : ''}`, `
     <p class="small" style="margin:0">The table files below are different in 10.8 than in 10.9: a new version was put in the 10.8 folder after the table was migrated${hl ? ', so the hardlink to the old file no longer points at it' : ''}. <strong>Update</strong> replaces only those files in 10.9 with ${hl ? 'a new hardlink (no extra space)' : 'a copy of the 10.8 file'}. Settings, high scores, <code>nvram</code>, <code>.ini</code>, <code>.info</code> and <code>.nix</code> are never touched. A file saved later in 10.9 than in 10.8 is left alone. Close VPX and Popper first.</p>
     ${t.length ? `<div class="row tight"><button type="button" class="btn-outline small-btn" id="rf-all">Tick all</button><button type="button" class="btn-outline small-btn" id="rf-none">Untick all</button></div>
     <div style="max-height:320px;overflow:auto"><table class="fixes"><thead><tr><th></th><th>Table</th><th>What changes</th><th>Size</th></tr></thead><tbody>
@@ -1780,7 +1798,8 @@ function drawRefresh(el, r) {
     <div class="row"><button type="button" id="rf-go" class="primary">Update ticked tables</button><span class="small muted">${hl ? 'Each file is relinked from 10.8; the old 10.9 data is freed.' : 'Each file is copied through a temporary name, so a failure keeps the old file.'}</span></div>` : ''}
     ${nw.length ? `<details class="tini"><summary class="small"><strong>${nw.length} table${nw.length === 1 ? ' has' : 's have'} a newer file in 10.9 than in 10.8</strong> <span class="muted">(left alone: saved in VPX 10.9 after the 10.8 file)</span></summary>
       <ul class="small files">${nw.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${x.files.map(esc).join(', ')}</span></li>`).join('')}</ul></details>` : ''}
-  </div>`;
+  `, t.length ? 'border-color:var(--warn)' : '');
+  bindSects(el);
   el.querySelectorAll('.rfchk').forEach(c => c.addEventListener('change', () => { c.checked ? REFRESH_SEL.add(c.dataset.t) : REFRESH_SEL.delete(c.dataset.t); }));
   const all = el.querySelector('#rf-all'); if (all) all.addEventListener('click', () => { REFRESH_SEL = new Set(t.map(x => x.table)); drawRefresh(el, r); });
   const none = el.querySelector('#rf-none'); if (none) none.addEventListener('click', () => { REFRESH_SEL = new Set(); drawRefresh(el, r); });
@@ -2072,10 +2091,10 @@ BODY.popper = async (s, el, x) => {
 function remainingBox(s) {
   const rem = s.remaining || [], lo = s.left_out || [];
   if (!rem.length && !lo.length) return '';
-  return `<div class="decision"><h3>Not migrated yet (${rem.length})</h3>
+  return sectHtml('notmig', 'Not migrated yet', `${rem.length} table${rem.length === 1 ? '' : 's'}${lo.length ? `, ${lo.length} left out` : ''}`, `
     ${rem.length ? `<table class="issues"><thead><tr><th>Table</th><th>Why</th><th></th></tr></thead><tbody>${rem.map(r => `<tr><td><strong>${esc(r.stem)}</strong></td><td>${esc(r.why)}</td>
       <td><button type="button" class="small-btn leaveout" data-s="${esc(r.stem)}" title="Do not migrate this table; the step can then be Done">Leave out</button></td></tr>`).join('')}</tbody></table>` : '<p class="small ok">Every wanted table is in 10.9.</p>'}
-    ${lo.length ? `<p class="small muted">Left out by hand: ${lo.map(x => `${esc(x)} <a href="#" class="putback" data-s="${esc(x)}">put back</a>`).join(', ')}</p>` : ''}</div>`;
+    ${lo.length ? `<p class="small muted">Left out by hand: ${lo.map(x => `${esc(x)} <a href="#" class="putback" data-s="${esc(x)}">put back</a>`).join(', ')}</p>` : ''}`, rem.length ? 'border-color:var(--warn)' : '');
 }
 function bindRemaining(root) {
   root.querySelectorAll('.leaveout').forEach(b => b.addEventListener('click', () => guard(async () => { await api('/api/guide/leave-out', {stem: b.dataset.s, value: true}); await render(); })));
@@ -2094,21 +2113,23 @@ BODY.migrate = async (s, el, x) => {
     const nMl = ml && ml.ok ? (ml.fix || []).filter(x => x.media).length + (mlOn ? 0 : (ml.good || []).filter(x => x.media).length) : 0;
     if (nPup + nMl) fdm = {pup: nPup, ml: nMl, mlOn};
   }
-  el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose the layout in step 3)')}</code>.</div>
-    ${s.scanned ? '' : `<div class="row tight" style="margin:6px 0"><a class="btnlink" href="/api/guide/scan-export.json" download><button type="button" class="btn-outline" title="One JSON file: the tables in 10.8 and 10.9, what the scan decided for each, and why a table counts as not migrated">Export scan results</button></a><span class="small muted">A file to send to whoever helps you: every 10.8 table with the reason it is or is not migrated, the scan's findings, your mode and options, and free disk space. No file contents; the paths it holds are the ones shown on this page.</span></div>`}
+  const fdmN = fdm ? fdm.pup + fdm.ml : 0, dmdN = DMD_LAST ? (DMD_LAST.to_migrate || []).length : 0;
+  el.innerHTML = `<div id="mig-top"></div><div id="mig-adv"></div><div id="mig-type"></div>
+    <div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose the layout in step 3)')}</code>.</div>
     ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the vPin.</div>' : ''}
     ${remainingBox(s)}
     <div id="mig-refresh"></div>
-    ${DMD_LAST && (DMD_LAST.to_migrate || []).length ? `<div class="notice"><strong>${DMD_LAST.to_migrate.length} table(s) should be migrated again for their 10.8 DMD position</strong> (step 6, DMD positions from dmddevice.ini). Use <strong>Prepare</strong> there, or switch on Update existing 10.9 .ini / .nix files below, Scan again and tick: ${esc(DMD_LAST.to_migrate.slice(0, 6).join(', '))}${DMD_LAST.to_migrate.length > 6 ? ' and ' + (DMD_LAST.to_migrate.length - 6) + ' more' : ''}.</div>` : ''}
-    ${fdm ? `<div class="notice"><strong>${fdm.pup + fdm.ml} migrated table${fdm.pup + fdm.ml === 1 ? ' has' : 's have'} FullDMD media to set up</strong>, so the FullDMD video or image shows under the DMD as in 10.8:
+    ${dmdN ? sectHtml('dmdagain', 'DMD positions to migrate again', `${dmdN} table${dmdN === 1 ? '' : 's'}`, `<p class="small" style="margin:0"><strong>${dmdN} table(s) should be migrated again for their 10.8 DMD position</strong> (step 6, DMD positions from dmddevice.ini). Use <strong>Prepare</strong> there, or switch on Update existing 10.9 .ini / .nix files below, Scan again and tick: ${esc(DMD_LAST.to_migrate.slice(0, 6).join(', '))}${dmdN > 6 ? ' and ' + (dmdN - 6) + ' more' : ''}.</p>`, 'border-color:var(--warn)') : ''}
+    ${fdm ? sectHtml('fdmedia', 'FullDMD media to set up', `${fdmN} table${fdmN === 1 ? '' : 's'}`, `<p class="small" style="margin:0"><strong>${fdmN} migrated table${fdmN === 1 ? ' has' : 's have'} FullDMD media to set up</strong>, so the FullDMD video or image shows under the DMD as in 10.8:
       ${[fdm.pup ? `${fdm.pup} with a PuP pack` : '', fdm.ml ? `${fdm.ml} with Popper FullDMD media and no PuP pack (through MediaLoop${fdm.mlOn ? '' : ', which the Health Check installs'})` : ''].filter(Boolean).join('; ')}.
-      <a href="#" id="mig-fdm">Set them up in the Health Check</a> (step ${stepNo('settings')}, DMD &amp; FullDMD).</div>` : ''}
-    ${(s.notes || []).length ? `<div class="decision"><h3>Found in the 10.8 Tables folder</h3>
+      <a href="#" id="mig-fdm">Set them up in the Health Check</a> (step ${stepNo('settings')}, DMD &amp; FullDMD).</p>`, 'border-color:var(--warn)') : ''}
+    ${(s.notes || []).length ? sectHtml('found108', 'Found in the 10.8 Tables folder', `${s.notes.length} thing${s.notes.length === 1 ? '' : 's'} found`, `
       <table class="issues"><thead><tr><th>What was found</th><th>What it could cause</th><th>What to do</th></tr></thead><tbody>
       ${s.notes.map(n => `<tr><td><strong>${esc(n.issue)}</strong>${n.items && n.items.length ? `<details><summary class="small">Show ${n.items.length}${n.more ? '+' : ''}</summary><ul class="files">${n.items.map(i => `<li><code>${esc(i)}</code></li>`).join('')}${n.more ? `<li class="muted">and ${n.more} more</li>` : ''}</ul></details>` : ''}</td>
-        <td>${esc(n.risk)}</td><td>${esc(n.fix)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+        <td>${esc(n.risk)}</td><td>${esc(n.fix)}</td></tr>`).join('')}</tbody></table>`) : ''}`;
   x.below.innerHTML = '';
   bindRemaining(el);
+  bindSects(el);
   if (s.scanned) drawRefresh(el.querySelector('#mig-refresh'), await api('/api/guide/refresh-review', {}).catch(() => null));
   const fl = el.querySelector('#mig-fdm');
   if (fl) fl.addEventListener('click', e => { e.preventDefault(); guard(async () => { await gotoStep('settings'); const t = document.getElementById('st-pupdmd'); if (t) t.scrollIntoView({behavior: 'smooth'}); }); });

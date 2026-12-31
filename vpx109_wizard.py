@@ -894,7 +894,8 @@ def _compute_steps_raw(core: Any, state: Any, data: dict[str, Any]) -> list[dict
     left_out = {str(x).casefold() for x in (data.get("left_out") or [])}
     remaining = [s for s in stems if s.casefold() not in migrated and s.casefold() not in left_out]
     skipped = [s for s in stems if s.casefold() not in migrated and s.casefold() in left_out]
-    extra = {"total": len(stems), "migrated": len(migrated), "remaining": [_why_not_migrated(state, s) for s in remaining[:200]],
+    extra = {"total": len(stems), "migrated": sum(1 for x in stems if x.casefold() in migrated),  # of the 10.8 tables, not every folder in 10.9 (VPMU, VR and other tables live there too)
+              "remaining": [_why_not_migrated(state, s) for s in remaining[:200]],
              "left_out": skipped}
     lo_note = f" ({len(skipped)} left out by hand)" if skipped else ""
     if not stems:
@@ -2845,6 +2846,15 @@ def self_test(core: Any) -> None:
         assert steps["cabinet"]["state"] == "done" and steps["migrate"]["state"] == "done" and steps["migrate"]["more"] == 1, steps["migrate"]
         assert "1 table(s) can be migrated, not migrated yet: Gamma" in steps["migrate"]["summary"], steps["migrate"]
         assert steps["migrate"]["remaining"][0]["stem"] == "Gamma" and "Scan" in steps["migrate"]["remaining"][0]["why"]
+        import shutil as _sh
+
+        for extra_ in ("VPMU One", "VR Two"):  # tables in 10.9 that never were in 10.8: not counted as migrated
+            (base / "vPinball" / "Tables" / extra_).mkdir()
+            (base / "vPinball" / "Tables" / extra_ / f"{extra_}.vpx").write_bytes(b"V" * 10)
+        more = {x["id"]: x for x in compute_steps(core, st, load_status(st))}["migrate"]
+        assert more["migrated"] == 2 and more["migrated"] <= more["total"] == 3, more  # not 4: only 10.8 tables count
+        for extra_ in ("VPMU One", "VR Two"):
+            _sh.rmtree(base / "vPinball" / "Tables" / extra_)
         lo = {x["id"]: x for x in handle_post(st, "/api/guide/leave-out", {"stem": "Gamma"})["steps"]}["migrate"]
         assert lo["state"] == "done" and "left out" in lo["summary"] and lo["left_out"] == ["Gamma"], lo
         code, body_, kind_ = handle_get(st, "/api/guide/scan-export.json", {})
