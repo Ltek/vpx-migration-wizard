@@ -2053,6 +2053,7 @@ BODY.migrate = async (s, el, x) => {
     if (nPup + nMl) fdm = {pup: nPup, ml: nMl, mlOn};
   }
   el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose the layout in step 3)')}</code>.</div>
+    <div class="row tight" style="margin:6px 0"><a class="btnlink" href="/api/guide/scan-export.json" download><button type="button" class="btn-outline" title="One JSON file: the tables in 10.8 and 10.9, what the scan decided for each, and why a table counts as not migrated">Export scan results</button></a><span class="small muted">A file to send to whoever helps you: every 10.8 table with the reason it is or is not migrated, the scan's findings, your mode and options, and free disk space. No file contents; the paths it holds are the ones shown on this page.</span></div>
     ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the vPin.</div>' : ''}
     ${remainingBox(s)}
     <div id="mig-refresh"></div>

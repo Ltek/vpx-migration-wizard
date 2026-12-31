@@ -2,6 +2,11 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.31.104
+
+- **Export scan results (step 5).** One JSON file with every table in the 10.8 folder and the reason it counts as migrated or not: left out by hand, a duplicate name, hidden by Popper's IgnoreFileScan list, the scan failed, copying failed, a 10.9 folder with a similar name exists (name mismatch), a 10.9 folder without a `.vpx`, not ticked, not in the scan, or not scanned yet. It also holds each scanned table's warnings, missing files and transfer counts, the 10.9 folders that match no 10.8 table, the scan notes, your mode and options, the tables **Update changed tables** would change, free disk space on both drives, and each step's status. No file contents are read; the paths are those the pages show. Works before a scan too, with less detail.
+- `vpx109_diag.py` is in the packaging lists of `tools/package.sh` and `tools/package.ps1`.
+
 ## v2026.12.31.103
 
 - **Update changed tables (step 5).** A new version of a table put in the 10.8 folder after it was migrated used to stay unseen: with Hardlink the 10.9 name kept the old file, and a complete table is skipped by the migration. After a scan, step 5 now lists the migrated tables with files that are newer or different in 10.8 and replaces only those files in 10.9, with a new hardlink (Hardlink mode, no extra space) or a copy (Copy mode). Identical separate copies are linked again in Hardlink mode to free space. A file saved later in 10.9 than in 10.8 is left alone and listed. Settings, high scores, `nvram`, `.ini`, `.info` and `.nix` are never touched. Each file is written under a temporary name first, so a failure keeps the old one.

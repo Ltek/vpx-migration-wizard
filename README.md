@@ -141,6 +141,7 @@ to do; **Go there** opens that step at the right place.
 
 If some tables are migrated and others aren't, a yellow notice at the top of every page says how many, and step 5
 lists each missing table with the reason. A table you don't want in 10.9 can be **left out**.
+**Export scan results** saves one JSON file with the reason for every table (hidden by Popper, a similar folder name, a failed scan, ...), the scan's findings and your options, to send to whoever helps you.
 
 ---
 

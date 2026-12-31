@@ -34,6 +34,7 @@ import vpx109_nix as nixr
 import vpx109_tableini as tini
 import vpx109_b2sart as b2art
 import vpx109_refresh as refresh
+import vpx109_diag as diag
 import vpx109_pupdmd as pupdmd
 import vpx109_medialoop as mloop
 import vpx109_popper_move as pmove
@@ -1825,6 +1826,38 @@ def medialoop_auto(state: Any, ml: dict[str, Any], root: str) -> str:
     return msg
 
 
+def scan_export(core: Any, state: Any) -> bytes:
+    """The JSON of step 5's Export scan results: what is in 10.8 and 10.9, and why each table is or is not migrated."""
+
+    import vpx109_version as ver
+
+    plans = list(getattr(state, "last_plans", None) or [])
+    data = load_status(state)
+    skip: set[str] = set()
+    try:
+        skip = set(core.layout_for(state._build_args(state.paths, state.options, media_only=False)).skip_stems)
+    except Exception:  # noqa: BLE001 - the export still works without the Popper list
+        pass
+    extras: dict[str, Any] = {}
+
+    def add(key: str, fn: Callable[[], Any]) -> None:
+        try:
+            extras[key] = fn()
+        except Exception as exc:  # noqa: BLE001 - one failing part must not stop the export
+            extras[key] = {"error": str(exc)[:200]}
+
+    add("scan_notes", lambda: source_scan_notes(state))
+    add("scan_summary", lambda: state._summary_payload())
+    add("hardlink_issue", lambda: state._hardlink_issue())
+    add("update_changed_tables", lambda: {k: [t["table"] if isinstance(t, dict) else t for t in v] if isinstance(v, list) else v
+                                          for k, v in refresh.review(plans, _migration_mode(state), core.MUTABLE_KINDS).items() if k in {"ok", "reason", "tables", "newer", "checked", "same"}})
+    add("steps", lambda: [{"id": x["id"], "state": x["state"], "summary": x["summary"]} for x in _compute_steps_raw(core, state, data)])
+    add("popper", lambda: {"database": state.paths.get("source_popper_db", ""), "not_using_popper": bool(data["steps"].get("popper_skip", {}).get("done"))})
+    return diag.to_json(diag.build(version=ver.VERSION, mode=_migration_mode(state), options=dict(getattr(state, "options", {}) or {}),
+                                   paths={k: str(v) for k, v in (state.paths or {}).items()}, plans=plans, skip_keys=skip,
+                                   ignored_fn=core.ignored_table, left_out=data.get("left_out") or [], scanned=bool(plans), extras=extras))
+
+
 def handle_get(state: Any, path: str, query: dict[str, list[str]]) -> tuple[int, Any, str]:
     """``(status, payload, kind)``; kind is ``json`` or ``csv``."""
 
@@ -1882,6 +1915,9 @@ def handle_get(state: Any, path: str, query: dict[str, list[str]]) -> tuple[int,
         if path.endswith(".html"):
             return 200, (nixr.report_html(rev, ver.VERSION).encode("utf-8"), "text/html; charset=utf-8", f"vpx109-scoreview-dmd-report-{stamp}.html"), "download"
         return 200, (nixr.report_csv(rev), "text/csv; charset=utf-8", f"vpx109-scoreview-dmd-report-{stamp}.csv"), "download"
+    if path == "/api/guide/scan-export.json":
+        stamp = datetime.now().strftime("%Y%m%d-%H%M")
+        return 200, (scan_export(core, state), "application/json; charset=utf-8", f"vpx-migration-scan-export-{stamp}.json"), "download"
     if path == "/api/guide/export.csv":
         return 200, export_csv(state), "csv"
     if path in {"/api/guide/heartbeat", "/api/guide/bye"}:
@@ -2785,6 +2821,11 @@ def self_test(core: Any) -> None:
         assert steps["migrate"]["remaining"][0]["stem"] == "Gamma" and "Scan" in steps["migrate"]["remaining"][0]["why"]
         lo = {x["id"]: x for x in handle_post(st, "/api/guide/leave-out", {"stem": "Gamma"})["steps"]}["migrate"]
         assert lo["state"] == "done" and "left out" in lo["summary"] and lo["left_out"] == ["Gamma"], lo
+        code, body_, kind_ = handle_get(st, "/api/guide/scan-export.json", {})
+        assert code == 200 and kind_ == "download" and body_[2].endswith(".json"), (code, kind_)
+        exp = json.loads(body_[0])
+        assert exp["counts"]["by_reason"].get("left-out") == 1 and exp["counts"]["in_10_8_folder"] == 3, exp["counts"]
+        assert {r["stem"]: r["reason"] for r in exp["not_migrated"]}["Gamma"] == "left-out" and "steps" in exp and "scan_summary" in exp
         handle_post(st, "/api/guide/leave-out", {"stem": "Gamma", "value": False})
         assert steps["test"]["state"] == "attention", steps["test"]
         assert steps["install"]["state"] == "todo" and steps["before"]["state"] == "todo"
