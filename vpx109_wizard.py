@@ -33,6 +33,7 @@ import vpx109_finish as fin
 import vpx109_nix as nixr
 import vpx109_tableini as tini
 import vpx109_b2sart as b2art
+import vpx109_refresh as refresh
 import vpx109_pupdmd as pupdmd
 import vpx109_medialoop as mloop
 import vpx109_popper_move as pmove
@@ -169,6 +170,7 @@ CABINET_ONLY_ACTIONS = {
     "/api/guide/table-ini-repair": "Changing table settings files",
     "/api/guide/input-copy": "Copying the input settings",
     "/api/guide/b2sart-apply": "Changing backglasses",
+    "/api/guide/refresh-apply": "Updating changed tables",
     "/api/guide/b2sart-undo": "Changing backglasses",
     "/api/guide/pupdmd-apply": "Changing table settings and PuP packs",
     "/api/guide/pupdmd-undo": "Changing table settings and PuP packs",
@@ -769,6 +771,11 @@ def popper_has_emulator(db: str) -> bool:
         return False
     finally:
         con.close()
+
+
+def _migration_mode(state: Any) -> str:
+    m = str((getattr(state, "options", None) or {}).get("mode", "copy")).strip().casefold()
+    return m if m in {"copy", "hardlink", "move"} else "copy"
 
 
 def _why_not_migrated(state: Any, stem: str) -> dict[str, str]:
@@ -2210,6 +2217,21 @@ def _handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
 
         job.start("wizard-update", up_work)
         return {"started": True, "asset": info.get("asset"), "install": want_install}
+    if path == "/api/guide/refresh-review":
+        return refresh.review(getattr(state, "last_plans", None) or [], _migration_mode(state), core.MUTABLE_KINDS)
+    if path == "/api/guide/refresh-apply":
+        require_cabinet(state, path)
+        if inst.running_blockers():
+            raise ValueError("Close VPX and Popper first.")
+        mode = _migration_mode(state)
+        if mode == "hardlink":
+            why = state._hardlink_issue()
+            if why:
+                raise ValueError(why)
+        want = [str(x) for x in (body.get("tables") or [])]
+        if not want:
+            raise ValueError("Tick at least one table.")
+        return refresh.apply(getattr(state, "last_plans", None) or [], want, mode, core.MUTABLE_KINDS)
     if path == "/api/guide/b2sart-review":
         return b2s_art_review(core, state)
     if path in {"/api/guide/b2sart-apply", "/api/guide/b2sart-undo"}:

@@ -1252,7 +1252,7 @@ BODY.settings = async (s, el, x) => {
       ? `Checked at ${esc(CHECKS_AT)}. Each part below shows what it found; work down the page, in this order.`
       : 'Runs every check on this page, in the order to work through them: VPinballX.ini, the screens and windows, the table settings, the ScoreView layouts and the backglasses. Reads only; nothing changes until a fix is clicked.'}${scanned ? '' : ' <strong>No table scan yet since the wizard started:</strong> it scans the tables first (as in step 5, with the step 5 options), which takes a moment.'}</span></div>`
     + '<div id="st-folders"></div><div id="st-input"></div><div id="st-clean"></div>' + scrHtml
-    + '<div id="st-health"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-bright"></div><div id="st-tini"></div><div id="st-pupdmd"></div><div id="st-medialoop"></div><div id="st-nix"></div><div id="st-b2sart"></div>';
+    + '<div id="st-health"></div><div id="st-problems"></div><div id="st-place"></div><div id="st-bright"></div><div id="st-tini"></div><div id="st-pupdmd"></div><div id="st-medialoop"></div><div id="st-nix"></div><div id="st-b2sart"></div><div id="st-refresh"></div>';
   x.below.innerHTML = '';
   const fitem = (s.items || []).find(i => (i.problems || []).length);
   if (fitem) {  // the first thing to fix
@@ -1303,6 +1303,12 @@ BODY.settings = async (s, el, x) => {
   drawMediaLoop(q('#st-medialoop'), await api('/api/guide/medialoop-review', {}).catch(e => ({ok: false, reason: e.message})));
   drawNix(q('#st-nix'), CHECKS_AT ? await api('/api/guide/nix-review', {}).catch(() => null) : null);
   drawB2sArt(q('#st-b2sart'), await api('/api/guide/b2sart-review', {}).catch(() => null));
+  {
+    const rf = await api('/api/guide/refresh-review', {}).catch(() => null), box = q('#st-refresh'), n = rf && rf.ok ? (rf.tables || []).length : 0;
+    box.innerHTML = n ? `<div class="decision" style="border-color:var(--warn)"><h3>Tables changed in 10.8 since they were migrated <span class="stchip st-changed" style="vertical-align:middle">Changed in 10.8</span></h3>
+      <p class="small" style="margin:0">${n} table${n === 1 ? ' has' : 's have'} files that are newer or different in 10.8 than in 10.9 (for example a new version of the table put in the 10.8 folder): ${esc(rf.tables.slice(0, 6).map(x => x.table).join(', '))}${n > 6 ? ' and ' + (n - 6) + ' more' : ''}. <a href="#" id="st-refresh-go">Update them in step ${stepNo('migrate')}</a>.</p></div>` : '';
+    const g = box.querySelector('#st-refresh-go'); if (g) g.addEventListener('click', e => { e.preventDefault(); guard(async () => { await gotoStep('migrate'); }); });
+  }
   const runChecks = rescan => guard(async () => {
     ['#st-check', '#st-rescan'].forEach(id => { const b = q(id); if (b) b.disabled = true; });  // until the checks are done (render() redraws them)
     const finish = async note => {
@@ -1715,6 +1721,36 @@ function drawPupDmd(el, r) {
     const res = await api('/api/guide/pupdmd-undo', {tables: t}); banner(res.message, 'ok'); await again();
   }));
 }
+let REFRESH_SEL = null;
+function drawRefresh(el, r) {
+  if (!r || !r.ok) { el.innerHTML = r && r.reason && r.mode !== 'move' ? `<p class="small muted" style="margin:8px 0 0">Update changed tables: ${esc(r.reason)}</p>` : ''; return; }
+  const t = r.tables || [], nw = r.newer || [];
+  if (!t.length && !nw.length) { el.innerHTML = `<p class="small muted" style="margin:8px 0 0">Update changed tables: the ${r.checked} migrated table${r.checked === 1 ? '' : 's'} match 10.8 (nothing replaced there since the migration).</p>`; return; }
+  if (!REFRESH_SEL) REFRESH_SEL = new Set(t.map(x => x.table));
+  const hl = r.mode === 'hardlink';
+  el.innerHTML = `<div class="decision" style="border-color:var(--warn)"><h3>Update changed tables ${t.length ? '<span class="stchip st-changed" style="vertical-align:middle">Changed in 10.8</span>' : OPT_CHIP}</h3>
+    <p class="small" style="margin:0">The table files below are different in 10.8 than in 10.9: a new version was put in the 10.8 folder after the table was migrated${hl ? ', so the hardlink to the old file no longer points at it' : ''}. <strong>Update</strong> replaces only those files in 10.9 with ${hl ? 'a new hardlink (no extra space)' : 'a copy of the 10.8 file'}. Settings, high scores, <code>nvram</code>, <code>.ini</code>, <code>.info</code> and <code>.nix</code> are never touched. A file saved later in 10.9 than in 10.8 is left alone. Close VPX and Popper first.</p>
+    ${t.length ? `<div class="row tight"><button type="button" class="btn-outline small-btn" id="rf-all">Tick all</button><button type="button" class="btn-outline small-btn" id="rf-none">Untick all</button></div>
+    <div style="max-height:320px;overflow:auto"><table class="fixes"><thead><tr><th></th><th>Table</th><th>What changes</th><th>Size</th></tr></thead><tbody>
+    ${t.map(x => `<tr><td class="ck"><input type="checkbox" class="rfchk" data-t="${esc(x.table)}" ${REFRESH_SEL.has(x.table) ? 'checked' : ''}></td><td><strong>${esc(x.table)}</strong></td>
+      <td class="small">${x.update ? `${x.update} file${x.update === 1 ? '' : 's'} newer or new in 10.8` : ''}${x.update && x.relink ? '; ' : ''}${x.relink ? `${x.relink} identical cop${x.relink === 1 ? 'y' : 'ies'} to link` : ''}
+        <details><summary class="small muted">Show files</summary><ul class="small files">${x.files.map(f => `<li><code>${esc(f.rel)}</code> <span class="muted">${f.state === 'update' ? 'replaced' : f.state === 'new' ? 'added' : 'linked'}, ${fmt(f.size)}</span></li>`).join('')}</ul></details></td>
+      <td class="small">${fmt(x.bytes)}</td></tr>`).join('')}</tbody></table></div>
+    <div class="row"><button type="button" id="rf-go" class="primary">Update ticked tables</button><span class="small muted">${hl ? 'Each file is relinked from 10.8; the old 10.9 data is freed.' : 'Each file is copied through a temporary name, so a failure keeps the old file.'}</span></div>` : ''}
+    ${nw.length ? `<details class="tini"><summary class="small"><strong>${nw.length} table${nw.length === 1 ? ' has' : 's have'} a newer file in 10.9 than in 10.8</strong> <span class="muted">(left alone: saved in VPX 10.9 after the 10.8 file)</span></summary>
+      <ul class="small files">${nw.map(x => `<li><strong>${esc(x.table)}</strong> <span class="muted">${x.files.map(esc).join(', ')}</span></li>`).join('')}</ul></details>` : ''}
+  </div>`;
+  el.querySelectorAll('.rfchk').forEach(c => c.addEventListener('change', () => { c.checked ? REFRESH_SEL.add(c.dataset.t) : REFRESH_SEL.delete(c.dataset.t); }));
+  const all = el.querySelector('#rf-all'); if (all) all.addEventListener('click', () => { REFRESH_SEL = new Set(t.map(x => x.table)); drawRefresh(el, r); });
+  const none = el.querySelector('#rf-none'); if (none) none.addEventListener('click', () => { REFRESH_SEL = new Set(); drawRefresh(el, r); });
+  const go = el.querySelector('#rf-go');
+  if (go) go.addEventListener('click', () => guard(async () => {
+    const pick = [...REFRESH_SEL].filter(x => t.some(o => o.table === x));
+    if (!pick.length) { banner('Tick at least one table.', 'err'); return; }
+    const res = await api('/api/guide/refresh-apply', {tables: pick}); banner(res.message, res.errors && res.errors.length ? 'err' : 'ok'); REFRESH_SEL = null;
+    drawRefresh(el, await api('/api/guide/refresh-review', {}));
+  }));
+}
 let B2SART_SEL = null;
 function drawB2sArt(el, r) {
   const sk = (r && r.skipped) || [];
@@ -2019,6 +2055,7 @@ BODY.migrate = async (s, el, x) => {
   el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose the layout in step 3)')}</code>.</div>
     ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the vPin.</div>' : ''}
     ${remainingBox(s)}
+    <div id="mig-refresh"></div>
     ${DMD_LAST && (DMD_LAST.to_migrate || []).length ? `<div class="notice"><strong>${DMD_LAST.to_migrate.length} table(s) should be migrated again for their 10.8 DMD position</strong> (step 6, DMD positions from dmddevice.ini). Use <strong>Prepare</strong> there, or switch on Update existing 10.9 .ini / .nix files below, Scan again and tick: ${esc(DMD_LAST.to_migrate.slice(0, 6).join(', '))}${DMD_LAST.to_migrate.length > 6 ? ' and ' + (DMD_LAST.to_migrate.length - 6) + ' more' : ''}.</div>` : ''}
     ${fdm ? `<div class="notice"><strong>${fdm.pup + fdm.ml} migrated table${fdm.pup + fdm.ml === 1 ? ' has' : 's have'} FullDMD media to set up</strong>, so the FullDMD video or image shows under the DMD as in 10.8:
       ${[fdm.pup ? `${fdm.pup} with a PuP pack` : '', fdm.ml ? `${fdm.ml} with Popper FullDMD media and no PuP pack (through MediaLoop${fdm.mlOn ? '' : ', which the Health Check installs'})` : ''].filter(Boolean).join('; ')}.
@@ -2029,6 +2066,7 @@ BODY.migrate = async (s, el, x) => {
         <td>${esc(n.risk)}</td><td>${esc(n.fix)}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
   x.below.innerHTML = '';
   bindRemaining(el);
+  if (s.scanned) drawRefresh(el.querySelector('#mig-refresh'), await api('/api/guide/refresh-review', {}).catch(() => null));
   const fl = el.querySelector('#mig-fdm');
   if (fl) fl.addEventListener('click', e => { e.preventDefault(); guard(async () => { await gotoStep('settings'); const t = document.getElementById('st-pupdmd'); if (t) t.scrollIntoView({behavior: 'smooth'}); }); });
   x.title = 'Details';

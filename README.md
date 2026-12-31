@@ -224,6 +224,7 @@ Step 7's **Migration type** is Hardlink, Copy or Move.
 - **Files VPX changes are always separate copies:** table settings, high scores, `nvram`, `cfg`, `.ini`, `.nix`,
   `.info`.
 - Deleting a file through either name only removes that name.
+- **A new version of a table in the 10.8 folder** breaks the link for that file: 10.9 keeps the old one. Step 5's **Update changed tables** lists such tables after a scan and links the new file again (Copy mode copies it). A file saved later in 10.9 is left alone.
 - Backup tools that don't know hardlinks store linked files twice.
 - Hardlinks need both folders on one NTFS drive.
 

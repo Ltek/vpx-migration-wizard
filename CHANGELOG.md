@@ -2,6 +2,12 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.31.103
+
+- **Update changed tables (step 5).** A new version of a table put in the 10.8 folder after it was migrated used to stay unseen: with Hardlink the 10.9 name kept the old file, and a complete table is skipped by the migration. After a scan, step 5 now lists the migrated tables with files that are newer or different in 10.8 and replaces only those files in 10.9, with a new hardlink (Hardlink mode, no extra space) or a copy (Copy mode). Identical separate copies are linked again in Hardlink mode to free space. A file saved later in 10.9 than in 10.8 is left alone and listed. Settings, high scores, `nvram`, `.ini`, `.info` and `.nix` are never touched. Each file is written under a temporary name first, so a failure keeps the old one.
+- The Health Check (step 6) shows a notice, with a link to step 5, when tables changed in 10.8 since they were migrated.
+- `vpx109_refresh.py` is in the packaging lists of `tools/package.sh` and `tools/package.ps1`.
+
 ## v2026.12.30.102
 
 - **The wizard no longer fails on Windows set to some regional settings.** The running-program check read `tasklist`'s output as UTF-8, but `tasklist` writes in the console's code page, and in many locales its memory column holds a non-breaking space that is not valid UTF-8. The page then stayed empty and the console showed `UnicodeDecodeError`. The output is now decoded safely, and the other helper programs the wizard starts are read the same way.
