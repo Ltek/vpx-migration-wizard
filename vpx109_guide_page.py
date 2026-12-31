@@ -135,6 +135,13 @@ PAGE = r"""<!doctype html>
   .card .num { font-size:20px; font-weight:700; } .card .lbl { font-size:12.5px; color:var(--muted); }
   .card.card-attn { border-color:var(--warn); background:rgba(240,193,75,.10); } .card.card-attn .num, .card.card-attn .lbl { color:var(--warn); }
   .card.card-info { border-color:var(--accent); background:transparent; } .card.card-info .num, .card.card-info .lbl { color:var(--accent); }
+  .cats { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:8px; margin:8px 0; }
+  .cat { text-align:left; border:1px solid var(--border); border-radius:8px; padding:8px 10px; background:var(--card); cursor:pointer; color:var(--text); }
+  .cat .num { font-size:22px; font-weight:700; display:block; } .cat .lbl { font-size:13.5px; font-weight:600; display:block; } .cat .sub { font-size:12px; color:var(--muted); display:block; font-weight:400; }
+  .cat.c-attn { border-color:var(--warn); background:rgba(240,193,75,.10); } .cat.c-err { border-color:var(--err); background:rgba(255,123,114,.10); } .cat.c-ok { border-color:var(--ok); }
+  .cat.on { outline:2px solid var(--accent); }
+  .scanbar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin:0 0 6px; }
+  .migbar { position:sticky; bottom:0; z-index:2; background:var(--card); border-top:1px solid var(--border); padding:8px 6px; margin-top:6px; display:flex; gap:8px; flex-wrap:wrap; align-items:center; }
   .tscroll { max-height:70vh; overflow:auto; border:1px solid var(--border); border-radius:8px; }
   table.results th { position:sticky; top:0; background:var(--card); z-index:1; cursor:default; }
   table.results td { font-size:13.5px; }
@@ -819,9 +826,7 @@ async function drawMigrate(s, el, x) {
     <details class="decision advopts" ${(S.ui || {})['advopts'] ? 'open' : ''}><summary><h3 style="display:inline">Advanced Options</h3> <span class="small muted">${scanned ? 'locked to the last scan; click Scan again to change them' : 'everything is migrated unless an exception is ticked'}</span></summary>
       <div id="mig-opts">${optionRows(opts, scanned)}</div></details>
     ${typeBox}
-    <div class="row"><button id="mig-scan" class="primary">${scanned ? 'Scan again' : 'Scan the tables'}</button>
-      ${scanned ? '<button id="mig-reset">Clear the scan</button>' : ''}
-      <span class="small muted">Scanning only reads; nothing is copied until Migrate.</span></div>`);
+    ${scanned ? '' : '<div class="row"><button id="mig-scan" class="primary">Scan the tables</button><span class="small muted">Scanning only reads; nothing is copied until Migrate.</span></div>'}`);
   const ao = el.querySelector('details.advopts');
   ao.addEventListener('toggle', () => api('/api/guide/open', {id:'advopts', open:ao.open}).then(() => { S.ui = S.ui || {}; S.ui.advopts = ao.open; }).catch(() => {}));
   const bindOpts = () => {
@@ -840,7 +845,7 @@ async function drawMigrate(s, el, x) {
     await api('/api/guide/mig-options', {options: {mode: b.dataset.mode}});  // and remembered after a restart
     await render();
   })));
-  el.querySelector('#mig-scan').addEventListener('click', () => guard(async () => {
+  const doScan = () => guard(async () => {
     const o = readOptions(el, opts);
     if (await startScan(await migState(), o, true) === 'busy') return;
     MIG.sel = new Set(); MIG.loaded = false;
@@ -851,15 +856,16 @@ async function drawMigrate(s, el, x) {
       const n = ts.filter(t => (t.tags || []).includes('action-needed') || (t.missing || []).length).length;
       statusBanner('Scan complete', n, n === 1 ? 'table' : 'tables', 'USER ACTION NEEDED or Missing; marked yellow below.', 'Tick the tables to migrate, then Migrate.');
     });
-  }));
-  const rs = el.querySelector('#mig-reset');
-  if (rs) rs.addEventListener('click', () => guard(async () => { await api('/api/reset-scan', {}); MIG.sel = new Set(); await render(); }));
+  });
+  const doReset = () => guard(async () => { await api('/api/reset-scan', {}); MIG.sel = new Set(); await render(); });
+  MIG.scanAction = doScan; MIG.resetAction = doReset;  // the Scan results bar (drawResults) uses these
+  const sbtn = el.querySelector('#mig-scan'); if (sbtn) sbtn.addEventListener('click', doScan);
   if (scanned) drawResults(x.below, st);
 }
 
 function drawResults(el, st) {
   const tables = st.tables || [];
-  if (!MIG.loaded) { MIG.sel = new Set(tables.filter(t => t.selected && !t.migrated).map(t => t.stem)); MIG.loaded = true; }
+  if (!MIG.loaded) { MIG.sel = new Set(tables.filter(t => t.selected && !t.migrated && !t.partial_new).map(t => t.stem)); MIG.loaded = true; }  // tables already in 10.9 with files to add stay unticked
   if (DMD_PENDING && tables.length) {  // Prepare (step 6's DMD positions): tick exactly the tables to migrate again
     const want = DMD_PENDING; DMD_PENDING = null;
     const can = tables.filter(t => want.has(t.stem) && !t.migrated);
@@ -869,27 +875,36 @@ function drawResults(el, st) {
   const sum = st.scan_summary || {};
   const has = (t, tag) => (t.tags || []).includes(tag);
   const cnt = tag => tables.filter(t => has(t, tag)).length;
-  const F = [['all', 'All', tables.length], ['pending', 'Not migrated', cnt('pending')], ['migrated', 'Migrated', cnt('migrated')],
-    ['action-needed', 'User action needed', cnt('action-needed')], ['missing-rom', 'Missing ROM', cnt('missing-rom')],
+  const cat = t => (t.migrated || ((t.exec_counts || {}).copied || 0) + ((t.exec_counts || {}).moved || 0) + ((t.exec_counts || {}).hardlinked || 0) > 0 && !t.partial_new) ? 'done' : t.partial_new ? 'add' : 'new';
+  const attn = t => has(t, 'action-needed') || has(t, 'missing-rom') || has(t, 'errors');
+  const nNew = tables.filter(t => cat(t) === 'new').length, nAdd = tables.filter(t => cat(t) === 'add').length, nDone = tables.filter(t => cat(t) === 'done').length, nAttn = tables.filter(attn).length;
+  const F = [['all', 'All', tables.length], ['action-needed', 'User action needed', cnt('action-needed')], ['missing-rom', 'Missing ROM', cnt('missing-rom')],
     ['missing-b2s', 'No backglass or PuP', cnt('missing-b2s')], ['errors', 'Errors', cnt('errors')]];
-  const shown = tables.filter(t => (MIG.filter === 'all' || has(t, MIG.filter)) && (!MIG.q || [t.stem, t.rom, t.pup_pack].join(' ').toLowerCase().includes(MIG.q)));
+  const matches = (t, f) => f === 'all' || (f === 'new' || f === 'add' || f === 'done' ? cat(t) === f : f === 'attn' ? attn(t) : has(t, f));
+  const shown = tables.filter(t => matches(t, MIG.filter) && (!MIG.q || [t.stem, t.rom, t.pup_pack].join(' ').toLowerCase().includes(MIG.q)));
   shown.sort((a, b) => MIG.sort === 'size' ? (b.size_bytes || 0) - (a.size_bytes || 0) : a.stem.localeCompare(b.stem, undefined, {sensitivity:'base'}));
   const selBytes = tables.filter(t => MIG.sel.has(t.stem)).reduce((n, t) => n + (t.new_disk_bytes || 0), 0);
   const notes = (t, kind) => (t.notes || []).filter(n => n.kind === kind);
   const line = (n, cls, tag) => `<div class="note ${cls}" title="${esc(n.full)}"><span class="ntag">${tag}</span>${esc(n.short)}</div>`;
   // yellow: needs attention or action (when not 0); blue: information
   const pendingN = cnt('pending');
-  el.innerHTML = `<div class="decision"${pendingN ? ' style="border-left-color:var(--warn)"' : ''}><h3>Scan results</h3>
-    <div class="cards">${[['Tables', tables.length, 0], ['Ready to migrate (ticked)', MIG.sel.size, 1], ['New disk space for the ticked', fmt(selBytes), 0], ['User action needed', cnt('action-needed'), 1], ['Missing ROM', cnt('missing-rom'), 1], ['Already migrated', cnt('migrated'), 0], ['Not migrated yet', pendingN, 1]].map(([l, v, attn]) => `<div class="card ${attn && Number(v) ? 'card-attn' : 'card-info'}"><div class="num">${esc(v)}</div><div class="lbl">${esc(l)}</div></div>`).join('')}</div>
+  const catBox = (k, num, lbl, sub, cls) => `<button type="button" class="cat ${cls} ${MIG.filter === k ? 'on' : ''}" data-f="${k}" title="Show these tables"><span class="num">${num}</span><span class="lbl">${lbl}</span><span class="sub">${sub}</span></button>`;
+  el.innerHTML = `<div class="decision"${nNew || nAdd ? ' style="border-left-color:var(--warn)"' : ''}><h3>Scan results <span class="small muted" style="font-weight:400">${tables.length} tables &middot; ${esc(sum.mode_label || '')} into <code>${esc(sum.dest_tables || '')}</code></span></h3>
+    <div class="scanbar"><button id="mig-scan" class="primary">Scan again</button><button id="mig-reset">Clear the scan</button>
+      <a class="btnlink" href="/api/guide/scan-export.json" download><button type="button" class="btn-outline" title="One JSON file with the reason for every table, to send to whoever helps you">Export scan results</button></a>
+      <a class="btnlink" href="/api/guide/report.html" download><button type="button" class="btn-outline">HTML report</button></a>
+      <a class="btnlink" href="/api/guide/report.csv" download><button type="button" class="btn-outline">CSV report</button></a></div>
+    <div class="cats">${catBox('new', nNew, 'Not in 10.9 yet', 'new tables to migrate', nNew ? 'c-attn' : '')}${catBox('add', nAdd, 'In 10.9, files to add', 'for example .info, settings files', nAdd ? 'c-attn' : '')}${catBox('done', nDone, 'Up to date', 'nothing to do', 'c-ok')}${catBox('attn', nAttn, 'Needs you', 'user action, missing ROM, errors', nAttn ? 'c-err' : '')}</div>
+    <p class="small muted" style="margin:0 0 6px">Click a box to show those tables. Tables already in 10.9 with files to add start unticked: tick them (or <strong>Tick all that need files</strong>) and Migrate to add only the missing files.</p>
     <div class="row"><input type="text" id="r-q" placeholder="Search table, ROM or PuP pack" value="${esc(MIG.q)}" style="flex:0 1 280px">
       <select id="r-sort"><option value="name">Sort by name</option><option value="size">Sort by size</option></select>
-      <button id="r-sel">Select shown</button><button id="r-desel">Deselect shown</button><button id="r-clean">Select tables with no user action</button></div>
+      <button id="r-sel">Select shown</button><button id="r-desel">Deselect shown</button><button id="r-clean">Select tables with no user action</button><button id="r-addall">Tick all that need files</button></div>
     <div class="pills">${F.map(([k, l, n]) => `<button class="pill ${MIG.filter === k ? 'active' : ''}" data-f="${k}">${l} (${n})</button>`).join('')}</div>
     <div class="tscroll"><table class="results"><thead><tr><th></th><th>Table</th><th>Size</th><th>ROM</th><th>PuP pack</th><th>Action</th><th>Table info</th><th>Missing</th></tr></thead><tbody>
     ${shown.map(t => {
       const ec = t.exec_counts || {};
       const done = (ec.copied || 0) + (ec.moved || 0) + (ec.hardlinked || 0) + (ec.created || 0);
-      const badge = ec.failed ? `<span class="stchip st-changed">failed ${ec.failed}</span>` : t.migrated || done ? '<span class="stchip st-done">migrated</span>' : t.partial_new ? `<span class="stchip st-todo">+${t.partial_new} new</span>` : '';
+      const badge = ec.failed ? `<span class="stchip st-changed">failed ${ec.failed}</span>` : t.migrated || done ? '<span class="stchip st-done">migrated</span>' : t.partial_new ? `<span class="stchip st-todo" title="Already in 10.9. Migrating adds these files only (the first ones in the list), nothing else changes.">${t.partial_new} file${t.partial_new === 1 ? '' : 's'} to add</span>` : '';
       const rom = t.rom ? `<code class="nw">${esc(t.rom)}</code>${t.parent_roms.length ? `<div class="small muted">needs ${t.parent_roms.map(esc).join(', ')}</div>` : ''}` : `<span class="muted">${t.rom_source === 'non-ROM (Original/EM)' ? 'no ROM (original / EM)' : 'none'}</span>`;
       const act = notes(t, 'user').map(n => line(n, 'n-user', 'USER ACTION NEEDED')).concat(notes(t, 'fixed').map(n => line(n, 'n-fixed', 'FIXED BY APP'))).join('');
       return `<tr class="${t.migrated ? 'dim' : ''}"><td><input type="checkbox" class="r-chk" data-s="${esc(t.stem)}" ${MIG.sel.has(t.stem) ? 'checked' : ''} ${t.migrated ? 'disabled title="Already in 10.9"' : ''}></td>
@@ -900,16 +915,17 @@ function drawResults(el, st) {
         <td>${notes(t, 'info').map(n => line(n, 'n-info', 'INFO')).join('') || '<span class="muted">-</span>'}</td>
         <td>${(t.missing || []).map(m => `<div class="note n-miss">${esc(m)}</div>`).join('') || '<span class="muted">-</span>'}</td></tr>`;
     }).join('') || '<tr><td colspan="8" class="muted">Nothing matches.</td></tr>'}</tbody></table></div>
-    <div class="row"><button id="r-go" class="primary" ${MIG.sel.size ? '' : 'disabled'}>Migrate ${MIG.sel.size} selected table${MIG.sel.size === 1 ? '' : 's'}</button>
-      <a class="btnlink" href="/api/guide/report.html" download><button type="button">Download HTML report</button></a>
-      <a class="btnlink" href="/api/guide/report.csv" download><button type="button">Download CSV report</button></a>
-      <span class="small muted">${esc(sum.mode_label || '')} into <code>${esc(sum.dest_tables || '')}</code></span></div></div>`;
+    <div class="migbar"><button id="r-go" class="primary" ${MIG.sel.size ? '' : 'disabled'}>Migrate ${MIG.sel.size} selected table${MIG.sel.size === 1 ? '' : 's'}</button>
+      <span class="small muted">${MIG.sel.size} ticked &middot; new disk space ${fmt(selBytes)} &middot; ${esc(sum.mode_label || '')}</span></div></div>`;
   const redraw = () => drawResults(el, st);
   el.querySelector('#r-sort').value = MIG.sort;
   el.querySelector('#r-sort').addEventListener('change', e => { MIG.sort = e.target.value; redraw(); });
   const q = el.querySelector('#r-q');
   q.addEventListener('input', () => { MIG.q = q.value.toLowerCase(); redraw(); const n = el.querySelector('#r-q'); n.focus(); n.setSelectionRange(n.value.length, n.value.length); });
-  el.querySelectorAll('.pill[data-f]').forEach(b => b.addEventListener('click', () => { MIG.filter = b.dataset.f; redraw(); }));
+  el.querySelectorAll('.pill[data-f], .cat[data-f]').forEach(b => b.addEventListener('click', () => { MIG.filter = MIG.filter === b.dataset.f && b.classList.contains('cat') ? 'all' : b.dataset.f; redraw(); }));
+  el.querySelector('#r-addall').addEventListener('click', () => { tables.filter(t => cat(t) === 'add').forEach(t => MIG.sel.add(t.stem)); redraw(); });
+  const sb = el.querySelector('#mig-scan'); if (sb && MIG.scanAction) sb.addEventListener('click', MIG.scanAction);
+  const rb = el.querySelector('#mig-reset'); if (rb && MIG.resetAction) rb.addEventListener('click', MIG.resetAction);
   el.querySelectorAll('.r-chk').forEach(c => c.addEventListener('change', () => { c.checked ? MIG.sel.add(c.dataset.s) : MIG.sel.delete(c.dataset.s); redraw(); }));
   const pick = on => shown.filter(t => !t.migrated).forEach(t => on ? MIG.sel.add(t.stem) : MIG.sel.delete(t.stem));
   el.querySelector('#r-sel').addEventListener('click', () => { pick(true); redraw(); });
@@ -2053,7 +2069,7 @@ BODY.migrate = async (s, el, x) => {
     if (nPup + nMl) fdm = {pup: nPup, ml: nMl, mlOn};
   }
   el.innerHTML = `<div class="small">Tables go to <code>${esc(S.paths.dest_tables || '(choose the layout in step 3)')}</code>.</div>
-    <div class="row tight" style="margin:6px 0"><a class="btnlink" href="/api/guide/scan-export.json" download><button type="button" class="btn-outline" title="One JSON file: the tables in 10.8 and 10.9, what the scan decided for each, and why a table counts as not migrated">Export scan results</button></a><span class="small muted">A file to send to whoever helps you: every 10.8 table with the reason it is or is not migrated, the scan's findings, your mode and options, and free disk space. No file contents; the paths it holds are the ones shown on this page.</span></div>
+    ${s.scanned ? '' : `<div class="row tight" style="margin:6px 0"><a class="btnlink" href="/api/guide/scan-export.json" download><button type="button" class="btn-outline" title="One JSON file: the tables in 10.8 and 10.9, what the scan decided for each, and why a table counts as not migrated">Export scan results</button></a><span class="small muted">A file to send to whoever helps you: every 10.8 table with the reason it is or is not migrated, the scan's findings, your mode and options, and free disk space. No file contents; the paths it holds are the ones shown on this page.</span></div>`}
     ${remote ? '<div class="notice">Remote or backup run: use <strong>Copy</strong>, then copy the finished Tables folder onto the vPin.</div>' : ''}
     ${remainingBox(s)}
     <div id="mig-refresh"></div>

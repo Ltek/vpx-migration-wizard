@@ -2,6 +2,11 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.31.105
+
+- **Step 5's scan results are easier to read.** The scan buttons (Scan again, Clear the scan, Export scan results, HTML report, CSV report) are together at the top of **Scan results**. The seven count cards are replaced by four boxes you can click to filter the list: **Not in 10.9 yet**, **In 10.9, files to add**, **Up to date** and **Needs you** (user action, missing ROM, errors). The Migrate button and the number of ticked tables stay in a bar at the bottom of the results while you scroll.
+- **"Not migrated" no longer counts tables that are already in 10.9.** A table that is in 10.9 but still has files the scan wants to add (for example the `.info` with favorites and ratings, or a settings file) is now **In 10.9, files to add**, and its row says "N files to add" instead of "+N new". These tables start **unticked**: click **Tick all that need files** (or tick some) and Migrate to add only the missing files. Tables not in 10.9 yet are still ticked by default.
+
 ## v2026.12.31.104
 
 - **Export scan results (step 5).** One JSON file with every table in the 10.8 folder and the reason it counts as migrated or not: left out by hand, a duplicate name, hidden by Popper's IgnoreFileScan list, the scan failed, copying failed, a 10.9 folder with a similar name exists (name mismatch), a 10.9 folder without a `.vpx`, not ticked, not in the scan, or not scanned yet. It also holds each scanned table's warnings, missing files and transfer counts, the 10.9 folders that match no 10.8 table, the scan notes, your mode and options, the tables **Update changed tables** would change, free disk space on both drives, and each step's status. No file contents are read; the paths are those the pages show. Works before a scan too, with less detail.
