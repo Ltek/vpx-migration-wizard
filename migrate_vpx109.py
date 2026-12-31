@@ -11260,6 +11260,7 @@ def run_self_test() -> int:
     vpx109_audit.self_test(sys.modules[__name__])
     __import__("vpx109_audit_report").self_test()
     __import__("vpx109_popper_move").self_test()
+    __import__("vpx109_popper_add").self_test()
     __import__("vpx109_nix").self_test(sys.modules[__name__])
     __import__("vpx109_tableini").self_test()
     __import__("vpx109_b2sart").self_test(sys.modules[__name__])

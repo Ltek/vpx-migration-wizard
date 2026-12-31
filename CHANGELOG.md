@@ -2,6 +2,11 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2026.12.31.106
+
+- **Add tables to Popper (step 7).** A new part under "Set Tables to launch with 10.9" looks in the 10.9 Tables folder for tables Popper has no game for, and adds the ones you tick to the **Visual Pinball X 10.9** emulator. The game's name is the file name and its ROM is the one the scan found (empty if none). A table Popper already has under the 10.8 emulator is not added again (move it instead), and one whose name another 10.9 game uses is listed with the reason. Nothing is added unless the emulator's Games Folder is your 10.9 Tables folder. Popper must be closed; a backup of `PUPDatabase.db` is made first, the write is one transaction that is checked afterwards, and the backup is put back on any problem.
+- `vpx109_popper_add.py` is in the packaging lists of `tools/package.sh` and `tools/package.ps1`.
+
 ## v2026.12.31.105
 
 - **Step 5's scan results are easier to read.** The scan buttons (Scan again, Clear the scan, Export scan results, HTML report, CSV report) are together at the top of **Scan results**. The seven count cards are replaced by four boxes you can click to filter the list: **Not in 10.9 yet**, **In 10.9, files to add**, **Up to date** and **Needs you** (user action, missing ROM, errors). The Migrate button and the number of ticked tables stay in a bar at the bottom of the results while you scroll.

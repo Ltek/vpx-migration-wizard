@@ -38,6 +38,7 @@ import vpx109_diag as diag
 import vpx109_pupdmd as pupdmd
 import vpx109_medialoop as mloop
 import vpx109_popper_move as pmove
+import vpx109_popper_add as padd
 import vpx109_iniclean as iniclean
 import vpx109_install as inst
 import vpx109_layout as lay
@@ -189,6 +190,7 @@ CABINET_ONLY_ACTIONS = {
     "/api/guide/popper-apply": "Changing Popper's database",
     "/api/guide/popper-hide-old": "Hiding the old Popper emulator",
     "/api/guide/popper-move": "Moving tables between Popper emulators",
+    "/api/guide/popper-add": "Adding tables to Popper",
     "/api/guide/popper-restore": "Restoring Popper's database",
     "/api/guide/audit-run": "Auditing tables (it starts VPX 10.9)",
     "/api/fix-vpx109-ini": "Changing VPinballX.ini",
@@ -772,6 +774,12 @@ def popper_has_emulator(db: str) -> bool:
         return False
     finally:
         con.close()
+
+
+def _scan_roms(state: Any) -> dict[str, str]:
+    """Each scanned table's ROM name, for the Games row of a table added to Popper."""
+
+    return {str(p.stem): str(p.rom) for p in (getattr(state, "last_plans", None) or []) if getattr(p, "rom", None)}
 
 
 def _migration_mode(state: Any) -> str:
@@ -2489,6 +2497,24 @@ def _handle_post(state: Any, path: str, body: dict[str, Any]) -> dict[str, Any]:
         job.start("install", work)
         return {"started": True}
 
+    if path == "/api/guide/popper-add-plan":
+        db = state.paths.get("source_popper_db", "")
+        if not db or not Path(db).is_file():
+            return {"ok": False, "reason": "PUPDatabase.db was not found (step 1).", "tables": [], "counts": {}}
+        return padd.scan(Path(db), lay.layout_from_paths(state.paths), _scan_roms(state))
+    if path == "/api/guide/popper-add":
+        require_cabinet(state, path)
+        db = state.paths.get("source_popper_db", "")
+        if not db or not Path(db).is_file():
+            raise ValueError("PUPDatabase.db was not found.")
+        if not body.get("confirm"):
+            raise ValueError("Confirm first: this adds games to Popper's database (after a backup).")
+        stems = [str(x) for x in (body.get("tables") or [])]
+        res = padd.add(Path(db), lay.layout_from_paths(state.paths), stems, _scan_roms(state))
+        sd = load_status(state)
+        sd["steps"]["popper_added"] = {"done": bool(res["added"]), "at": _now()}
+        save_status(core, state, sd)
+        return res
     if path == "/api/guide/popper-move-plan":
         db = state.paths.get("source_popper_db", "")
         if not db or not Path(db).is_file():
@@ -3279,6 +3305,13 @@ def self_test(core: Any) -> None:
             assert kitem["done"] and "still recommended" in kitem["hint"], kitem  # build 7447: the PinUpMenu update is only recommended
             mp5 = handle_post(st5, "/api/guide/popper-move-plan", {})
             assert not mp5["ok"] and "10.8" in mp5["reason"] and "keys" in mp5, mp5  # this test database has no 10.8 emulator
+            pa5 = handle_post(st5, "/api/guide/popper-add-plan", {})  # the add-to-Popper list answers, and adding asks for a confirmation
+            assert "ok" in pa5 and isinstance(pa5.get("tables"), list), pa5
+            try:
+                handle_post(st5, "/api/guide/popper-add", {"tables": ["x"]})
+                raise AssertionError("added without a confirmation")
+            except ValueError as exc:
+                assert "Confirm" in str(exc), exc
             # with a 10.8 emulator and a migrated table: move it to 10.9 and back through the wizard
             con = sqlite3.connect(db5)
             con.execute("INSERT INTO Emulators (EmuName, EmuLaunchDir, DirGames) VALUES ('Visual Pinball X', ?, ?)", (str(old_root), str(old_root / "Tables")))

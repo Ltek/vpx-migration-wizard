@@ -130,7 +130,7 @@ Most of it is hands-off:
 | 4 | **Install VPX 10.9** | Unpacks the release ZIP into your layout; can download it from GitHub and checks its SHA-256. |
 | 5 | **Migrate tables** | Scans every 10.8 table, shows what each needs, and migrates them (Hardlink, Copy or Move). |
 | 6 | **Health Check** | Reads your screens from Windows (and from Popper, if installed), places the windows for VPX 10.9's own front-end and for Popper, checks `VPinballX.ini` for that setup and fixes it (with a backup), and reviews the ScoreView layouts and DMD positions. |
-| 7 | **PinUP Popper** | Only if you use Popper (skipped with one tick if you don't). Everything Popper: checks that Popper can see VPX 10.9's keys, adds the 10.9 emulator and checks every path in it, and moves the tables you tick to it, with their media, playlists and play counts. |
+| 7 | **PinUP Popper** | Only if you use Popper (skipped with one tick if you don't). Everything Popper: checks that Popper can see VPX 10.9's keys, adds the 10.9 emulator and checks every path in it, moves the tables you tick to it, with their media, playlists and play counts, and adds the tables in 10.9 that Popper has no game for. |
 | 8 | **Table Audit & Testing** | The checklist for each table, the after-migration checklist, the audit, and the audit report grouped by cause. |
 | 9 | **Ready to remove 10.8?** | The read-only check of what still depends on 10.8. |
 

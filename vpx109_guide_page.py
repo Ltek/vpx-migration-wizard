@@ -1406,6 +1406,31 @@ function drawKeys(el, k) {
       <p class="small muted" style="margin:4px 0 0">From nailbuster's <a href="${esc(k.page || '')}" target="_blank" rel="noopener">Popper and VPX 10.9 page</a>.</p>`}</div>`;
 }
 const MV = {plan: null, want: new Map(), text: ''};
+let ADD_SEL = null;
+async function drawAdd(box) {
+  const p = await api('/api/guide/popper-add-plan', {}).catch(() => null);
+  if (!p) { box.innerHTML = ''; return; }
+  if (!p.ok) { box.innerHTML = `<div class="decision"><h3>Add tables to Popper</h3><p class="muted small" style="margin:0">${esc(p.reason || 'Not available.')}</p></div>`; return; }
+  const c = p.counts || {}, miss = p.tables.filter(t => t.status === 'missing'), other = p.tables.filter(t => t.status === 'on108' || t.status === 'name-taken');
+  if (!ADD_SEL) ADD_SEL = new Set(miss.map(t => t.stem));
+  box.innerHTML = `<div class="decision"${miss.length ? ' style="border-color:var(--warn)"' : ''}><h3>Add tables to Popper ${miss.length ? '<span class="stchip st-todo" style="vertical-align:middle">To do</span>' : '<span class="stchip st-done" style="vertical-align:middle">Done</span>'}</h3>
+    <p class="small" style="margin-top:0">Looks in your 10.9 Tables folder for tables Popper has no game for. <strong>${c.in109 || 0}</strong> are in Popper${c.on108 ? `, <strong>${c.on108}</strong> are in Popper under the 10.8 emulator (move them above instead)` : ''}${c['name-taken'] ? `, <strong>${c['name-taken']}</strong> have a name another game already uses` : ''}, <strong>${miss.length}</strong> can be added.</p>
+    ${miss.length ? `<div class="row tight"><button type="button" class="btn-outline small-btn" id="ad-all">Tick all</button><button type="button" class="btn-outline small-btn" id="ad-none">Untick all</button></div>
+    <div style="max-height:320px;overflow:auto"><table class="fixes"><thead><tr><th></th><th>Table</th><th>ROM</th></tr></thead><tbody>
+    ${miss.map(t => `<tr><td class="ck"><input type="checkbox" class="adchk" data-t="${esc(t.stem)}" ${ADD_SEL.has(t.stem) ? 'checked' : ''}></td><td><strong>${esc(t.stem)}</strong><div class="small muted kv">${esc(t.file)}</div></td><td class="small">${t.rom ? `<code>${esc(t.rom)}</code>` : '<span class="muted">-</span>'}</td></tr>`).join('')}</tbody></table></div>
+    <div class="row"><button type="button" id="ad-go" class="primary">Backup &amp; Add ticked to Popper</button><span class="small muted">Close Popper first. A backup of PUPDatabase.db is made; the game's name is the file name, its ROM comes from the scan (empty if none).</span></div>` : '<p class="small ok" style="margin:0">Every table in the 10.9 Tables folder that can be added is in Popper.</p>'}
+    ${other.length ? `<details class="tini"><summary class="small"><strong>${other.length} table${other.length === 1 ? '' : 's'} not offered</strong></summary><ul class="small files">${other.map(t => `<li><strong>${esc(t.stem)}</strong> <span class="muted">${esc(t.why)}</span></li>`).join('')}</ul></details>` : ''}</div>`;
+  box.querySelectorAll('.adchk').forEach(cb => cb.addEventListener('change', () => { cb.checked ? ADD_SEL.add(cb.dataset.t) : ADD_SEL.delete(cb.dataset.t); }));
+  const all = box.querySelector('#ad-all'); if (all) all.addEventListener('click', () => { ADD_SEL = new Set(miss.map(t => t.stem)); drawAdd(box); });
+  const none = box.querySelector('#ad-none'); if (none) none.addEventListener('click', () => { ADD_SEL = new Set(); drawAdd(box); });
+  const go = box.querySelector('#ad-go');
+  if (go) go.addEventListener('click', () => guard(async () => {
+    const pick = [...ADD_SEL].filter(x => miss.some(t => t.stem === x));
+    if (!pick.length) { banner('Tick at least one table.', 'err'); return; }
+    if (!confirm(`Add ${pick.length} table(s) to Popper? Popper must be closed. A backup of PUPDatabase.db is made first.`)) return;
+    const r = await api('/api/guide/popper-add', {tables: pick, confirm: true}); banner(r.message, 'ok'); ADD_SEL = null; await render();
+  }));
+}
 async function drawMove(box, keysBox, adv) {
   const p = MV.plan = await api('/api/guide/popper-move-plan', {});
   drawKeys(keysBox, p.keys);
@@ -1989,7 +2014,7 @@ BODY.popper = async (s, el, x) => {
         `<div class="row"><label><input type="checkbox" id="pp-confirm" disabled> I reviewed the before/after</label><button id="pp-apply" class="primary" disabled>Back up and write</button></div><div id="pp-auto-out"></div>`)}
     </div></div>`;
   el.insertAdjacentHTML('afterbegin', '<div id="pp-keys"></div>');  // Update Popper Install, first
-  x.below.innerHTML = '<div id="pp-check"></div><div id="pp-move"></div>';
+  x.below.innerHTML = '<div id="pp-check"></div><div id="pp-move"></div><div id="pp-add"></div>';
   x.title = 'Advanced';
   x.skipped = !!s.skip;
   x.adv.innerHTML = `<div class="row"><button id="pp-back-all">Move every table back to 10.8</button>
@@ -2036,6 +2061,7 @@ BODY.popper = async (s, el, x) => {
   if (S.paths.source_popper_db && !s.skip) {
     drawPopperCheck(x.below.querySelector('#pp-check'), pcheck || await api('/api/guide/popper-check', {}));
     await drawMove(x.below.querySelector('#pp-move'), el.querySelector('#pp-keys'), x.adv);
+    await drawAdd(x.below.querySelector('#pp-add'));
   }
   x.adv.querySelector('#pp-restore-go').addEventListener('click', () => guard(async () => {
     const f = x.adv.querySelector('#pp-restore').value.trim();
