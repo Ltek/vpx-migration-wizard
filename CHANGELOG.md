@@ -2,6 +2,12 @@
 
 VPX Migration Wizard by [LTek](https://github.com/Ltek), built on [sharkusk/vpx109-migrator](https://github.com/sharkusk/vpx109-migrator) (MIT).
 
+## v2027.01.01.109
+
+- **The `.nix` check knows VPX's newer DMD styles.** `Style: Auto` (the default) and `Style: Colorized` on a DMD were
+  reported as a file VPX drops. VPX 10.9 reads both since build 7447 (commit ed18c2d4d, 2026-12-19). A Screen still
+  takes only `LCD` or `CRT`.
+
 ## v2026.12.31.108
 
 - **Free-space check before migrating.** The Scan results show how much room the destination drive has next to the space the ticked tables need (the whole size when 10.8 and 10.9 are on different drives, since a link cannot cross drives). Short of space: a red line, and Migrate asks first (the wizard also refuses to start unless you confirm). Less than 256 MB left afterwards: a yellow line. With Hardlink the need is small.

@@ -29,7 +29,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 TARGETS = {"Backglass", "ScoreView", "Topper"}
-DMD_STYLES = {"Neon Plasma", "Red LED", "Green LED", "Yellow LED", "Generic Plasma", "Generic LED"}
+# as VPX's plugins/nixie/NixieLayoutFile.cpp reads them. "Auto" (the default) and "Colorized" came for a DMD in VPX
+# commit ed18c2d4d (2026-12-19), in every 10.9 build from 7447 on; an older build drops a .nix that uses them
+DMD_STYLES = {"Auto", "Neon Plasma", "Red LED", "Green LED", "Yellow LED", "Generic Plasma", "Generic LED", "Colorized"}
 SCREEN_STYLES = {"LCD", "CRT"}
 SEG_STYLES = {"Auto", "Neon Plasma", "Blue VFD", "Green VFD", "Red LED", "Green LED", "Yellow LED", "Generic Plasma", "Generic LED"}
 SEG_TYPES = {"Atari", "Bally", "Gottlieb", "Williams"}
@@ -606,6 +608,11 @@ def self_test(core: Any) -> None:
     assert "needs Size" in check_text(base.replace("\t\t\tSize: [128, 32]\n", ""))["error"]
     assert "without visuals" in check_text("- ScoreView\n\tWidth: 128\n")["error"]
     assert "Invalid field 'Style: Blue'" in check_text(base + "\t\t\tStyle: Blue\n")["error"]
+    # VPX 10.9 builds from 7447 on (commit ed18c2d4d): a DMD takes Auto and Colorized too (Wasteland Clowns' .nix)
+    assert check_text(base + "\t\t\tStyle: Auto\n")["ok"] and check_text(base + "\t\t\tStyle: Colorized\n")["ok"]
+    screen = "- ScoreView\n\tWidth: 1360\n\tHeight: 768\n\tVisuals:\n\t\t- Screen:\n\t\t\tRect: [0,0,1360,768]\n\t\t\tSize: [1360, 768]\n"
+    assert check_text(screen + "\t\t\tStyle: LCD\n")["ok"]
+    assert "Invalid field 'Style: Auto'" in check_text(screen + "\t\t\tStyle: Auto\n")["error"]  # a Screen: LCD or CRT only
     assert "missing ':'" in check_text(base + "\t\t\tSize [1,2]\n")["error"]
     assert check_text("# only a comment\n")["error"] == "No layout section"
     assert check_text(base + "\t\t\tWhatever: 1\n")["ok"], "unknown keys are ignored, as in VPX"
